@@ -21,11 +21,14 @@ const IdempotentHint = "X-Bronto-Cli-Idempotent"
 // on 429/502/503/504, honoring Retry-After. GET/HEAD are always eligible;
 // POSTs opt in via IdempotentHint.
 type Transport struct {
-	APIKey     string
-	UserAgent  string
-	Base       http.RoundTripper
-	MaxRetries int
-	Sleep      func(time.Duration) // injectable for tests; nil = time.Sleep
+	APIKey string
+	// BearerToken, when set, is sent as Authorization: Bearer instead of
+	// the API key header: a browser-login session's ID token.
+	BearerToken string
+	UserAgent   string
+	Base        http.RoundTripper
+	MaxRetries  int
+	Sleep       func(time.Duration) // injectable for tests; nil = time.Sleep
 }
 
 func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -45,7 +48,11 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		attemptReq := req.Clone(req.Context())
 		attemptReq.Body = body
 		attemptReq.Header.Del(IdempotentHint)
-		attemptReq.Header.Set("X-BRONTO-API-KEY", t.APIKey)
+		if t.BearerToken != "" {
+			attemptReq.Header.Set("Authorization", "Bearer "+t.BearerToken)
+		} else {
+			attemptReq.Header.Set("X-BRONTO-API-KEY", t.APIKey)
+		}
 		attemptReq.Header.Set("User-Agent", t.UserAgent)
 
 		resp, err = base.RoundTrip(attemptReq)

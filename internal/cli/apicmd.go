@@ -51,7 +51,7 @@ func newAPICmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if app.Config.APIKey() == "" {
+			if !app.HasCredential() {
 				return clierr.New("auth_missing_key", "no API key configured").
 					WithHint("Set BRONTO_API_KEY or pass --api-key.")
 			}

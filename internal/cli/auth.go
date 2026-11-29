@@ -45,20 +45,42 @@ func newLoginAliasCmd() *cobra.Command {
 }
 
 func newAuthLoginCmd() *cobra.Command {
-	return newAuthLoginRunner("login", "Authenticate and store a Bronto API key")
+	return newAuthLoginRunner("login", "Sign in through the browser, or store a Bronto API key")
 }
 
 func newAuthLoginRunner(use, short string) *cobra.Command {
 	var keyStdin bool
+	var browser browserLoginOpts
 	cmd := &cobra.Command{
 		Use:   use,
 		Short: short,
-		Args:  cobra.NoArgs,
+		Long: short + `.
+
+With --browser, the bronto CLI opens the Bronto web app, where you sign in with your
+password, Google or your organization's SSO, and stores the resulting session in the
+OS keychain. Your organization's admin must turn on CLI login under the login methods
+settings first. --signup starts with account creation; --no-browser prints the URL to
+open on another machine.
+
+Without --browser it prompts for an API key (or reads one with --key-stdin), finds its
+region, and stores it in the OS keychain.`,
+		Example: `  bronto auth login --browser
+  bronto auth login --signup
+  bronto auth login --no-browser --region eu
+  op read "op://Private/Bronto/credential" | bronto auth login --key-stdin`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if browser.wanted() {
+				if keyStdin {
+					return clierr.New("usage_invalid_flags", "--key-stdin cannot be combined with browser sign-in")
+				}
+				return runBrowserLogin(cmd, browser)
+			}
 			return runAuthLogin(cmd, keyStdin)
 		},
 	}
 	cmd.Flags().BoolVar(&keyStdin, "key-stdin", false, "read the API key from stdin instead of prompting")
+	addBrowserLoginFlags(cmd, &browser)
 	return cmd
 }
 
@@ -408,7 +430,7 @@ func profileExists(profile string) (bool, error) {
 func newAuthLogoutCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "logout",
-		Short: "Remove the stored API key for a profile",
+		Short: "Remove the stored API key or browser session for a profile",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			app, err := newApp(cmd, appOptions{allowNewProfile: true}) // logout is idempotent
@@ -437,6 +459,10 @@ func newAuthTokenCmd() *cobra.Command {
 				return err
 			}
 			key := app.Config.APIKey()
+			if key == "" && app.Session != nil {
+				return clierr.New("auth_missing_key", "this profile is signed in through the browser, which has no API key to print").
+					WithHint("For scripts, create an API key in the web app and set BRONTO_API_KEY, or run 'bronto auth login' without --browser on another profile.")
+			}
 			if key == "" {
 				return clierr.New("auth_missing_key", "no API key configured").
 					WithHint("Run 'bronto auth login', or set BRONTO_API_KEY / --api-key.")

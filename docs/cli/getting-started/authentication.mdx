@@ -1,16 +1,45 @@
 ---
 title: "Authenticate the bronto CLI"
 sidebarTitle: "Authentication"
-description: "Log in to the bronto CLI with an API key, store it in the OS keychain, choose the EU or US region, and keep several accounts apart with profiles."
+description: "Sign in to the bronto CLI through the browser or with a Bronto API key, store the credential in the OS keychain, choose the EU or US region, and keep several accounts apart with profiles."
 icon: "log-in"
 ---
 
-Every `bronto` command that calls the Bronto API authenticates with an API key. Local
+Every `bronto` command that calls the Bronto API authenticates, either with a session from
+signing in through the browser or with an API key. Local
 commands such as `bronto version`, `bronto completion`, `bronto config list` and
-`bronto search --local` don't need one. You create keys in the web app under
+`bronto search --local` don't need either. You create keys in the web app under
 **Settings > API Keys**. The
 [API Keys page on docs.bronto.io](https://docs.bronto.io/Account-Management/API-Keys)
 covers creating, rotating, and deleting them.
+
+## Sign in through the browser
+
+```sh
+bronto auth login --browser
+```
+
+The bronto CLI opens the Bronto web app, where you sign in the way you normally do: with
+your password, Google, or your organization's SSO. If you belong to several organizations,
+you pick one. When you click **Allow**, the browser hands the session back to the CLI,
+which stores it in the OS keychain and makes the profile the default.
+
+- The session refreshes itself, so it keeps working until you run `bronto auth logout` or
+  your organization turns CLI login off.
+- An admin must turn on CLI login first, on the **CLI** card under
+  **Settings > Authentication > Login Methods**. Until then, the web app says CLI login is
+  turned off for your organization.
+- New to Bronto? `bronto auth login --signup` opens account creation first, then signs
+  you in.
+- On a machine without a browser, such as over SSH, `--no-browser` prints the URL. Open it
+  on a machine that can reach the CLI's `127.0.0.1` callback, for example through an SSH
+  port forward.
+- The CLI waits five minutes for the sign-in by default; change that with `--wait`.
+- If the profile already has a valid session, the CLI says so and stops. Pass `--force` to
+  sign in again.
+
+The session carries the permissions of your user, so what you can do with the CLI matches
+what you can do in the web app. For CI and scripts, use an API key instead.
 
 ## Which key you need
 
@@ -20,13 +49,13 @@ An ingestion-only key is enough for [`bronto send`](/cli/guides/sending-data) an
 else. Use it anywhere else and the API answers 403, which the CLI reports as
 `auth_insufficient_role` (exit code 3).
 
-## Log in
+## Log in with an API key
 
 ```sh
 bronto auth login
 ```
 
-`bronto auth login` asks for the key with a hidden prompt, then:
+Without `--browser`, `bronto auth login` asks for the key with a hidden prompt, then:
 
 1. Finds your region by trying the key against `eu`, then `us`. Pass `--region eu` or
    `--region us` to try only one, or `--base-url <url>` to try a specific API host.

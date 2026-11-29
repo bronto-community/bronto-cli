@@ -1,0 +1,259 @@
+package cli
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/bronto-community/bronto-cli/internal/auth"
+	"github.com/bronto-community/bronto-cli/internal/clierr"
+	"github.com/bronto-community/bronto-cli/internal/config"
+	"github.com/bronto-community/bronto-cli/internal/output"
+	"github.com/bronto-community/bronto-cli/internal/secrets"
+	"github.com/bronto-community/bronto-cli/internal/termsafe"
+)
+
+// newRefresher returns the Cognito client for a region. Seam for tests.
+var newRefresher = func(e auth.Endpoints) auth.Refresher { return auth.NewCognito(e) }
+
+// timeNow is the clock for session expiry. Seam for tests.
+var timeNow = time.Now
+
+type browserLoginOpts struct {
+	browser   bool
+	signup    bool
+	noBrowser bool
+	force     bool
+	wait      time.Duration
+}
+
+// addBrowserLoginFlags registers the browser-login flags.
+func addBrowserLoginFlags(cmd *cobra.Command, o *browserLoginOpts) {
+	f := cmd.Flags()
+	f.BoolVar(&o.browser, "browser", false, "sign in through the Bronto web app instead of storing an API key")
+	f.BoolVar(&o.signup, "signup", false, "create a Bronto account in the web app, then sign in (implies --browser)")
+	f.BoolVar(&o.noBrowser, "no-browser", false, "print the sign-in URL without opening a browser (implies --browser)")
+	f.BoolVar(&o.force, "force", false, "sign in again even if the profile already has a valid session")
+	f.DurationVar(&o.wait, "wait", 5*time.Minute, "how long to wait for the browser sign-in")
+}
+
+func (o browserLoginOpts) wanted() bool { return o.browser || o.signup || o.noBrowser }
+
+// loadSession parses a stored session and refreshes it when its ID token
+// is near expiry, storing the refreshed session back.
+func loadSession(ctx context.Context, profile, stored string) (*secrets.Session, error) {
+	s, err := secrets.ParseSession(stored)
+	if err != nil {
+		return nil, err
+	}
+	// Refreshing only needs the Cognito region, so app_url is irrelevant.
+	e, err := auth.EndpointsFor(s.Region, "")
+	if err != nil {
+		return nil, err
+	}
+	refreshed, err := auth.EnsureFresh(ctx, s, newRefresher(e), timeNow())
+	if err != nil {
+		return nil, err
+	}
+	if refreshed {
+		enc, err := secrets.EncodeSession(*s)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := secrets.Store(profile, enc); err != nil {
+			return nil, err
+		}
+	}
+	return s, nil
+}
+
+func runBrowserLogin(cmd *cobra.Command, o browserLoginOpts) error {
+	if o.wait <= 0 {
+		return clierr.New("usage_invalid_flags", "--wait must be positive")
+	}
+	app, err := newApp(cmd, appOptions{allowNewProfile: true})
+	if err != nil {
+		return err
+	}
+	format, err := app.DetectFormat(false)
+	if err != nil {
+		return err
+	}
+	// Machine output is one JSON object per line, even with -o json: the
+	// awaiting_browser line must be readable before the login finishes.
+	machine := format == output.FormatJSON || format == output.FormatJSONL
+	profile := profileOrDefault(app.Config.Profile())
+	regionFlag, _ := cmd.Flags().GetString("region")
+
+	if s := app.Session; s != nil && !o.force && !o.signup && (regionFlag == "" || regionFlag == s.Region) {
+		return reportLogin(app, machine, "already_logged_in", profile, s, false)
+	}
+
+	region, err := loginRegion(cmd, app, regionFlag)
+	if err != nil {
+		return err
+	}
+	appURL := ""
+	if v, ok := app.Config.Get("app_url"); ok {
+		appURL = v.Val
+	}
+	e, err := auth.EndpointsFor(region, appURL)
+	if err != nil {
+		return err
+	}
+	key, err := auth.NewKey()
+	if err != nil {
+		return err
+	}
+	state, err := auth.NewState()
+	if err != nil {
+		return err
+	}
+	ln, err := auth.Listen(key, state)
+	if err != nil {
+		return clierr.New("auth_listener_failed", fmt.Sprintf("could not listen on 127.0.0.1 for the sign-in: %v", err))
+	}
+	u := e.AuthorizeURL(ln.RedirectURI(), state, auth.PublicKeyParam(key), o.signup)
+
+	// The URL is printed before anything else can fail or block: it is the
+	// fallback when no browser opens, and an agent shows it to the person.
+	if machine {
+		p, err := app.PrinterFor(output.FormatJSONL)
+		if err != nil {
+			_ = ln.Close()
+			return err
+		}
+		if err := p.PrintJSON(map[string]any{"status": "awaiting_browser", "url": u}); err != nil {
+			_ = ln.Close()
+			return err
+		}
+	} else {
+		_, _ = fmt.Fprintf(app.Stderr, "Open this URL to sign in:\n\n  %s\n\n", u)
+	}
+	if !o.noBrowser {
+		if err := browserOpen(u); err != nil {
+			app.Notef("Could not open a browser (%v). Open the URL above instead.\n", err)
+		}
+	}
+	app.Notef("Waiting for the sign-in to finish in the browser (Ctrl-C to cancel)...\n")
+
+	wctx, cancel := context.WithTimeout(cmd.Context(), o.wait)
+	defer cancel()
+	h, err := ln.Wait(wctx)
+	if err != nil {
+		return loginWaitError(cmd.Context(), err, o.wait)
+	}
+	if h.Region != region {
+		return clierr.New("auth_login_failed",
+			fmt.Sprintf("the web app signed in to region %q, but the bronto CLI asked for %q", h.Region, region))
+	}
+
+	s := secrets.Session{Region: region, Pool: h.Pool, ClientID: h.ClientID, RefreshToken: h.RefreshToken,
+		Email: h.Email, OrgID: h.OrgID}
+	// Fetch the ID token now: it confirms the refresh token works before
+	// anything is stored.
+	tok, err := newRefresher(e).Refresh(cmd.Context(), s.ClientID, s.RefreshToken)
+	if err != nil {
+		return err
+	}
+	auth.ApplyTokens(&s, tok)
+	enc, err := secrets.EncodeSession(s)
+	if err != nil {
+		return err
+	}
+	fallback, err := secrets.Store(profile, enc)
+	if err != nil {
+		return err
+	}
+	dir, err := configDir()
+	if err != nil {
+		return err
+	}
+	if err := config.SetUserValue(dir, profile, "region", region); err != nil {
+		return err
+	}
+	if err := config.SetDefaultProfile(dir, profile); err != nil {
+		return err
+	}
+	return reportLogin(app, machine, "logged_in", profile, &s, fallback)
+}
+
+// loginRegion picks the region to sign in to: --region, else the
+// profile's configured region, else a prompt. The built-in default is
+// not used: signing a US user in to the EU web app would just fail there.
+func loginRegion(cmd *cobra.Command, app *App, regionFlag string) (string, error) {
+	if regionFlag != "" {
+		return regionFlag, nil
+	}
+	if v, ok := app.Config.Get("region"); ok && v.Source != config.SourceDefault {
+		return v.Val, nil
+	}
+	if !stdinIsTTY() || !stdoutIsTTY() {
+		return "", clierr.New("usage_region_required", "no region to sign in to").
+			WithHint("Pass --region eu or --region us.")
+	}
+	_, _ = fmt.Fprint(app.Stderr, "Bronto region (eu or us): ")
+	line, err := bufio.NewReader(cmd.InOrStdin()).ReadString('\n')
+	region := strings.ToLower(strings.TrimSpace(line))
+	if err != nil && region == "" {
+		return "", clierr.New("usage_region_required", "no region to sign in to").
+			WithHint("Pass --region eu or --region us.")
+	}
+	return region, nil
+}
+
+// loginWaitError maps how the wait for the browser ended to the error
+// contract. An interrupt passes through as-is: main exits 130 for it.
+func loginWaitError(parent context.Context, err error, wait time.Duration) error {
+	var ce *auth.CallbackError
+	switch {
+	case parent.Err() != nil:
+		return err
+	case errors.Is(err, context.DeadlineExceeded):
+		return clierr.New("timeout", fmt.Sprintf("the browser sign-in did not finish within %s", wait)).
+			WithHint("Run 'bronto auth login --browser' again, or allow longer with --wait.")
+	case errors.As(err, &ce) && ce.Code == "access_denied":
+		return clierr.New("auth_login_denied", "the sign-in was cancelled or denied in the browser")
+	case errors.As(err, &ce):
+		return clierr.New("auth_login_failed", "the web app ended the sign-in: "+ce.Error())
+	case errors.Is(err, auth.ErrBadHandoff):
+		return clierr.New("auth_login_failed", err.Error()).
+			WithHint("Run 'bronto auth login --browser' again.")
+	}
+	return err
+}
+
+func reportLogin(app *App, machine bool, status, profile string, s *secrets.Session, fallback bool) error {
+	if machine {
+		p, err := app.PrinterFor(output.FormatJSONL)
+		if err != nil {
+			return err
+		}
+		return p.PrintJSON(map[string]any{
+			"status": status, "profile": profile, "email": s.Email, "org_id": s.OrgID, "region": s.Region,
+		})
+	}
+	// Email and org come from the web app and the token: not ours to trust
+	// on a terminal.
+	who, org := termsafe.Text(s.Email), termsafe.Text(s.OrgID)
+	if who == "" {
+		who = "(unknown email)"
+	}
+	if status == "already_logged_in" {
+		app.Notef("Already signed in as %s (org %s, region %s), profile %q. Pass --force to sign in again.\n",
+			who, org, s.Region, profile)
+		return nil
+	}
+	where := "OS keychain"
+	if fallback {
+		where = "credentials file"
+	}
+	app.Notef("Signed in as %s (org %s, region %s), profile %q. Session stored in the %s.\n",
+		who, org, s.Region, profile, where)
+	return nil
+}

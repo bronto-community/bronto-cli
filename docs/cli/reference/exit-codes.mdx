@@ -74,6 +74,12 @@ Every code `bronto` emits is listed below. Scripts should match on `code`.
 | `auth_insufficient_role` | 3 | the key lacks permission (HTTP 403), often an ingestion-only key |
 | `auth_missing_key` | 3 | no key from flag, environment, or keychain |
 | `auth_status_not_ok` | 3 | `bronto auth status` found no usable key, or the API rejected it (401 or 403). Network and server failures keep their own code |
+| `auth_expired` | 3 | the browser sign-in session expired or was revoked; run `bronto auth login` again |
+| `auth_refresh_failed` | 3 | Cognito refused to refresh the browser sign-in session for another reason, such as an unknown app client |
+| `auth_login_denied` | 3 | the browser sign-in was cancelled or denied |
+| `auth_login_failed` | 3 | the browser sign-in ended with an error from the web app, or its response couldn't be read |
+| `auth_listener_failed` | 3 | `bronto auth login` couldn't listen on 127.0.0.1 for the browser sign-in |
+| `usage_region_required` | 2 | a browser sign-in has no region: pass `--region eu` or `--region us` |
 | `usage_missing_dataset` | 2 | several datasets and no `-d` or `default_dataset` |
 | `usage_ambiguous_dataset` | 2 | a dataset name exists in more than one collection |
 | `usage_ambiguous_<kind>` | 2 | a name matches several resources of that kind, for example `usage_ambiguous_monitor` or `usage_ambiguous_api_key`; pass the id instead |
@@ -130,7 +136,7 @@ Every code `bronto` emits is listed below. Scripts should match on `code`.
 | `resource_not_found` | 4 | the API returned 404, or no resource has that name |
 | `dataset_not_found`, `trace_not_found`, `profile_not_found`, `org_not_found` | 4 | the named thing doesn't exist |
 | `rate_limited` | 5 | the API returned 429 |
-| `timeout` | 5 | the request timed out |
+| `timeout` | 5 | the request timed out, or a browser sign-in did not finish within `--wait` |
 | `network_error` | 1 | the host couldn't be reached (retryable) |
 | `api_server_error` | 1 | the API returned a 5xx (retryable) |
 | `api_error` | 1 | any other API error status |

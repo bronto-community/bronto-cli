@@ -21,8 +21,8 @@ bronto auth <command> [flags]
 
 | Command | Description |
 | --- | --- |
-| [`bronto auth login`](/cli/reference/commands/auth#bronto-auth-login) | Authenticate and store a Bronto API key |
-| [`bronto auth logout`](/cli/reference/commands/auth#bronto-auth-logout) | Remove the stored API key for a profile |
+| [`bronto auth login`](/cli/reference/commands/auth#bronto-auth-login) | Sign in through the browser, or store a Bronto API key |
+| [`bronto auth logout`](/cli/reference/commands/auth#bronto-auth-logout) | Remove the stored API key or browser session for a profile |
 | [`bronto auth status`](/cli/reference/commands/auth#bronto-auth-status) | Show the resolved profile, credential source, and API reachability |
 | [`bronto auth switch`](/cli/reference/commands/auth#bronto-auth-switch) | Set the default profile |
 | [`bronto auth token`](/cli/reference/commands/auth#bronto-auth-token) | Print the API key in use, for scripts |
@@ -31,7 +31,16 @@ Also accepts the [global flags](/cli/reference/commands/global-flags).
 
 ## bronto auth login
 
-Authenticate and store a Bronto API key
+Sign in through the browser, or store a Bronto API key.
+
+With --browser, the bronto CLI opens the Bronto web app, where you sign in with your
+password, Google or your organization's SSO, and stores the resulting session in the
+OS keychain. Your organization's admin must turn on CLI login under the login methods
+settings first. --signup starts with account creation; --no-browser prints the URL to
+open on another machine.
+
+Without --browser it prompts for an API key (or reads one with --key-stdin), finds its
+region, and stores it in the OS keychain.
 
 ```sh
 bronto auth login [flags]
@@ -41,13 +50,27 @@ bronto auth login [flags]
 
 | Flag | Short | Type | Default | Description |
 | --- | --- | --- | --- | --- |
+| `--browser` |  | bool |  | sign in through the Bronto web app instead of storing an API key |
+| `--force` |  | bool |  | sign in again even if the profile already has a valid session |
 | `--key-stdin` |  | bool |  | read the API key from stdin instead of prompting |
+| `--no-browser` |  | bool |  | print the sign-in URL without opening a browser (implies --browser) |
+| `--signup` |  | bool |  | create a Bronto account in the web app, then sign in (implies --browser) |
+| `--wait` |  | duration | `5m0s` | how long to wait for the browser sign-in |
 
 Also accepts the [global flags](/cli/reference/commands/global-flags).
 
+#### Examples
+
+```sh
+bronto auth login --browser
+bronto auth login --signup
+bronto auth login --no-browser --region eu
+op read "op://Private/Bronto/credential" | bronto auth login --key-stdin
+```
+
 ## bronto auth logout
 
-Remove the stored API key for a profile
+Remove the stored API key or browser session for a profile
 
 ```sh
 bronto auth logout [flags]

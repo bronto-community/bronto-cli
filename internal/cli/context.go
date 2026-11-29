@@ -65,6 +65,11 @@ type App struct {
 	// "no key" can check this field.
 	SecretLookupErr error
 
+	// Session is the profile's browser-login session, already refreshed,
+	// when that is the credential in use. Requests then carry its ID token
+	// instead of an API key.
+	Session *secrets.Session
+
 	// DryRun makes doJSONRequest print mutating calls as a plan instead of
 	// executing them (reads still run, so dataset-name resolution works).
 	DryRun bool
@@ -105,8 +110,25 @@ func newApp(cmd *cobra.Command, opts appOptions) (*App, error) {
 	}
 	quiet, _ := cmd.Flags().GetBool("quiet")
 	var secretLookupErr error
+	var session *secrets.Session
 	if cfg.APIKey() == "" {
 		switch key, fb, err := secretLookup(profileOrDefault(cfg.Profile())); {
+		case err == nil && secrets.IsSession(key):
+			s, serr := loadSession(cmd.Context(), profileOrDefault(cfg.Profile()), key)
+			switch {
+			case serr == nil:
+				session = s
+			case opts.allowNewProfile || opts.lenientConfig:
+				// login, logout and config must still run on an expired
+				// or unreadable session: they are how it gets replaced.
+				secretLookupErr = serr
+			default:
+				return nil, serr
+			}
+			if fb && !quiet {
+				_, _ = fmt.Fprintln(cmd.ErrOrStderr(),
+					"Warning: OS keychain unavailable — using the credentials file fallback.")
+			}
 		case err == nil:
 			cfg.Inject("api_key", key, config.SourceKeychain)
 			if fb && !quiet {
@@ -205,6 +227,9 @@ func newApp(cmd *cobra.Command, opts appOptions) (*App, error) {
 	// CRITICAL: httpClient captures cfg.APIKey() at construction time, so the
 	// keychain injection above MUST happen before this line.
 	httpClient := api.NewHTTPClient(cfg.APIKey(), version.Version)
+	if tr, ok := httpClient.Transport.(*api.Transport); ok && session != nil {
+		tr.BearerToken = session.IDToken
+	}
 	if debug, _ := cmd.Flags().GetBool("debug"); debug {
 		if tr, ok := httpClient.Transport.(*api.Transport); ok {
 			tr.Base = &api.DebugTransport{Base: tr.Base, W: cmd.ErrOrStderr()}
@@ -246,6 +271,7 @@ func newApp(cmd *cobra.Command, opts appOptions) (*App, error) {
 		JQListHint:      jqListHint,
 		RawOutput:       rawOutput,
 		SecretLookupErr: secretLookupErr,
+		Session:         session,
 		Color:           output.ColorEnabled(noColor, ttyNow, os.Getenv),
 	}
 	// A .bronto.toml can pick the profile, which brings that profile's key
@@ -256,6 +282,10 @@ func newApp(cmd *cobra.Command, opts appOptions) (*App, error) {
 	}
 	return app, nil
 }
+
+// HasCredential reports whether requests will be authenticated, with an
+// API key or a browser-login session.
+func (a *App) HasCredential() bool { return a.Config.APIKey() != "" || a.Session != nil }
 
 // Notef prints a non-data confirmation ("Deleted widget x.") to stderr
 // unless --quiet is set. Dry-run plans and errors are not notices: they
