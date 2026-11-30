@@ -295,7 +295,12 @@ func newAuthStatusCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "status",
 		Short: "Show the resolved profile, credential source, and API reachability",
-		Args:  cobra.NoArgs,
+		Long: `Show the resolved profile, credential source, and API reachability.
+
+key_source is where the credential comes from: flag, env or keychain for an API key
+(key shows its first characters), or session for a browser sign-in (key shows the
+signed-in email). status is ok when the API accepts the credential.`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			app, err := NewApp(cmd)
 			if err != nil {
@@ -307,6 +312,11 @@ func newAuthStatusCmd() *cobra.Command {
 				key, source = v.Val, string(v.Source)
 			}
 			maskedKey := maskSecret(key)
+			if key == "" && app.Session != nil {
+				// A browser sign-in: name who is signed in, never the
+				// tokens.
+				source, maskedKey = "session", app.Session.Email
+			}
 
 			status := "no key"
 			// liveErr is a failure of the live check that is NOT about the
@@ -315,7 +325,7 @@ func newAuthStatusCmd() *cobra.Command {
 			// the user to 'bronto auth login' for an outage.
 			var liveErr error
 			switch {
-			case key != "":
+			case app.HasCredential():
 				status, liveErr = checkLiveStatus(cmd.Context(), app)
 			case app.SecretLookupErr != nil:
 				// A genuine credential-lookup failure (e.g. a corrupt

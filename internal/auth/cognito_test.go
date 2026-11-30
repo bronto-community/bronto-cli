@@ -130,3 +130,54 @@ func TestAuthorizeURL(t *testing.T) {
 		}
 	}
 }
+
+func TestRefreshTransportErrorsAreTyped(t *testing.T) {
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(2 * time.Second):
+		}
+	}))
+	defer slow.Close()
+	// Headers arrive, then the body stops short of its Content-Length.
+	cut := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"Authentic`))
+		if hj, ok := w.(http.Hijacker); ok {
+			conn, _, _ := hj.Hijack()
+			_ = conn.Close()
+		}
+	}))
+	defer cut.Close()
+
+	cases := []struct {
+		name, url string
+		timeout   time.Duration
+		code      string
+	}{
+		{"timeout", slow.URL, 50 * time.Millisecond, "timeout"},
+		{"body cut off", cut.URL, 5 * time.Second, "network_error"},
+		{"unreachable", "http://127.0.0.1:1", 5 * time.Second, "network_error"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &Cognito{Endpoint: tc.url, HTTP: &http.Client{Timeout: tc.timeout}}
+			_, err := c.Refresh(context.Background(), "client-1", "rt")
+			var ce *clierr.Error
+			if !errors.As(err, &ce) || ce.Code != tc.code || !ce.Retryable {
+				t.Fatalf("err = %#v, want retryable %s", err, tc.code)
+			}
+			if !strings.Contains(ce.Message, "Cognito") {
+				t.Errorf("message %q doesn't say what failed", ce.Message)
+			}
+		})
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	c := &Cognito{Endpoint: slow.URL, HTTP: slow.Client()}
+	if _, err := c.Refresh(ctx, "client-1", "rt"); !errors.Is(err, context.Canceled) {
+		t.Errorf("cancelled: err = %v, want context.Canceled", err)
+	}
+}

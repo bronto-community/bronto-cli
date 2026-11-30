@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -16,6 +18,7 @@ import (
 
 	"github.com/zalando/go-keyring"
 
+	"github.com/bronto-community/bronto-cli/internal/api"
 	"github.com/bronto-community/bronto-cli/internal/auth"
 	"github.com/bronto-community/bronto-cli/internal/clierr"
 	"github.com/bronto-community/bronto-cli/internal/secrets"
@@ -235,6 +238,39 @@ func TestBrowserLoginAlreadyLoggedIn(t *testing.T) {
 	}
 }
 
+func TestBrowserLoginConfiguredRegionOverridesTheSessionShortcut(t *testing.T) {
+	for _, tc := range []struct {
+		name, envRegion, wantStatus string
+	}{
+		{"region from the environment differs", "us", "logged_in"},
+		{"region from the environment matches", "eu", "already_logged_in"},
+		{"only the built-in default", "", "already_logged_in"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			browserLoginEnv(t)
+			t.Setenv("BRONTO_REGION", tc.envRegion)
+			storeSession(t, secrets.Session{Region: "eu", Pool: "social", ClientID: "client-1",
+				RefreshToken: "rt-secret", IDToken: "still-valid", ExpiresAt: time.Now().Add(time.Hour),
+				Email: "alice@example.com", OrgID: "org-1"})
+			opened, open := webApp("", func(h *auth.Handoff) { h.Region = "us" })
+			stubVar(t, &browserOpen, open)
+			stdout, _, err := runCLI(t, "auth", "login", "--browser", "-o", "json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if l := jsonLines(t, stdout); l[len(l)-1]["status"] != tc.wantStatus {
+				t.Fatalf("stdout %q, want status %s", stdout, tc.wantStatus)
+			}
+			if tc.wantStatus == "logged_in" {
+				<-opened
+				if s := storedSession(t, "default"); s.Region != "us" {
+					t.Errorf("stored session region %q, want us", s.Region)
+				}
+			}
+		})
+	}
+}
+
 func TestBrowserLoginForceAndUnrefreshableSessionSignInAgain(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -353,6 +389,68 @@ func TestBrowserLoginRejectsKeyStdin(t *testing.T) {
 	}
 }
 
+// auth status checks a browser session against the API, like an API key,
+// and names the signed-in user instead of printing a token.
+func TestAuthStatusWithBrowserSession(t *testing.T) {
+	browserLoginEnv(t)
+	var gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		gotAuth = req.Header.Get("Authorization")
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+	storeSession(t, secrets.Session{Region: "eu", Pool: "social", ClientID: "client-1",
+		RefreshToken: "rt-secret", IDToken: "id-token-secret", ExpiresAt: time.Now().Add(time.Hour),
+		Email: "alice@example.com", OrgID: "org-1"})
+
+	stdout, _, err := runCLI(t, "auth", "status", "--base-url", srv.URL, "-o", "json")
+	if err != nil {
+		t.Fatalf("auth status: %v (stdout %q)", err, stdout)
+	}
+	if gotAuth != "Bearer id-token-secret" {
+		t.Errorf("live check sent Authorization %q", gotAuth)
+	}
+	if strings.Contains(stdout, "id-token-secret") || strings.Contains(stdout, "rt-secret") {
+		t.Fatalf("status printed a token: %s", stdout)
+	}
+	var rows []map[string]any
+	if err := json.Unmarshal([]byte(stdout), &rows); err != nil || len(rows) != 1 {
+		t.Fatalf("stdout %q: %v", stdout, err)
+	}
+	if r := rows[0]; r["status"] != "ok" || r["key_source"] != "session" || r["key"] != "alice@example.com" {
+		t.Errorf("row = %v", r)
+	}
+
+	// A session the API rejects is reported like a rejected key: exit 3.
+	srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(401) })
+	if _, _, err := runCLI(t, "auth", "status", "--base-url", srv.URL, "-o", "json"); clierr.ExitCode(err) != 3 {
+		t.Errorf("rejected session: err = %v, want exit 3", err)
+	}
+}
+
+// search --local makes no API request, so it neither refreshes the
+// session nor fails when the session can't be refreshed.
+func TestLocalSearchIgnoresTheSession(t *testing.T) {
+	r := browserLoginEnv(t)
+	r.tok = func() (*auth.Tokens, error) { return nil, clierr.New("auth_expired", "revoked") }
+	storeSession(t, secrets.Session{Region: "eu", Pool: "social", ClientID: "client-1",
+		RefreshToken: "rt-secret", IDToken: "expired", ExpiresAt: time.Now().Add(-time.Hour)})
+	file := filepath.Join(t.TempDir(), "events.jsonl")
+	if err := os.WriteFile(file, []byte(`{"status":502}`+"\n"+`{"status":200}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stdout, _, err := runCLI(t, "search", "--local", file, "status >= 500", "-o", "jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(stdout, "\n") != 1 || !strings.Contains(stdout, "502") {
+		t.Fatalf("stdout %q", stdout)
+	}
+	if r.calls != 0 {
+		t.Fatalf("refreshed the session %d times for an offline search", r.calls)
+	}
+}
+
 // A stored session authenticates other commands with its ID token, and
 // is refreshed first when near expiry.
 func TestStoredSessionSendsBearerAndRefreshes(t *testing.T) {
@@ -418,5 +516,106 @@ func TestAuthTokenExplainsBrowserSession(t *testing.T) {
 	}
 	if strings.Contains(stdout, "still-valid") || strings.Contains(stdout, "rt-secret") {
 		t.Fatalf("auth token printed session tokens: %q", stdout)
+	}
+}
+
+// A session's ID token lasts an hour. A long-running command (tail,
+// exports --wait) must refresh it as it goes instead of sending an expired
+// token: the transport asks sessionTokens for the token on every request.
+func TestSessionTokenRefreshesDuringALongRun(t *testing.T) {
+	r := browserLoginEnv(t)
+	now := time.Now()
+	stubVar(t, &timeNow, func() time.Time { return now })
+	r.tok = func() (*auth.Tokens, error) {
+		exp := now.Add(time.Hour)
+		return &auth.Tokens{IDToken: fakeIDToken(t, "alice@example.com", "org-1", exp), ExpiresAt: exp}, nil
+	}
+	var mu sync.Mutex
+	var seen []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		mu.Lock()
+		seen = append(seen, req.Header.Get("Authorization"))
+		mu.Unlock()
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+	storeSession(t, secrets.Session{Region: "eu", Pool: "social", ClientID: "client-1",
+		RefreshToken: "rt-secret", IDToken: "first", ExpiresAt: now.Add(time.Hour)})
+
+	root := NewRootCmd()
+	cmd, _, err := root.Find([]string{"ping"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	app, err := NewApp(cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	get := func() {
+		t.Helper()
+		req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, srv.URL+"/logs", nil)
+		if _, err := api.Do(app.HTTPClient, req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	get()
+	if r.calls != 0 || seen[0] != "Bearer first" {
+		t.Fatalf("calls %d, sent %q", r.calls, seen[0])
+	}
+
+	// 58 minutes on, the token is within the refresh margin: requests made
+	// concurrently share one refresh.
+	now = now.Add(58 * time.Minute)
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() { defer wg.Done(); get() }()
+	}
+	wg.Wait()
+	if r.calls != 1 {
+		t.Fatalf("refreshed %d times, want once", r.calls)
+	}
+	stored := storedSession(t, "default")
+	for _, a := range seen[1:] {
+		if a != "Bearer "+stored.IDToken || stored.IDToken == "first" {
+			t.Fatalf("sent %q, stored token %q", a, stored.IDToken)
+		}
+	}
+}
+
+// Another bronto process refreshed the profile's session: use its stored
+// token instead of refreshing again (Cognito may have rotated the refresh
+// token this process holds).
+func TestSessionTokenAdoptsAFresherStoredSession(t *testing.T) {
+	r := browserLoginEnv(t)
+	now := time.Now()
+	stubVar(t, &timeNow, func() time.Time { return now })
+	storeSession(t, secrets.Session{Region: "eu", Pool: "social", ClientID: "client-1",
+		RefreshToken: "rt-new", IDToken: "from-other-process", ExpiresAt: now.Add(time.Hour)})
+	src := &sessionTokens{profile: "default", s: &secrets.Session{Region: "eu", Pool: "social", ClientID: "client-1",
+		RefreshToken: "rt-old", IDToken: "stale", ExpiresAt: now.Add(time.Minute)}}
+	tok, err := src.Token(context.Background())
+	if err != nil || tok != "from-other-process" || r.calls != 0 {
+		t.Fatalf("token %q, err %v, refreshes %d", tok, err, r.calls)
+	}
+}
+
+// A refresh that fails mid-run fails the request with the refresh's typed
+// error (auth_expired, exit 3), not a network error.
+func TestSessionTokenRefreshFailureIsTyped(t *testing.T) {
+	r := browserLoginEnv(t)
+	r.tok = func() (*auth.Tokens, error) {
+		return nil, clierr.New("auth_expired", "the session has expired or was revoked")
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{}`)) }))
+	defer srv.Close()
+	client := api.NewHTTPClient("", "test")
+	client.Transport.(*api.Transport).BearerSource = &sessionTokens{profile: "default",
+		s: &secrets.Session{Region: "eu", ClientID: "client-1", RefreshToken: "rt-secret", IDToken: "x", ExpiresAt: time.Now()}}
+	req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, srv.URL, nil)
+	_, err := api.Do(client, req)
+	var ce *clierr.Error
+	if !errors.As(err, &ce) || ce.Code != "auth_expired" || clierr.ExitCode(err) != 3 {
+		t.Fatalf("err = %#v", err)
 	}
 }

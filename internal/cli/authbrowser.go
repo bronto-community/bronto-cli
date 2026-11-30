@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -43,6 +44,51 @@ func addBrowserLoginFlags(cmd *cobra.Command, o *browserLoginOpts) {
 }
 
 func (o browserLoginOpts) wanted() bool { return o.browser || o.signup || o.noBrowser }
+
+// sessionTokens is the transport's bearer-token source for a browser
+// session. loadSession refreshes the token at startup; this keeps it fresh
+// for the rest of the run, so a 'tail' or 'exports --wait' that outlives
+// the ID token (an hour) refreshes it instead of failing with a 401.
+type sessionTokens struct {
+	profile string
+
+	mu sync.Mutex // one refresh at a time; concurrent requests wait for it
+	s  *secrets.Session
+}
+
+func (t *sessionTokens) Token(ctx context.Context) (string, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.s.IDToken != "" && timeNow().Add(auth.RefreshMargin).Before(t.s.ExpiresAt) {
+		return t.s.IDToken, nil
+	}
+	// Another bronto process may have refreshed the profile's session
+	// meanwhile (and Cognito may have rotated the refresh token): take the
+	// stored copy when it is fresher than ours.
+	if stored, _, err := secrets.Get(t.profile); err == nil && secrets.IsSession(stored) {
+		if s, err := secrets.ParseSession(stored); err == nil && s.ExpiresAt.After(t.s.ExpiresAt) {
+			t.s = s
+		}
+	}
+	e, err := auth.EndpointsFor(t.s.Region, "")
+	if err != nil {
+		return "", err
+	}
+	refreshed, err := auth.EnsureFresh(ctx, t.s, newRefresher(e), timeNow())
+	if err != nil {
+		return "", err
+	}
+	if refreshed {
+		enc, err := secrets.EncodeSession(*t.s)
+		if err != nil {
+			return "", err
+		}
+		if _, err := secrets.Store(t.profile, enc); err != nil {
+			return "", err
+		}
+	}
+	return t.s.IDToken, nil
+}
 
 // loadSession parses a stored session and refreshes it when its ID token
 // is near expiry, storing the refreshed session back.
@@ -90,7 +136,14 @@ func runBrowserLogin(cmd *cobra.Command, o browserLoginOpts) error {
 	profile := profileOrDefault(app.Config.Profile())
 	regionFlag, _ := cmd.Flags().GetString("region")
 
-	if s := app.Session; s != nil && !o.force && !o.signup && (regionFlag == "" || regionFlag == s.Region) {
+	// A valid session counts as already logged in unless another region
+	// was asked for: by --region, BRONTO_REGION or the profile's region,
+	// but not by the built-in default, which says nothing about intent.
+	wantRegion := regionFlag
+	if v, ok := app.Config.Get("region"); wantRegion == "" && ok && v.Source != config.SourceDefault {
+		wantRegion = v.Val
+	}
+	if s := app.Session; s != nil && !o.force && !o.signup && (wantRegion == "" || wantRegion == s.Region) {
 		return reportLogin(app, machine, "already_logged_in", profile, s, false)
 	}
 

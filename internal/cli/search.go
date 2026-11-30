@@ -64,7 +64,9 @@ func newSearchCmd() *cobra.Command {
 			"  bronto search --explain-only --since 1d",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			app, err := NewApp(cmd)
+			// --local reads a file and never calls the API, so it must not
+			// refresh (or need) a browser session.
+			app, err := newApp(cmd, appOptions{offline: localPath != ""})
 			if err != nil {
 				return err
 			}

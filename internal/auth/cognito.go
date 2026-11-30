@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bronto-community/bronto-cli/internal/api"
 	"github.com/bronto-community/bronto-cli/internal/clierr"
 )
 
@@ -83,15 +84,14 @@ func (c *Cognito) call(ctx context.Context, action string, in, out any) error {
 	req.Header.Set("X-Amz-Target", "AWSCognitoIdentityProviderService."+action)
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return clierr.New("network_error", fmt.Sprintf("could not reach Cognito: %v", err)).WithRetryable()
+		return cognitoTransportError(ctx, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	b, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		return err
+		// A response cut off mid-body (a timeout, a dropped connection) is
+		// the same kind of failure as no response at all.
+		return cognitoTransportError(ctx, err)
 	}
 	if resp.StatusCode == http.StatusOK {
 		return json.Unmarshal(b, out)
@@ -150,4 +150,24 @@ func ParseIDToken(tok string) (*IDClaims, error) {
 		c.ExpiresAt = time.Unix(int64(raw.Exp), 0)
 	}
 	return c, nil
+}
+
+// cognitoTransportError types a failed request to Cognito the way the API
+// client types its own (api.ClassifyTransportError): a cancelled context
+// passes through, a timeout is "timeout" (exit 5), anything else is
+// "network_error". Both are retryable, so a command fails with the same
+// code whether or not it had to refresh the session first.
+func cognitoTransportError(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	err = api.ClassifyTransportError(ctx, err)
+	var ce *clierr.Error
+	if errors.As(err, &ce) {
+		ce.Message = "could not reach Cognito to refresh the session: " + ce.Message
+		if ce.Code == "network_error" {
+			ce.Hint = "Check your network connection, then retry."
+		}
+	}
+	return err
 }

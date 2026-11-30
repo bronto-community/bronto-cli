@@ -80,7 +80,11 @@ Also accepts the [global flags](/cli/reference/commands/global-flags).
 
 ## bronto auth status
 
-Show the resolved profile, credential source, and API reachability
+Show the resolved profile, credential source, and API reachability.
+
+key\_source is where the credential comes from: flag, env or keychain for an API key
+(key shows its first characters), or session for a browser sign-in (key shows the
+signed-in email). status is ok when the API accepts the credential.
 
 ```sh
 bronto auth status [flags]

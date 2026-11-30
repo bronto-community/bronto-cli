@@ -139,4 +139,3 @@ A profile holds one credential: logging in with a key replaces a session, and a 
   - bearer headers;
   - `auth token` on a session.
 - **Live:** a user signs in to the test org by hand. The integration suite stays on API keys, because browser login can't run in CI.
-

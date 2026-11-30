@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -11,6 +12,12 @@ import (
 
 	"github.com/bronto-community/bronto-cli/internal/clierr"
 )
+
+// TokenSource returns a currently valid bearer token, refreshing it when
+// needed. It must be safe for concurrent use.
+type TokenSource interface {
+	Token(ctx context.Context) (string, error)
+}
 
 // IdempotentHint marks a POST as safe to retry (search queries are
 // reads in POST clothing). The header is internal — stripped before the
@@ -25,10 +32,15 @@ type Transport struct {
 	// BearerToken, when set, is sent as Authorization: Bearer instead of
 	// the API key header: a browser-login session's ID token.
 	BearerToken string
-	UserAgent   string
-	Base        http.RoundTripper
-	MaxRetries  int
-	Sleep       func(time.Duration) // injectable for tests; nil = time.Sleep
+	// BearerSource, when set, supplies the bearer token for each attempt
+	// instead of BearerToken, so a long-running command (tail, exports
+	// --wait) can refresh a session's short-lived token as it goes. An
+	// error from it fails the request with that error.
+	BearerSource TokenSource
+	UserAgent    string
+	Base         http.RoundTripper
+	MaxRetries   int
+	Sleep        func(time.Duration) // injectable for tests; nil = time.Sleep
 }
 
 func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -48,9 +60,16 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		attemptReq := req.Clone(req.Context())
 		attemptReq.Body = body
 		attemptReq.Header.Del(IdempotentHint)
-		if t.BearerToken != "" {
+		switch {
+		case t.BearerSource != nil:
+			tok, err := t.BearerSource.Token(req.Context())
+			if err != nil {
+				return nil, err
+			}
+			attemptReq.Header.Set("Authorization", "Bearer "+tok)
+		case t.BearerToken != "":
 			attemptReq.Header.Set("Authorization", "Bearer "+t.BearerToken)
-		} else {
+		default:
 			attemptReq.Header.Set("X-BRONTO-API-KEY", t.APIKey)
 		}
 		attemptReq.Header.Set("User-Agent", t.UserAgent)

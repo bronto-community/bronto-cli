@@ -90,6 +90,11 @@ type appOptions struct {
 	// a config section yet: auth login and config set create one, config
 	// list/get only inspect, and auth logout is idempotent.
 	allowNewProfile bool
+	// offline is for a command run that makes no API request (search
+	// --local): a stored browser session is neither refreshed nor
+	// required, so the command works with no network and a session that
+	// has expired.
+	offline bool
 }
 
 func newApp(cmd *cobra.Command, opts appOptions) (*App, error) {
@@ -113,6 +118,9 @@ func newApp(cmd *cobra.Command, opts appOptions) (*App, error) {
 	var session *secrets.Session
 	if cfg.APIKey() == "" {
 		switch key, fb, err := secretLookup(profileOrDefault(cfg.Profile())); {
+		case err == nil && secrets.IsSession(key) && opts.offline:
+			// Leave the session unloaded: refreshing it would be a network
+			// call this run doesn't need.
 		case err == nil && secrets.IsSession(key):
 			s, serr := loadSession(cmd.Context(), profileOrDefault(cfg.Profile()), key)
 			switch {
@@ -228,7 +236,7 @@ func newApp(cmd *cobra.Command, opts appOptions) (*App, error) {
 	// keychain injection above MUST happen before this line.
 	httpClient := api.NewHTTPClient(cfg.APIKey(), version.Version)
 	if tr, ok := httpClient.Transport.(*api.Transport); ok && session != nil {
-		tr.BearerToken = session.IDToken
+		tr.BearerSource = &sessionTokens{profile: profileOrDefault(cfg.Profile()), s: session}
 	}
 	if debug, _ := cmd.Flags().GetBool("debug"); debug {
 		if tr, ok := httpClient.Transport.(*api.Transport); ok {
