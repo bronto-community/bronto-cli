@@ -193,6 +193,7 @@ func TestResourceExamplesCoverSpecRequiredFields(t *testing.T) {
 			cmd := findSub(root, append(path, "create")...)
 			if cmd == nil {
 				t.Fatalf("%s create not registered", d.display())
+				return
 			}
 			if cmd.Example == newResourceCreateCmd(d).Example {
 				if body, ok := specBody(doc, d.createPath(), "POST"); ok {
