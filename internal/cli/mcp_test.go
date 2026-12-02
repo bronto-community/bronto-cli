@@ -342,6 +342,7 @@ func TestCheckMCPTarget(t *testing.T) {
 		{"bronto_us-2", "https://mcp.us.bronto.io/mcp", true},
 		{"local", "http://localhost:8080/mcp", true},
 		{"local", "http://127.0.0.1:8080/mcp", true},
+		{"local", "https://[::1]:8443/mcp", false}, // [ ] would be a shell glob in printed commands
 		{"-bronto", "https://mcp.eu.bronto.io/mcp", false},
 		{"", "https://mcp.eu.bronto.io/mcp", false},
 		{"a&calc", "https://mcp.eu.bronto.io/mcp", false},

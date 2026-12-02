@@ -65,7 +65,7 @@ var (
 	// The characters an MCP URL may hold here. On Windows the agents' CLIs
 	// are often npm .cmd shims, which run through cmd.exe, where & | < > ^ %
 	// and quotes are shell syntax, so they're refused on every OS.
-	mcpURLRE = regexp.MustCompile(`^https?://[A-Za-z0-9.:\[\]/_~-]+$`)
+	mcpURLRE = regexp.MustCompile(`^https?://[A-Za-z0-9.:/_~-]+$`)
 )
 
 // marshalJSON is json.MarshalIndent plus a final newline, without HTML
