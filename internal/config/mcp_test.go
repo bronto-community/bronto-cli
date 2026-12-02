@@ -2,6 +2,7 @@ package config
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -31,5 +32,33 @@ func TestMCPURLSources(t *testing.T) {
 		if _, err := Load(LoadOptions{Getenv: env(map[string]string{"BRONTO_MCP_URL": u}), WorkDir: dir, UserConfigDir: user}); err == nil {
 			t.Fatal(u)
 		}
+	}
+}
+
+// A rejected URL setting must not show a token or password in its error:
+// errors reach terminal logs and agent transcripts.
+func TestRejectedURLSettingHidesSecrets(t *testing.T) {
+	for _, key := range []string{"base_url", "ingest_url", "mcp_url"} {
+		for _, bad := range []string{
+			"https://example.com:bad/mcp?token=SECRET",
+			"ftp://example.com/mcp?token=SECRET",
+			"https://example.com:bad/mcp#SECRET",
+			"https://user:SECRET@example.com:bad/mcp",
+			"ftp://user:SECRET@example.com/mcp",
+		} {
+			err := ValidateURL(key, bad)
+			if err == nil {
+				t.Fatalf("%s=%q was accepted", key, bad)
+			}
+			if strings.Contains(err.Error(), "SECRET") {
+				t.Errorf("%s: error shows a secret: %v", key, err)
+			}
+			if !strings.Contains(err.Error(), "example.com") {
+				t.Errorf("%s: error no longer says which URL: %v", key, err)
+			}
+		}
+	}
+	if err := ValidateURL("base_url", "https://example.com/x?token=SECRET"); err == nil || strings.Contains(err.Error(), "SECRET") {
+		t.Errorf("base_url with a query: %v", err)
 	}
 }

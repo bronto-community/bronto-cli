@@ -188,16 +188,29 @@ func validateURLSetting(key, val string) error {
 		switch key {
 		case "ingest_url":
 			example = "https://ingestion.eu.bronto.io"
+		case "mcp_url":
+			example = "https://mcp.eu.bronto.io/mcp"
 		case "ask_url":
 			example = "https://api.openai.com/v1/chat/completions"
 		}
-		return clierr.New("config_invalid_url", fmt.Sprintf("%s must be an http(s) URL, got %q", key, RedactURLString(val))).
+		return clierr.New("config_invalid_url", fmt.Sprintf("%s must be an http(s) URL, got %q", key, redactURLForError(val))).
 			WithHint("Example: " + example)
 	case key == "base_url" && (u.RawQuery != "" || u.Fragment != "" || u.ForceQuery):
-		return clierr.New("config_invalid_url", fmt.Sprintf("base_url can't have a query string or fragment, got %q", RedactURLString(val))).
+		return clierr.New("config_invalid_url", fmt.Sprintf("base_url can't have a query string or fragment, got %q", redactURLForError(val))).
 			WithHint("Use only scheme, host and an optional path prefix, e.g. https://example.com/bronto")
 	}
 	return nil
+}
+
+// redactURLForError is a rejected URL as an error message may show it: the
+// password masked, and everything from the first ? or # dropped, since
+// tokens live there too. It works on values that don't parse.
+func redactURLForError(s string) string {
+	s = RedactURLString(s)
+	if i := strings.IndexAny(s, "?#"); i >= 0 {
+		return s[:i]
+	}
+	return s
 }
 
 // RedactURLString masks the password of a URL's userinfo
