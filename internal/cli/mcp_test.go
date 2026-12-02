@@ -130,6 +130,7 @@ func TestMCPCLIPlanAndConfirmation(t *testing.T) {
 			t.Run(agent+"/"+mode, func(t *testing.T) {
 				home := t.TempDir()
 				t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
+				setAgentCLIs(t, true)
 				oldHome, oldLook, oldRun := agentHomeDir, agentLookPath, runAgentMCP
 				agentHomeDir = func() (string, error) { return home, nil }
 				t.Setenv("CLAUDE_CONFIG_DIR", "")
@@ -216,6 +217,7 @@ func TestMCPCLIPlanAndConfirmation(t *testing.T) {
 	}
 }
 func TestMCPCLIArguments(t *testing.T) {
+	setAgentCLIs(t, true)
 	old := agentLookPath
 	agentLookPath = func(s string) (string, error) { return s, nil }
 	t.Cleanup(func() { agentLookPath = old })
@@ -380,6 +382,7 @@ func TestMCPAddCodexOffersSignIn(t *testing.T) {
 			home := t.TempDir()
 			t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
 			t.Setenv("BRONTO_MCP_URL", "https://mcp.eu.bronto.io/mcp")
+			setAgentCLIs(t, true)
 			oldHome, oldLook, oldRun, oldLogin, oldIn, oldOut := agentHomeDir, agentLookPath, runAgentMCP, runAgentLogin, stdinIsTTY, stdoutIsTTY
 			t.Cleanup(func() {
 				agentHomeDir, agentLookPath, runAgentMCP, runAgentLogin, stdinIsTTY, stdoutIsTTY = oldHome, oldLook, oldRun, oldLogin, oldIn, oldOut
@@ -518,5 +521,66 @@ func TestMCPAddThroughSymlinkKeepsFile(t *testing.T) {
 	b, _ := os.ReadFile(real)
 	if !strings.Contains(string(b), "mcp.eu.bronto.io") || !strings.Contains(string(b), "a & b <c>") {
 		t.Fatalf("target file: %s", b)
+	}
+}
+
+func setAgentCLIs(t *testing.T, on bool) {
+	t.Helper()
+	old := runAgentCLIs
+	runAgentCLIs = on
+	t.Cleanup(func() { runAgentCLIs = old })
+}
+
+// On Windows the agents' commands aren't run (npm .cmd shims): Claude Code's
+// config is edited directly and the Codex sign-in is printed, not offered.
+func TestMCPWithoutAgentCLIs(t *testing.T) {
+	setAgentCLIs(t, false)
+	oldRun, oldLogin, oldIn, oldOut := runAgentMCP, runAgentLogin, stdinIsTTY, stdoutIsTTY
+	t.Cleanup(func() { runAgentMCP, runAgentLogin, stdinIsTTY, stdoutIsTTY = oldRun, oldLogin, oldIn, oldOut })
+	runAgentMCP = func(_ context.Context, _ string, argv []string) error {
+		t.Errorf("agent command run: %v", argv)
+		return nil
+	}
+	runAgentLogin = runAgentMCP
+	stdinIsTTY = func() bool { return true }
+	stdoutIsTTY = func() bool { return true }
+	home := t.TempDir()
+	t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Setenv("BRONTO_MCP_URL", "https://mcp.eu.bronto.io/mcp")
+	oldHome, oldLook := agentHomeDir, agentLookPath
+	t.Cleanup(func() { agentHomeDir, agentLookPath = oldHome, oldLook })
+	agentHomeDir = func() (string, error) { return home, nil }
+	agentLookPath = func(s string) (string, error) { return s, nil }
+	for _, agent := range []string{"claude-code", "codex"} {
+		var out, notes bytes.Buffer
+		root := NewRootCmd()
+		root.SetOut(&out)
+		root.SetErr(&notes)
+		root.SetIn(strings.NewReader("y\n\n"))
+		root.SetArgs([]string{"mcp", "add", agent})
+		if err := root.Execute(); err != nil {
+			t.Fatal(agent, err, notes.String())
+		}
+		b, err := os.ReadFile(agentConfigPath(home, agentHomeOverride(agent), agent))
+		if err != nil || !strings.Contains(string(b), "mcp.eu.bronto.io") {
+			t.Fatalf("%s: config not written: %s %v", agent, b, err)
+		}
+		if agent == "codex" && !strings.Contains(notes.String(), "codex mcp login bronto-eu") {
+			t.Fatalf("codex: sign-in command not printed: %s", notes.String())
+		}
+	}
+}
+
+// --fields works on mcp status, piped or in a terminal.
+func TestMCPStatusFields(t *testing.T) {
+	oldOut := stdoutIsTTY
+	t.Cleanup(func() { stdoutIsTTY = oldOut })
+	for _, tty := range []bool{false, true} {
+		stdoutIsTTY = func() bool { return tty }
+		out, err := runMCP(t, t.TempDir(), nil, "mcp", "status", "codex", "--fields", "agent")
+		if err != nil || !strings.Contains(out, "codex") || strings.Contains(out, "matches_profile") || strings.Contains(out, "present") {
+			t.Fatalf("tty=%v: %q %v", tty, out, err)
+		}
 	}
 }

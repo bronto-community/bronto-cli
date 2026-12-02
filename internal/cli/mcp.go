@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"regexp"
 	"strings"
 	"time"
@@ -110,12 +111,18 @@ func checkMCPTarget(name, rawURL string) error {
 	return nil
 }
 
+// runAgentCLIs is whether the CLI may run an agent's own command (claude mcp
+// add, codex mcp login). Not on Windows, where npm installs them as .cmd
+// shims that need a batch launcher; there the config file is edited
+// directly and the sign-in command printed.
+var runAgentCLIs = runtime.GOOS != "windows"
+
 // mcpCLI is Claude Code's own command for the change, when claude is
 // installed: the supported way to edit ~/.claude.json, which Claude Code
 // rewrites while it runs. Codex and Cursor get a direct file edit (codex mcp
 // add would start a browser sign-in).
 func mcpCLI(agent, verb, name, url string) (string, []string) {
-	if agent != "claude-code" {
+	if agent != "claude-code" || !runAgentCLIs {
 		return "", nil
 	}
 	path, err := agentLookPath("claude")
@@ -253,8 +260,11 @@ func newMCPCmd() *cobra.Command {
 					// Agents rewrite their config often (Claude Code updates
 					// ~/.claude.json during sessions), so plan the write again
 					// from the file as it is now. Only the target entry has to
-					// be as it was shown, and that was just checked.
+					// be as it was shown: check it in the bytes being edited.
 					fresh, err := prepareFileChange(fileChange{File: path}, configValidator(args[0]), func(old []byte) ([]byte, error) {
+						if err := mcpEntryMatches(old, path, args[0], server, planned); err != nil {
+							return nil, err
+						}
 						next, _, err := editMCP(old, args[0], server, url, verb == "remove")
 						return next, err
 					})
@@ -271,7 +281,7 @@ func newMCPCmd() *cobra.Command {
 				switch args[0] {
 				case "codex":
 					codex, lookErr := agentLookPath("codex")
-					if lookErr == nil && !yes && app.StdoutIsTTY && stdinIsTTY() && askYesDefault(cmd, app, fmt.Sprintf("Sign in to %s now? [Y/n]: ", server)) {
+					if lookErr == nil && runAgentCLIs && !yes && app.StdoutIsTTY && stdinIsTTY() && askYesDefault(cmd, app, fmt.Sprintf("Sign in to %s now? [Y/n]: ", server)) {
 						if err := runAgentLogin(cmd.Context(), codex, []string{"mcp", "login", server}); err == nil {
 							return nil
 						}
@@ -362,7 +372,12 @@ func mcpEntryUnchanged(path, agent, name, planned string) error {
 	if err != nil {
 		return err
 	}
-	now, err := mcpEntrySnapshot(current, agent, name)
+	return mcpEntryMatches(current, path, agent, name, planned)
+}
+
+// mcpEntryMatches is mcpEntryUnchanged for file contents already read.
+func mcpEntryMatches(data []byte, path, agent, name, planned string) error {
+	now, err := mcpEntrySnapshot(data, agent, name)
 	if err != nil {
 		return err
 	}
