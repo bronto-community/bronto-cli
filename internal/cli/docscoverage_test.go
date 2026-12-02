@@ -284,7 +284,8 @@ func TestDocsReferenceComplete(t *testing.T) {
 				pages[top.Name()] = ""
 				continue
 			}
-			page = string(data)
+			// A Windows checkout can have CRLF line endings.
+			page = strings.ReplaceAll(string(data), "\r\n", "\n")
 			pages[top.Name()] = page
 		}
 		if page == "" {
