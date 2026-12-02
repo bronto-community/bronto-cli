@@ -337,7 +337,7 @@ func ValidateUserValue(key, value string) error {
 		if _, err := output.ParseFormat(value); err != nil {
 			return err
 		}
-	case "base_url", "app_url", "ingest_url", "ask_url":
+	case "base_url", "app_url", "ingest_url", "mcp_url", "ask_url":
 		return validateURLSetting(key, value)
 	}
 	return nil

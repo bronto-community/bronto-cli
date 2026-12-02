@@ -23,6 +23,7 @@
         "cli/guides/access-management",
         "cli/guides/exports",
         "cli/guides/scripting",
+        "cli/guides/agent-onboarding",
         "cli/guides/ci-cd"
       ]
     },

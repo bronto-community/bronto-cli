@@ -163,6 +163,18 @@ bronto exports create --dataset <dataset> --since 1h --download out.ndjson.zst
 
 `--wait` polls until the export is `COMPLETE`/`FAILED`, giving up after `--wait-timeout` (default 15m) with a non-zero `export_wait_timeout` exit; `--download <path>` implies `--wait` and saves the result as zstd-compressed NDJSON (`zstd -dc out.ndjson.zst | bronto search --local - "<query>"`). Without `--since`/`--from` the export covers the last 15 minutes.
 
+## Agent connections
+
+`bronto mcp` adds the Bronto MCP server to a coding agent: `claude-code`, `codex` or `cursor`. It needs no sign-in or API key; the agent signs in to the server itself with OAuth afterwards.
+
+- `bronto mcp status [agent]`: whether each agent has the server and whether it matches the active profile. No agent scans this machine.
+- `bronto mcp print <agent>`: the command or config entry to add by hand. Changes nothing.
+- `bronto mcp add <agent>` / `bronto mcp remove <agent>`: show the change plan, then ask. `--dry-run` shows the plan only. Without a terminal they return `usage_confirmation_required` (exit 2): show the complete plan to the user and get their approval before rerunning with `--yes`. A dry-run plan never authorizes applying changes.
+
+Claude Code changes go through `claude` when installed (not on Windows); everything else goes straight to the config file: `~/.claude.json` (or `$CLAUDE_CONFIG_DIR`), `$CODEX_HOME/config.toml` (default `~/.codex`), `~/.cursor/mcp.json`. The server is named after the MCP host (`bronto-eu`); for a non-Bronto host `--name` is required. Names take letters, digits, `-` and `_`. `mcp_url` / `BRONTO_MCP_URL` (user config or environment only) points at another server: https, or http for localhost.
+
+After an applied add, tell the user how to sign in, as the CLI's note says: Claude Code `/mcp`, `codex mcp login <name>`, or Cursor Settings > MCP. With `--yes` the CLI never starts a sign-in itself; only a person answering the prompts in a terminal is offered the Codex sign-in.
+
 ## Plugins
 
 An executable named `bronto-<name>` anywhere on `PATH` is invoked when `<name>` is the first argument — e.g. `bronto deploy` invokes a `bronto-deploy` executable found on PATH. <!-- skilldoc:ignore: illustrative plugin name, not a real subcommand -->
