@@ -107,6 +107,7 @@ type setupState struct {
 	MCPURL            string `json:"mcp_url,omitempty"`
 	Telemetry         string `json:"telemetry"` // bronto, other, collector, managed, off, unsupported
 	TelemetryEndpoint string `json:"telemetry_endpoint,omitempty"`
+	TelemetrySource   string `json:"telemetry_source,omitempty"` // a file, or "environment"
 	Error             string `json:"error,omitempty"`
 }
 
@@ -156,10 +157,13 @@ func newSetupStatusCmd() *cobra.Command {
 					if err != nil {
 						s.Error = err.Error()
 					}
-					s.Telemetry, s.TelemetryEndpoint = telemetryState(findings)
+					s.Telemetry, s.TelemetryEndpoint, s.TelemetrySource = telemetryState(findings)
 				}
 				states = append(states, s)
 				line := fmt.Sprintf("%-12s MCP: %s %s %s\n%-12s telemetry: %s %s", agent, strings.ReplaceAll(s.MCP, "_", " "), s.MCPName, s.MCPURL, "", s.Telemetry, s.TelemetryEndpoint)
+				if s.TelemetrySource != "" {
+					line += " (from " + s.TelemetrySource + ")"
+				}
 				if s.Error != "" {
 					line += "\n             error: " + s.Error
 				}
@@ -171,19 +175,19 @@ func newSetupStatusCmd() *cobra.Command {
 }
 
 // telemetryState is where an agent's telemetry goes, most authoritative first.
-func telemetryState(findings []otelFinding) (string, string) {
+func telemetryState(findings []otelFinding) (state, endpoint, source string) {
 	for _, want := range []string{"managed", "bronto", "vendor", "collector"} {
 		for _, f := range findings {
 			if want == "managed" && f.Scope == "managed" {
-				return "managed", ""
+				return "managed", "", f.Source
 			}
 			if f.Class == want {
 				if want == "vendor" {
 					want = "other"
 				}
-				return want, safeEndpoint(f.Value)
+				return want, safeEndpoint(f.Value), f.Source
 			}
 		}
 	}
-	return "off", ""
+	return "off", "", ""
 }

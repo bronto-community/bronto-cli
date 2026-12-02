@@ -197,7 +197,7 @@ func managedSettingsPath(goos string) string {
 		return "/etc/claude-code/managed-settings.json"
 	}
 }
-func otelSources(home, work, codexHome, pshome, goos, agent string) []otelSource {
+func otelSources(home, work, override, pshome, goos, agent string) []otelSource {
 	var out []otelSource
 	for _, p := range []string{".zshrc", ".zprofile", ".bashrc", ".bash_profile", ".profile", ".config/fish/config.fish"} {
 		out = append(out, otelSource{filepath.Join(home, filepath.FromSlash(p)), "shell", "shell"})
@@ -214,15 +214,15 @@ func otelSources(home, work, codexHome, pshome, goos, agent string) []otelSource
 		out = append(out, otelSource{filepath.Join(home, ".config", "powershell", "Microsoft.PowerShell_profile.ps1"), "shell", "shell"})
 	}
 	if agent == "claude-code" {
-		out = append(out, otelSource{filepath.Join(home, ".claude", "settings.json"), "user", "json"}, otelSource{filepath.Join(work, ".claude", "settings.json"), "project", "json"}, otelSource{filepath.Join(work, ".claude", "settings.local.json"), "local", "json"}, otelSource{managedSettingsPath(goos), "managed", "json"})
+		out = append(out, otelSource{claudeSettingsPath(home, override), "user", "json"}, otelSource{filepath.Join(work, ".claude", "settings.json"), "project", "json"}, otelSource{filepath.Join(work, ".claude", "settings.local.json"), "local", "json"}, otelSource{managedSettingsPath(goos), "managed", "json"})
 	} else {
-		out = append(out, otelSource{agentConfigPath(home, codexHome, agent), "user", "toml"})
+		out = append(out, otelSource{agentConfigPath(home, override, agent), "user", "toml"})
 	}
 	return out
 }
-func inspectOTel(home, work, codexHome, pshome, goos, agent string, env map[string]string, read func(string) ([]byte, error), probe func(string) bool) []otelFinding {
+func inspectOTel(home, work, override, pshome, goos, agent string, env map[string]string, read func(string) ([]byte, error), probe func(string) bool) []otelFinding {
 	out := detectOTelEnv("environment", "environment", env)
-	sources := otelSources(home, work, codexHome, pshome, goos, agent)
+	sources := otelSources(home, work, override, pshome, goos, agent)
 	if goos == "windows" {
 		sources = append(sources, windowsProfileSources(env)...)
 	}
@@ -285,7 +285,7 @@ func currentOTel(agent string) ([]otelFinding, error) {
 		k, v, _ := strings.Cut(e, "=")
 		env[k] = v
 	}
-	out := inspectOTel(home, work, os.Getenv("CODEX_HOME"), "", runtime.GOOS, agent, env, os.ReadFile, collectorListening)
+	out := inspectOTel(home, work, agentHomeOverride(agent), "", runtime.GOOS, agent, env, os.ReadFile, collectorListening)
 	return append(out, persistedOTelEnv()...), nil
 }
 
@@ -344,4 +344,13 @@ func otelStatusSummary(agent string, f []otelFinding) string {
 		lines = append(lines, "  Also set: "+strings.Join(names, ", "))
 	}
 	return strings.Join(lines, "\n")
+}
+
+// claudeSettingsPath is Claude Code's user settings file; override is
+// $CLAUDE_CONFIG_DIR.
+func claudeSettingsPath(home, override string) string {
+	if override == "" {
+		override = filepath.Join(home, ".claude")
+	}
+	return filepath.Join(override, "settings.json")
 }

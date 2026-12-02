@@ -38,11 +38,7 @@ func telemetryPath(agent string) (string, error) {
 	}
 	path := agentConfigPath(home, agentHomeOverride(agent), agent)
 	if agent == "claude-code" {
-		dir := agentHomeOverride(agent)
-		if dir == "" {
-			dir = filepath.Join(home, ".claude")
-		}
-		path = filepath.Join(dir, "settings.json")
+		path = claudeSettingsPath(home, agentHomeOverride(agent))
 	}
 	if real, err := filepath.EvalSymlinks(path); err == nil {
 		path = real

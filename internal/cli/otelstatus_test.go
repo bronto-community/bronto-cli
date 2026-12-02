@@ -3,6 +3,7 @@ package cli
 import (
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -129,6 +130,15 @@ func TestWindowsAdditionalProfiles(t *testing.T) {
 		}
 		if !found {
 			t.Fatal(part)
+		}
+	}
+}
+
+// Detection reads the settings file setup writes, $CLAUDE_CONFIG_DIR included.
+func TestOTelSourcesFollowClaudeConfigDir(t *testing.T) {
+	for _, s := range otelSources("/home/test", "/work", "/custom", "", "linux", "claude-code") {
+		if s.Scope == "user" && s.Path != filepath.Join("/custom", "settings.json") {
+			t.Fatalf("user settings read from %s", s.Path)
 		}
 	}
 }
