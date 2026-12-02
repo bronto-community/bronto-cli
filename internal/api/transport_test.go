@@ -274,7 +274,6 @@ func TestErrorFromStatus(t *testing.T) {
 		e := ErrorFromStatus(c.status, []byte(`{"message":"nope"}`))
 		if e == nil {
 			t.Fatalf("status %d: nil error", c.status)
-			return
 		}
 		if e.Code != c.code || e.ExitCode() != c.exit || e.Retryable != c.retryable {
 			t.Errorf("status %d: got code=%s exit=%d retryable=%v", c.status, e.Code, e.ExitCode(), e.Retryable)
@@ -315,7 +314,6 @@ func TestErrorFromStatusMessageExtraction(t *testing.T) {
 			e := ErrorFromStatus(400, []byte(c.body))
 			if e == nil {
 				t.Fatal("nil error for 400")
-				return
 			}
 			if e.Message != c.want {
 				t.Errorf("message = %q, want %q", e.Message, c.want)
