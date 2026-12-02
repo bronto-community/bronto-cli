@@ -115,11 +115,8 @@ func inspectMCP(data []byte, agent, name, endpoint string, exact ...bool) mcpSta
 	if entry, ok := entry.(map[string]any); ok {
 		actual, _ := entry["url"].(string)
 		s.Matches = actual == endpoint
-		if u, err := url.Parse(actual); err == nil {
-			u.User = nil
-			u.RawQuery = ""
-			u.Fragment = ""
-			s.URL = u.String()
+		if actual != "" {
+			s.URL = displayURL(actual)
 		}
 	}
 	return s

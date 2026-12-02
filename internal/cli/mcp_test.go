@@ -261,18 +261,90 @@ func TestMCPEntryUnchangedIgnoresUnrelatedRewrites(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write(`{"numStartups":1,"mcpServers":{"other":{"url":"https://other"}}}`)
-	_, planned, err := editMCP([]byte(`{"numStartups":1,"mcpServers":{"other":{"url":"https://other"}}}`), "claude-code", "bronto-eu", "https://mcp.eu.bronto.io/mcp", false)
+	shown := `{"numStartups":1,"mcpServers":{"other":{"url":"https://other"},"bronto-eu":{"type":"http","url":"https://mcp.eu.bronto.io/mcp","headers":{"X-A":"1"}}}}`
+	planned, err := mcpEntrySnapshot([]byte(shown), "claude-code", "bronto-eu")
+	if err != nil || planned == "" {
+		t.Fatal(planned, err)
+	}
+	write(`{"projects":{"/a":{}},"numStartups":7,"mcpServers":{"other":{"url":"https://changed"},"bronto-eu":{"headers":{"X-A":"1"},"url":"https://mcp.eu.bronto.io/mcp","type":"http"}}}`)
+	if err := mcpEntryUnchanged(path, "claude-code", "bronto-eu", planned); err != nil {
+		t.Fatalf("an unrelated rewrite blocked the change: %v", err)
+	}
+	for _, changed := range []string{
+		`{"mcpServers":{"bronto-eu":{"type":"http","url":"https://elsewhere.example/mcp","headers":{"X-A":"1"}}}}`,
+		// Same URL, but a header changed after the plan was shown.
+		`{"mcpServers":{"bronto-eu":{"type":"http","url":"https://mcp.eu.bronto.io/mcp","headers":{"X-A":"2"}}}}`,
+		`{"mcpServers":{"bronto-eu":{"type":"http","url":"https://mcp.eu.bronto.io/mcp"}}}`,
+		`{"mcpServers":{}}`,
+	} {
+		write(changed)
+		if err := mcpEntryUnchanged(path, "claude-code", "bronto-eu", planned); err == nil {
+			t.Fatalf("a changed bronto-eu entry must require a fresh plan: %s", changed)
+		}
+	}
+	// No entry when planned, and one appeared since.
+	write(`{"mcpServers":{"bronto-eu":{"url":"https://x"}}}`)
+	if err := mcpEntryUnchanged(path, "claude-code", "bronto-eu", ""); err == nil {
+		t.Fatal("an entry that appeared after the plan must require a fresh plan")
+	}
+	// Codex: nested header tables are part of the entry.
+	codex := "[mcp_servers.b]\nurl = 'https://mcp.eu.bronto.io/mcp'\n[mcp_servers.b.http_headers]\nX = '1'\n"
+	p, err := mcpEntrySnapshot([]byte(codex), "codex", "b")
 	if err != nil {
 		t.Fatal(err)
 	}
-	write(`{"projects":{"/a":{}},"numStartups":7,"mcpServers":{"other":{"url":"https://other"}}}`)
-	if err := mcpEntryUnchanged(path, "claude-code", "bronto-eu", "https://mcp.eu.bronto.io/mcp", false, planned); err != nil {
-		t.Fatalf("an unrelated rewrite blocked the change: %v", err)
+	if q, _ := mcpEntrySnapshot([]byte(strings.Replace(codex, "X = '1'", "X = '2'", 1)), "codex", "b"); p == q {
+		t.Fatal("a Codex header change wasn't seen")
 	}
-	write(`{"mcpServers":{"bronto-eu":{"type":"http","url":"https://elsewhere.example/mcp"}}}`)
-	if err := mcpEntryUnchanged(path, "claude-code", "bronto-eu", "https://mcp.eu.bronto.io/mcp", false, planned); err == nil {
-		t.Fatal("a changed bronto-eu entry must require a fresh plan")
+}
+
+// Replacing an entry with another URL must never leave the agent without it:
+// it's one backed-up file write, not the agent CLI's remove and then add.
+func TestMCPReplaceIsOneFileWrite(t *testing.T) {
+	for _, agent := range []string{"claude-code", "codex"} {
+		t.Run(agent, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
+			t.Setenv("CLAUDE_CONFIG_DIR", "")
+			t.Setenv("BRONTO_MCP_URL", "https://mcp.eu.bronto.io/mcp")
+			oldHome, oldLook, oldRun := agentHomeDir, agentLookPath, runAgentMCP
+			t.Cleanup(func() { agentHomeDir, agentLookPath, runAgentMCP = oldHome, oldLook, oldRun })
+			agentHomeDir = func() (string, error) { return home, nil }
+			agentLookPath = func(s string) (string, error) { return s, nil }
+			runAgentMCP = func(_ context.Context, _ string, argv []string) error {
+				t.Errorf("agent CLI called for a replacement: %v", argv)
+				return nil
+			}
+			path := agentConfigPath(home, agentHomeOverride(agent), agent, false)
+			old := `{"mcpServers":{"test":{"type":"http","url":"https://mcp.us.bronto.io/mcp"},"keep":{"url":"https://k"}}}`
+			if agent == "codex" {
+				old = "[mcp_servers.test]\nurl = 'https://mcp.us.bronto.io/mcp'\n[mcp_servers.keep]\nurl = 'https://k'\n"
+			}
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var out, notes bytes.Buffer
+			root := NewRootCmd()
+			root.SetOut(&out)
+			root.SetErr(&notes)
+			root.SetArgs([]string{"mcp", "add", agent, "--name", "test", "--yes", "-o", "json"})
+			if err := root.Execute(); err != nil {
+				t.Fatal(err, notes.String())
+			}
+			if !strings.Contains(out.String(), `"replace"`) {
+				t.Fatalf("expected a replacement plan: %s", out.String())
+			}
+			b, _ := os.ReadFile(path)
+			if !strings.Contains(string(b), "https://mcp.eu.bronto.io/mcp") || strings.Contains(string(b), "mcp.us.bronto.io") || !strings.Contains(string(b), "https://k") {
+				t.Fatalf("replacement wrong: %s", b)
+			}
+			if backups, _ := filepath.Glob(path + ".bak-*"); len(backups) != 1 {
+				t.Fatalf("want one backup, got %v", backups)
+			}
+		})
 	}
 }
 
@@ -365,5 +437,33 @@ func TestMCPAddCodexOffersSignIn(t *testing.T) {
 				t.Fatal("--yes must not prompt")
 			}
 		})
+	}
+}
+
+// Plans, errors and status must never show a token or password from a URL:
+// they end up in terminal logs and agent transcripts.
+func TestMCPURLsShownWithoutSecrets(t *testing.T) {
+	for _, raw := range []string{
+		"https://user:SECRET@mcp.example.com/mcp",
+		"https://mcp.example.com/mcp?api_key=SECRET",
+		"https://mcp.example.com/mcp#SECRET",
+	} {
+		if got := displayURL(raw); strings.Contains(got, "SECRET") || !strings.Contains(got, "mcp.example.com/mcp") {
+			t.Errorf("displayURL(%q) = %q", raw, got)
+		}
+		if err := checkMCPTarget("bronto", raw); err == nil || strings.Contains(err.Error(), "SECRET") {
+			t.Errorf("checkMCPTarget(%q) = %v", raw, err)
+		}
+	}
+	// A replacement or removal plan shows the existing entry's URL.
+	old := []byte(`{"mcpServers":{"b":{"url":"https://u:SECRET@mcp.example.com/mcp?api_key=SECRET"}}}`)
+	for _, remove := range []bool{false, true} {
+		_, c, err := editMCP(old, "claude-code", "b", "https://mcp.eu.bronto.io/mcp", remove)
+		if err != nil || strings.Contains(c.Before+c.After+c.Note, "SECRET") {
+			t.Errorf("remove=%v: plan shows a secret: %+v %v", remove, c, err)
+		}
+	}
+	if s := inspectMCP(old, "claude-code", "b", "https://mcp.eu.bronto.io/mcp"); strings.Contains(s.URL, "SECRET") {
+		t.Errorf("status shows a secret: %q", s.URL)
 	}
 }

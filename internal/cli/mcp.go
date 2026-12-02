@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -15,7 +16,6 @@ import (
 	"time"
 
 	"github.com/bronto-community/bronto-cli/internal/clierr"
-	"github.com/bronto-community/bronto-cli/internal/config"
 	"github.com/pelletier/go-toml/v2"
 	"github.com/spf13/cobra"
 )
@@ -68,6 +68,20 @@ var (
 	mcpURLRE = regexp.MustCompile(`^https?://[A-Za-z0-9.:\[\]/_~-]+$`)
 )
 
+// displayURL is a URL as plans, errors and status may show it: without
+// userinfo, query or fragment, where tokens and passwords live. A URL that
+// doesn't parse isn't shown at all.
+func displayURL(raw string) string {
+	u, err := neturl.Parse(raw)
+	if err != nil {
+		return "(a URL that doesn't parse)"
+	}
+	u.User = nil
+	u.RawQuery, u.ForceQuery = "", false
+	u.Fragment, u.RawFragment = "", ""
+	return u.String()
+}
+
 // checkMCPTarget refuses a server name or MCP URL that isn't safe to write
 // into every agent's config or to pass to its CLI, on any OS.
 func checkMCPTarget(name, rawURL string) error {
@@ -78,7 +92,7 @@ func checkMCPTarget(name, rawURL string) error {
 	u, err := neturl.Parse(rawURL)
 	if err != nil || !mcpURLRE.MatchString(rawURL) || u.Hostname() == "" ||
 		(u.Scheme == "http" && u.Hostname() != "localhost" && u.Hostname() != "127.0.0.1") {
-		return clierr.New("config_invalid_url", fmt.Sprintf("invalid MCP URL %q", rawURL)).
+		return clierr.New("config_invalid_url", fmt.Sprintf("invalid MCP URL %q", displayURL(rawURL))).
 			WithHint("Set mcp_url (or BRONTO_MCP_URL) to an https URL with no query string, or unset it to use the region's.")
 	}
 	return nil
@@ -186,21 +200,30 @@ func newMCPCmd() *cobra.Command {
 			}
 			path := agentConfigPath(home, agentHomeOverride(args[0]), args[0], false)
 			var desc fileChange
-			f, err := prepareFileChange(fileChange{File: path}, configValidator(args[0]), func(old []byte) ([]byte, error) {
+			edit := func(old []byte) ([]byte, error) {
 				next, c, err := editMCP(old, args[0], server, url, verb == "remove")
 				desc = c
 				return next, err
-			})
+			}
+			f, err := prepareFileChange(fileChange{File: path}, configValidator(args[0]), edit)
+			if err != nil {
+				return err
+			}
+			// The target entry as the plan saw it, headers and options included.
+			planned, err := mcpEntrySnapshot(f.original, args[0], server)
 			if err != nil {
 				return err
 			}
 			desc.File = path
 			binary, cliArgs := mcpCLI(args[0], verb, server, url)
+			if desc.Action == "replace" {
+				// The agents' CLIs can only replace by removing first, which
+				// would lose the old entry if the add then failed. One
+				// backed-up file write swaps it instead.
+				binary = ""
+			}
 			if binary != "" && desc.Action != "none" {
 				desc.Note += "; run " + strings.Join(append([]string{strings.TrimSuffix(filepath.Base(binary), filepath.Ext(binary))}, cliArgs...), " ")
-				if desc.Action == "replace" {
-					desc.Note += "; remove the existing entry first"
-				}
 			}
 			f.Change = desc
 			ok, err := (changePlan{Changes: []fileChange{desc}}).Confirm(cmd, app, yes)
@@ -208,21 +231,29 @@ func newMCPCmd() *cobra.Command {
 				return err
 			}
 			if ok {
+				if err := mcpEntryUnchanged(path, args[0], server, planned); err != nil {
+					return err
+				}
 				if binary != "" {
-					if err := mcpEntryUnchanged(path, args[0], server, url, verb == "remove", desc); err != nil {
-						return err
-					}
-					if desc.Action == "replace" {
-						_, removeArgs := mcpCLI(args[0], "remove", server, url)
-						if err := runAgentMCP(cmd.Context(), binary, removeArgs); err != nil {
-							return err
-						}
-					}
 					if err := runAgentMCP(cmd.Context(), binary, cliArgs); err != nil && !mcpEntryInPlace(path, args[0], server, url, verb == "remove") {
 						return err
 					}
-				} else if _, err := f.Apply(); err != nil {
-					return err
+				} else {
+					// Agents rewrite their config often (Claude Code updates
+					// ~/.claude.json during sessions), so plan the write again
+					// from the file as it is now. Only the target entry has to
+					// be as it was shown, and that was just checked.
+					fresh, err := prepareFileChange(fileChange{File: path}, configValidator(args[0]), func(old []byte) ([]byte, error) {
+						next, _, err := editMCP(old, args[0], server, url, verb == "remove")
+						return next, err
+					})
+					if err != nil {
+						return err
+					}
+					fresh.Change = desc
+					if _, err := fresh.Apply(); err != nil {
+						return err
+					}
 				}
 			}
 			if ok && verb == "add" {
@@ -280,16 +311,50 @@ func sameJSONBytes(a, b []byte) bool {
 // shown. The rest of the file is not compared: Claude Code rewrites
 // ~/.claude.json constantly while it runs (usually it's the agent running
 // this command), so a whole-file check would fail almost every time.
-func mcpEntryUnchanged(path, agent, name, url string, remove bool, planned fileChange) error {
+// mcpEntrySnapshot is the named server entry in an agent's config, complete
+// (URL, headers, every option), in a canonical form to compare; "" when
+// there is no such entry. The rest of the file is ignored.
+func mcpEntrySnapshot(data []byte, agent, name string) (string, error) {
+	if len(bytes.TrimSpace(data)) == 0 {
+		return "", nil
+	}
+	var doc map[string]any
+	key := "mcpServers"
+	var err error
+	if agent == "codex" {
+		key = "mcp_servers"
+		err = toml.Unmarshal(data, &doc)
+	} else {
+		err = json.Unmarshal(data, &doc)
+	}
+	if err != nil {
+		return "", clierr.New("config_parse_error", "invalid agent configuration")
+	}
+	servers, _ := doc[key].(map[string]any)
+	entry, ok := servers[name]
+	if !ok {
+		return "", nil
+	}
+	b, err := json.Marshal(entry) // map keys sorted: a canonical form
+	if err != nil {
+		return "", clierr.New("config_parse_error", "invalid agent configuration")
+	}
+	return string(b), nil
+}
+
+// mcpEntryUnchanged refuses to apply a plan when the target entry has
+// changed in any way since the plan was shown. Changes elsewhere in the file
+// don't matter.
+func mcpEntryUnchanged(path, agent, name, planned string) error {
 	current, _, _, err := readPlanFile(path)
 	if err != nil {
 		return err
 	}
-	_, now, err := editMCP(current, agent, name, url, remove)
+	now, err := mcpEntrySnapshot(current, agent, name)
 	if err != nil {
 		return err
 	}
-	if now.Action != planned.Action || now.Before != planned.Before {
+	if now != planned {
 		return clierr.New("config_changed", "the "+name+" entry in "+path+" changed after the plan was shown; rerun to review a fresh plan")
 	}
 	return nil
@@ -385,7 +450,7 @@ func editMCP(old []byte, agent, name, url string, remove bool) ([]byte, fileChan
 		c.Before = "existing entry"
 		if m, ok := prev.(map[string]any); ok {
 			if u, ok := m["url"].(string); ok {
-				c.Before = config.RedactURLString(u)
+				c.Before = displayURL(u)
 			}
 		}
 	}
