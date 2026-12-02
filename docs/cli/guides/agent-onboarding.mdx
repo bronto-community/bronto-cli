@@ -1,10 +1,38 @@
 ---
 title: "Connect coding agents"
-description: "Add the Bronto MCP server to Claude Code, Codex or Cursor with the bronto CLI."
+description: "Connect Claude Code, Codex or Cursor to Bronto with the bronto CLI: the MCP server and the agent's own telemetry."
 icon: "plug"
 ---
 
-`bronto mcp` adds the Bronto MCP server to a coding agent, so the agent can search your logs, traces and metrics. The CLI needs no sign-in and no API key for this: it only writes the server's URL into the agent's config. The agent then signs in to Bronto itself, in the browser, with OAuth.
+`bronto setup` connects a coding agent to Bronto in one step:
+
+- **MCP:** adds the Bronto MCP server, so the agent can search your logs, traces and metrics. The agent signs in to Bronto itself, in the browser, with OAuth.
+- **Telemetry:** sends the agent's own logs, metrics and traces to Bronto with a 30-day, ingestion-only [API key](https://docs.bronto.io/Account-Management/API-Keys). Prompts, responses and tool content aren't sent.
+
+```sh
+bronto setup claude-code              # show the plan for both, ask, then apply
+bronto setup claude-code --dry-run    # the plan only
+bronto setup status                   # each agent's MCP connection and where its telemetry goes
+bronto setup remove claude-code       # undo both
+```
+
+Telemetry creates an API key, so `bronto setup` needs you [signed in](/cli/getting-started/authentication); `--dry-run` doesn't. Cursor has no local telemetry settings, so for Cursor only MCP is set up.
+
+## Telemetry
+
+| Agent | Settings file | Notes |
+| --- | --- | --- |
+| Claude Code | `~/.claude/settings.json`, or `$CLAUDE_CONFIG_DIR/settings.json` | Takes effect in a new session |
+| Codex | `~/.codex/config.toml`, or `$CODEX_HOME/config.toml` | Restart Codex. Codex logs always include the commands it runs, file paths and patches |
+
+- **The key** is named `bronto-otel-<agent>-<host>` and kept in the settings file. Run `bronto setup <agent>` again before it expires: a valid key is reused, and an expired one is replaced.
+- **Existing telemetry:** another vendor's endpoint is replaced, and the plan says which. When an administrator manages the settings, or a collector is configured or listening on this machine, nothing changes, and the plan says how to send to Bronto instead.
+- **Settings elsewhere:** telemetry set in a shell profile, the environment or a project's settings is left alone, and the plan says it may take precedence.
+- **`remove`** takes out only Bronto's settings and leaves the key to expire.
+
+## MCP only
+
+`bronto mcp` does just the MCP part. It needs no sign-in and no API key: it only writes the server's URL into the agent's config.
 
 ```sh
 bronto mcp add claude-code

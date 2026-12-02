@@ -193,113 +193,138 @@ func newMCPCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			server := name
-			if server == "" {
-				if server = defaultMCPName(app); server == "" {
-					return clierr.New("usage_invalid_flags", "mcp_url isn't a Bronto MCP host, so there's no default server name").
-						WithHint("Pass --name, for example --name bronto-local.")
-				}
-			}
-			url := app.Config.MCPURL()
-			if err := checkMCPTarget(server, url); err != nil {
+			server, url, err := mcpTarget(app, name)
+			if err != nil {
 				return err
 			}
 			if verb == "print" {
 				return printMCP(app, args[0], server, url)
 			}
-			home, err := agentHomeDir()
+			m, err := planMCP(args[0], server, url, verb)
 			if err != nil {
 				return err
 			}
-			path := agentConfigPath(home, agentHomeOverride(args[0]), args[0])
-			// A symlinked config (dotfile managers) is edited where it
-			// points, which keeps the link.
-			if real, err := filepath.EvalSymlinks(path); err == nil {
-				path = real
-			}
-			var desc fileChange
-			edit := func(old []byte) ([]byte, error) {
-				next, c, err := editMCP(old, args[0], server, url, verb == "remove")
-				desc = c
-				return next, err
-			}
-			f, err := prepareFileChange(fileChange{File: path}, configValidator(args[0]), edit)
-			if err != nil {
+			ok, err := (changePlan{Changes: []fileChange{m.Change}}).Confirm(cmd, app, yes)
+			if err != nil || !ok {
 				return err
 			}
-			// The target entry as the plan saw it, headers and options included.
-			planned, err := mcpEntrySnapshot(f.original, args[0], server)
-			if err != nil {
+			if err := m.apply(cmd.Context()); err != nil {
 				return err
 			}
-			desc.File = path
-			binary, cliArgs := mcpCLI(args[0], verb, server, url)
-			if desc.Action == "replace" {
-				// claude can only replace by removing first, which would lose
-				// the old entry if the add then failed. One backed-up file
-				// write swaps it instead.
-				binary = ""
-			}
-			if binary != "" && desc.Action != "none" {
-				desc.Note += "; run " + strings.Join(append([]string{strings.TrimSuffix(filepath.Base(binary), filepath.Ext(binary))}, cliArgs...), " ")
-			}
-			f.Change = desc
-			ok, err := (changePlan{Changes: []fileChange{desc}}).Confirm(cmd, app, yes)
-			if err != nil {
-				return err
-			}
-			if ok {
-				if err := mcpEntryUnchanged(path, args[0], server, planned); err != nil {
-					return err
-				}
-				if binary != "" {
-					if err := runAgentMCP(cmd.Context(), binary, cliArgs); err != nil {
-						return err
-					}
-				} else {
-					// Agents rewrite their config often (Claude Code updates
-					// ~/.claude.json during sessions), so plan the write again
-					// from the file as it is now. Only the target entry has to
-					// be as it was shown: check it in the bytes being edited.
-					fresh, err := prepareFileChange(fileChange{File: path}, configValidator(args[0]), func(old []byte) ([]byte, error) {
-						if err := mcpEntryMatches(old, path, args[0], server, planned); err != nil {
-							return nil, err
-						}
-						next, _, err := editMCP(old, args[0], server, url, verb == "remove")
-						return next, err
-					})
-					if err != nil {
-						return err
-					}
-					fresh.Change = desc
-					if _, err := fresh.Apply(); err != nil {
-						return err
-					}
-				}
-			}
-			if ok && verb == "add" {
-				switch args[0] {
-				case "codex":
-					codex, lookErr := agentLookPath("codex")
-					if lookErr == nil && runAgentCLIs && !yes && app.StdoutIsTTY && stdinIsTTY() && askYesDefault(cmd, app, fmt.Sprintf("Sign in to %s now? [Y/n]: ", server)) {
-						if err := runAgentLogin(cmd.Context(), codex, []string{"mcp", "login", server}); err == nil {
-							return nil
-						}
-						app.Notef("Sign-in didn't finish. The server is added; to sign in, run: codex mcp login %s\n", server)
-						return nil
-					}
-					app.Notef("After adding, run: codex mcp login %s\n", server)
-				case "claude-code":
-					app.Notef("After adding, restart Claude Code, run /mcp, choose %s and sign in.\n", server)
-				default:
-					app.Notef("After adding, open Cursor Settings > MCP and sign in to %s.\n", server)
-				}
+			if verb == "add" {
+				mcpSignIn(cmd, app, args[0], server, yes)
 			}
 			return nil
 		}
 		parent.AddCommand(cmd)
 	}
 	return parent
+}
+
+// mcpTarget is the server name (name, or one from the MCP URL's host) and URL.
+func mcpTarget(app *App, name string) (string, string, error) {
+	if name == "" {
+		if name = defaultMCPName(app); name == "" {
+			return "", "", clierr.New("usage_invalid_flags", "mcp_url isn't a Bronto MCP host, so there's no default server name").
+				WithHint("Pass --name, for example --name bronto-local.")
+		}
+	}
+	url := app.Config.MCPURL()
+	return name, url, checkMCPTarget(name, url)
+}
+
+// mcpChange is a planned MCP add or remove: show Change, then apply.
+type mcpChange struct {
+	agent, server, url, path, planned, binary string
+	remove                                    bool
+	args                                      []string
+	Change                                    fileChange
+}
+
+func planMCP(agent, server, url, verb string) (*mcpChange, error) {
+	home, err := agentHomeDir()
+	if err != nil {
+		return nil, err
+	}
+	m := &mcpChange{agent: agent, server: server, url: url, remove: verb == "remove"}
+	m.path = agentConfigPath(home, agentHomeOverride(agent), agent)
+	// A symlinked config (dotfile managers) is edited where it points, which
+	// keeps the link.
+	if real, err := filepath.EvalSymlinks(m.path); err == nil {
+		m.path = real
+	}
+	f, err := prepareFileChange(fileChange{File: m.path}, configValidator(agent), func(old []byte) ([]byte, error) {
+		next, c, err := editMCP(old, agent, server, url, m.remove)
+		m.Change = c
+		return next, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	// The target entry as the plan saw it, headers and options included.
+	if m.planned, err = mcpEntrySnapshot(f.original, agent, server); err != nil {
+		return nil, err
+	}
+	m.Change.File = m.path
+	m.binary, m.args = mcpCLI(agent, verb, server, url)
+	if m.Change.Action == "replace" {
+		// claude can only replace by removing first, which would lose the old
+		// entry if the add then failed. One backed-up file write swaps it.
+		m.binary = ""
+	}
+	if m.binary != "" && m.Change.Action != "none" {
+		m.Change.Note += "; run " + strings.Join(append([]string{strings.TrimSuffix(filepath.Base(m.binary), filepath.Ext(m.binary))}, m.args...), " ")
+	}
+	return m, nil
+}
+
+func (m *mcpChange) apply(ctx context.Context) error {
+	if m.Change.Action == "none" {
+		return nil
+	}
+	if err := mcpEntryUnchanged(m.path, m.agent, m.server, m.planned); err != nil {
+		return err
+	}
+	if m.binary != "" {
+		return runAgentMCP(ctx, m.binary, m.args)
+	}
+	// Agents rewrite their config often (Claude Code updates ~/.claude.json
+	// during sessions), so plan the write again from the file as it is now.
+	// Only the target entry has to be as it was shown: check it in the bytes
+	// being edited.
+	fresh, err := prepareFileChange(fileChange{File: m.path}, configValidator(m.agent), func(old []byte) ([]byte, error) {
+		if err := mcpEntryMatches(old, m.path, m.agent, m.server, m.planned); err != nil {
+			return nil, err
+		}
+		next, _, err := editMCP(old, m.agent, m.server, m.url, m.remove)
+		return next, err
+	})
+	if err != nil {
+		return err
+	}
+	fresh.Change = m.Change
+	_, err = fresh.Apply()
+	return err
+}
+
+// mcpSignIn says how to sign in after an add, or for Codex in a terminal
+// offers to do it now.
+func mcpSignIn(cmd *cobra.Command, app *App, agent, server string, yes bool) {
+	switch agent {
+	case "codex":
+		codex, lookErr := agentLookPath("codex")
+		if lookErr == nil && runAgentCLIs && !yes && app.StdoutIsTTY && stdinIsTTY() && askYesDefault(cmd, app, fmt.Sprintf("Sign in to %s now? [Y/n]: ", server)) {
+			if err := runAgentLogin(cmd.Context(), codex, []string{"mcp", "login", server}); err != nil {
+				app.Notef("Sign-in didn't finish. The server is added; to sign in, run: codex mcp login %s\n", server)
+			}
+			return
+		}
+		app.Notef("After adding, run: codex mcp login %s\n", server)
+	case "claude-code":
+		app.Notef("After adding, restart Claude Code, run /mcp, choose %s and sign in.\n", server)
+	default:
+		app.Notef("After adding, open Cursor Settings > MCP and sign in to %s.\n", server)
+	}
 }
 
 func configValidator(agent string) func([]byte) error {

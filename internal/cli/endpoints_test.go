@@ -136,6 +136,7 @@ var endpointProbes = map[string][][]string{
 // unprobedCommands can't be driven in-process; their inventory entries are
 // maintained by hand.
 var unprobedCommands = map[string]string{
+	"bronto setup":      "creates an ingestion key only after confirmation; covered by mocked key and setup tests",
 	"bronto repl":       "requires a terminal (GET /logs, /top-keys and POST /search are inventoried by hand)",
 	"bronto auth login": "stores the key in the OS keychain (its region probe, GET /logs, is inventoried by hand)",
 	"bronto login":      "alias for auth login",
@@ -145,6 +146,8 @@ var unprobedCommands = map[string]string{
 
 // commandsWithoutSpecEndpoints are probed too, and must make no request.
 var commandsWithoutSpecEndpoints = map[string][]string{
+	"bronto setup remove": {"setup", "remove", "cursor", "--dry-run"},
+	"bronto setup status": {"setup", "status", "cursor"},
 	"bronto mcp add":      {"mcp", "add", "claude-code", "--dry-run"},
 	"bronto mcp remove":   {"mcp", "remove", "claude-code", "--dry-run"},
 	"bronto mcp print":    {"mcp", "print", "codex"},

@@ -1,0 +1,189 @@
+package cli
+
+import (
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+)
+
+func newSetupCmd() *cobra.Command {
+	var name string
+	var yes bool
+	cmd := &cobra.Command{
+		Use:   "setup <agent>",
+		Short: "Connect a coding agent to Bronto: MCP and telemetry, after showing the plan",
+		Long: "Adds the Bronto MCP server to the agent (it signs in with OAuth) and sends the agent's\n" +
+			"logs, metrics and traces to Bronto with a 30-day ingestion key. Prompts, responses and\n" +
+			"tool content are not sent. Shows one plan for both, then asks before changing anything.\n" +
+			"Cursor has no local telemetry settings, so for Cursor only MCP is set up.",
+		Example: "  bronto setup claude-code\n" +
+			"  bronto setup codex --dry-run\n" +
+			"  bronto setup status\n" +
+			"  bronto setup remove claude-code",
+		Args:      cobra.ExactArgs(1),
+		ValidArgs: mcpAgents,
+		RunE:      func(cmd *cobra.Command, args []string) error { return runSetup(cmd, args[0], name, false, yes) },
+	}
+	cmd.Flags().StringVar(&name, "name", "", "MCP server name (default from the MCP URL, e.g. bronto-eu)")
+	cmd.Flags().BoolVar(&yes, "yes", false, "apply the displayed plan without prompting")
+
+	var removeName string
+	var removeYes bool
+	remove := &cobra.Command{
+		Use:       "remove <agent>",
+		Short:     "Remove Bronto's MCP server and telemetry settings from an agent, after showing the plan",
+		Args:      cobra.ExactArgs(1),
+		ValidArgs: mcpAgents,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runSetup(cmd, args[0], removeName, true, removeYes)
+		},
+	}
+	remove.Flags().StringVar(&removeName, "name", "", "MCP server name (default from the MCP URL, e.g. bronto-eu)")
+	remove.Flags().BoolVar(&removeYes, "yes", false, "apply the displayed plan without prompting")
+	cmd.AddCommand(newSetupStatusCmd(), remove)
+	return cmd
+}
+
+func runSetup(cmd *cobra.Command, agent, name string, remove, yes bool) error {
+	if err := checkAgent(agent); err != nil {
+		return err
+	}
+	app, err := newApp(cmd, appOptions{noCredentials: true})
+	if err != nil {
+		return err
+	}
+	server, url, err := mcpTarget(app, name)
+	if err != nil {
+		return err
+	}
+	verb := "add"
+	if remove {
+		verb = "remove"
+	}
+	m, err := planMCP(agent, server, url, verb)
+	if err != nil {
+		return err
+	}
+	t, err := planTelemetry(cmd, app, agent, remove)
+	if err != nil {
+		return err
+	}
+	ok, err := (changePlan{Changes: append([]fileChange{m.Change}, t.Changes...)}).Confirm(cmd, app, yes)
+	if err != nil || !ok {
+		return err
+	}
+	if err := m.apply(cmd.Context()); err != nil {
+		return err
+	}
+	if err := t.apply(cmd.Context()); err != nil {
+		if m.Change.Action != "none" {
+			app.Notef("The MCP change was made; the telemetry change wasn't. Rerun bronto setup %s to finish.\n", agent)
+		}
+		return err
+	}
+	if remove {
+		return nil
+	}
+	if t.changed() {
+		restart := "Restart Codex"
+		if agent == "claude-code" {
+			restart = "Start a new Claude Code session"
+		}
+		app.Notef("%s to send telemetry. The key expires %s; rerun bronto setup %s before then.\n", restart, time.Unix(t.key.Expiry, 0).UTC().Format("2 Jan 2006"), agent)
+	}
+	if m.Change.Action != "none" {
+		mcpSignIn(cmd, app, agent, server, yes)
+	}
+	return nil
+}
+
+type setupState struct {
+	Agent             string `json:"agent"`
+	MCP               string `json:"mcp"` // connected, other_url, not_connected
+	MCPName           string `json:"mcp_name,omitempty"`
+	MCPURL            string `json:"mcp_url,omitempty"`
+	Telemetry         string `json:"telemetry"` // bronto, other, collector, managed, off, unsupported
+	TelemetryEndpoint string `json:"telemetry_endpoint,omitempty"`
+	Error             string `json:"error,omitempty"`
+}
+
+func newSetupStatusCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:       "status [agent]",
+		Short:     "Show each agent's Bronto MCP connection and where its telemetry goes",
+		Args:      cobra.MaximumNArgs(1),
+		ValidArgs: mcpAgents,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			app, err := newApp(cmd, appOptions{noCredentials: true})
+			if err != nil {
+				return err
+			}
+			agents := mcpAgents
+			if len(args) > 0 {
+				if err := checkAgent(args[0]); err != nil {
+					return err
+				}
+				agents = args
+			}
+			home, err := agentHomeDir()
+			if err != nil {
+				return err
+			}
+			states := []setupState{}
+			var lines []string
+			for _, agent := range agents {
+				s := setupState{Agent: agent, MCP: "not_connected", Telemetry: "unsupported"}
+				path := agentConfigPath(home, agentHomeOverride(agent), agent)
+				data, err := os.ReadFile(path) // #nosec G304 -- read-only agent configuration at a resolved user path
+				if err != nil && !os.IsNotExist(err) {
+					s.Error = err.Error()
+				}
+				m := inspectMCP(data, agent, defaultMCPName(app), app.Config.MCPURL())
+				if m.Present {
+					s.MCP, s.MCPName, s.MCPURL = "other_url", m.Name, m.URL
+					if m.Matches {
+						s.MCP = "connected"
+					}
+				}
+				if m.Error != "" {
+					s.Error = m.Error
+				}
+				if agent != "cursor" {
+					findings, err := otelInspect(agent)
+					if err != nil {
+						s.Error = err.Error()
+					}
+					s.Telemetry, s.TelemetryEndpoint = telemetryState(findings)
+				}
+				states = append(states, s)
+				line := fmt.Sprintf("%-12s MCP: %s %s %s\n%-12s telemetry: %s %s", agent, strings.ReplaceAll(s.MCP, "_", " "), s.MCPName, s.MCPURL, "", s.Telemetry, s.TelemetryEndpoint)
+				if s.Error != "" {
+					line += "\n             error: " + s.Error
+				}
+				lines = append(lines, line)
+			}
+			return onboardingOutput(app, states, strings.Join(lines, "\n"))
+		},
+	}
+}
+
+// telemetryState is where an agent's telemetry goes, most authoritative first.
+func telemetryState(findings []otelFinding) (string, string) {
+	for _, want := range []string{"managed", "bronto", "vendor", "collector"} {
+		for _, f := range findings {
+			if want == "managed" && f.Scope == "managed" {
+				return "managed", ""
+			}
+			if f.Class == want {
+				if want == "vendor" {
+					want = "other"
+				}
+				return want, safeEndpoint(f.Value)
+			}
+		}
+	}
+	return "off", ""
+}

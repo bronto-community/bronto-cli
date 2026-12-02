@@ -71,6 +71,7 @@ Every code `bronto` emits is listed below. Scripts should match on `code`.
 | Code | Exit | When |
 | --- | --- | --- |
 | `auth_invalid_key` | 3 | the API rejected the key (HTTP 401) |
+| `auth_key_unavailable` | 3 | `bronto setup` couldn't use or create an ingestion key: an existing key of the same name isn't ingestion-only with an expiry, or the API returned something unexpected |
 | `auth_insufficient_role` | 3 | the key lacks permission (HTTP 403), often an ingestion-only key |
 | `auth_missing_key` | 3 | no key from flag, environment, or keychain |
 | `auth_status_not_ok` | 3 | `bronto auth status` found no usable key, or the API rejected it (401 or 403). Network and server failures keep their own code |

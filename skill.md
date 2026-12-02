@@ -165,7 +165,9 @@ bronto exports create --dataset <dataset> --since 1h --download out.ndjson.zst
 
 ## Agent connections
 
-`bronto mcp` adds the Bronto MCP server to a coding agent: `claude-code`, `codex` or `cursor`. It needs no sign-in or API key; the agent signs in to the server itself with OAuth afterwards.
+`bronto setup <agent>` does both parts below in one plan and one confirmation: the MCP server, and the agent's own telemetry (logs, metrics and traces; no prompts, responses or tool content) sent to Bronto with a 30-day ingestion-only API key named `bronto-otel-<agent>-<host>`, kept in the agent's settings file (`~/.claude/settings.json`, `$CODEX_HOME/config.toml`). It needs a signed-in profile because it creates that key; `--dry-run` doesn't. Rerunning it reuses a valid key and replaces an expired one. Cursor gets MCP only. `bronto setup status [agent]` shows each agent's MCP connection and where its telemetry goes (`bronto`, `other`, `collector`, `managed`, `off`, `unsupported`). `bronto setup remove <agent>` removes both and leaves the key to expire. Confirmation works as for `bronto mcp` below.
+
+`bronto mcp` adds only the Bronto MCP server to a coding agent: `claude-code`, `codex` or `cursor`. It needs no sign-in or API key; the agent signs in to the server itself with OAuth afterwards.
 
 - `bronto mcp status [agent]`: whether each agent has the server and whether it matches the active profile. No agent scans this machine.
 - `bronto mcp print <agent>`: the command or config entry to add by hand. Changes nothing.
