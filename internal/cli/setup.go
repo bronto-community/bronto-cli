@@ -15,10 +15,11 @@ func newSetupCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "setup <agent>",
 		Short: "Connect a coding agent to Bronto: MCP and telemetry, after showing the plan",
-		Long: "Adds the Bronto MCP server to the agent (it signs in with OAuth) and sends the agent's\n" +
-			"logs, metrics and traces to Bronto with a 30-day ingestion key. Prompts, responses and\n" +
-			"tool content are not sent. Shows one plan for both, then asks before changing anything.\n" +
-			"Cursor has no local telemetry settings, so for Cursor only MCP is set up.",
+		Long: "Adds the Bronto MCP server to the agent (it signs in with OAuth). For Claude Code and\n" +
+			"Codex it also turns on the agent's built-in OpenTelemetry export and points it at Bronto:\n" +
+			"the agent's own logs, metrics and traces, with a 30-day ingestion key. Prompts, responses\n" +
+			"and tool content are not sent. Cursor has no OpenTelemetry settings, so for Cursor only\n" +
+			"MCP is set up. Shows one plan, then asks before changing anything.",
 		Example: "  bronto setup claude-code\n" +
 			"  bronto setup codex --dry-run\n" +
 			"  bronto setup status\n" +

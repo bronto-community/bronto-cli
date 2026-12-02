@@ -6,8 +6,8 @@ icon: "plug"
 
 `bronto setup` connects a coding agent to Bronto in one step:
 
-- **MCP:** adds the Bronto MCP server, so the agent can search your logs, traces and metrics. The agent signs in to Bronto itself, in the browser, with OAuth.
-- **Telemetry:** sends the agent's own logs, metrics and traces to Bronto with a 30-day, ingestion-only [API key](https://docs.bronto.io/Account-Management/API-Keys). Prompts, responses and tool content aren't sent.
+- **MCP** (Claude Code, Codex, Cursor): adds the Bronto MCP server, so the agent can search your logs, traces and metrics. The agent signs in to Bronto itself, in the browser, with OAuth.
+- **Telemetry** (Claude Code, Codex): turns on the agent's built-in OpenTelemetry export and points it at Bronto, with a 30-day, ingestion-only [API key](https://docs.bronto.io/Account-Management/API-Keys). What's sent is the agent's own logs, metrics and traces, in its own format. Prompts, responses and tool content aren't sent.
 
 ```sh
 bronto setup claude-code              # show the plan for both, ask, then apply
@@ -16,7 +16,7 @@ bronto setup status                   # each agent's MCP connection and where it
 bronto setup remove claude-code       # undo both
 ```
 
-Telemetry creates an API key, so `bronto setup` needs you [signed in](/cli/getting-started/authentication); `--dry-run` doesn't. Cursor has no local telemetry settings, so for Cursor only MCP is set up.
+Telemetry creates an API key, so `bronto setup` needs you [signed in](/cli/getting-started/authentication); `--dry-run` doesn't. Cursor has no OpenTelemetry settings, so for Cursor only MCP is set up.
 
 ## Telemetry
 
