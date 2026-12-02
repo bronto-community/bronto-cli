@@ -15,6 +15,7 @@ func TestExitCodeMapping(t *testing.T) {
 		want int
 	}{
 		{"api_error", 1},
+		{"confirmation_required", 2},
 		{"usage_invalid_flag", 2},
 		{"config_secret_in_project_file", 2},
 		{"config_unknown_key", 2},

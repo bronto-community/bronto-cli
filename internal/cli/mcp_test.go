@@ -1,0 +1,369 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"testing/iotest"
+)
+
+func TestMCPEditors(t *testing.T) {
+	for _, agent := range []string{"claude-code", "cursor", "codex"} {
+		t.Run(agent, func(t *testing.T) {
+			old := []byte(`{"other":1,"mcpServers":{"other":{"url":"https://other"}}}`)
+			if agent == "codex" {
+				old = []byte("# keep\nmodel = 'x'\n[mcp_servers.other]\nurl = 'https://other'\n")
+			}
+			added, c, err := editMCP(old, agent, "bronto-eu", "https://mcp.eu.bronto.io/mcp", false)
+			if err != nil || c.Action != "add" {
+				t.Fatalf("%s %v", c.Action, err)
+			}
+			same, c, err := editMCP(added, agent, "bronto-eu", "https://mcp.eu.bronto.io/mcp", false)
+			if err != nil || c.Action != "none" || !bytes.Equal(added, same) {
+				t.Fatalf("no-op %s %v", same, err)
+			}
+			replaced, c, err := editMCP(added, agent, "bronto-eu", "https://mcp.us.bronto.io/mcp", false)
+			if err != nil || c.Action != "replace" || !strings.Contains(c.Before, "eu.bronto") {
+				t.Fatalf("%+v %v", c, err)
+			}
+			removed, c, err := editMCP(replaced, agent, "bronto-eu", "", true)
+			if err != nil || c.Action != "remove" || strings.Contains(string(removed), "bronto-eu") || !strings.Contains(string(removed), "https://other") {
+				t.Fatalf("%s %v", removed, err)
+			}
+			again, c, err := editMCP(removed, agent, "bronto-eu", "", true)
+			if err != nil || c.Action != "none" || !bytes.Equal(removed, again) {
+				t.Fatalf("%s %v", again, err)
+			}
+		})
+	}
+}
+func TestMCPJSONReordered(t *testing.T) {
+	old := []byte(`{ "mcpServers": {"bronto-eu": {"url":"u", "type":"http"}}, "keep":42 }`)
+	out, _, err := editMCP(old, "claude-code", "bronto-eu", "u", false)
+	if err != nil || !bytes.Equal(old, out) {
+		t.Fatalf("%s %v", out, err)
+	}
+}
+func TestMCPTOMLReplaceInPlace(t *testing.T) {
+	old := []byte("# keep\n[mcp_servers.'bronto.eu']\nurl = 'old'\n[mcp_servers.'bronto.eu'.headers]\nsecret='hidden'\n# inside removed table\n[mcp_servers.other]\n# other comment\nurl='other'\n")
+	out, _, err := editMCP(old, "codex", "bronto.eu", "new", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(out), "# keep\n[mcp_servers.\"bronto.eu\"]") || !strings.Contains(string(out), "[mcp_servers.other]\n# other comment\nurl='other'\n") || strings.Contains(string(out), "hidden") {
+		t.Fatal(string(out))
+	}
+}
+func TestMCPInvalid(t *testing.T) {
+	for _, agent := range []string{"claude-code", "codex"} {
+		if _, _, err := editMCP([]byte("[broken"), agent, "n", "u", false); err == nil {
+			t.Fatal(agent)
+		}
+	}
+	for _, old := range []string{"", "null", `{"mcpServers":null}`, `{"mcpServers":[]}`} {
+		if _, _, err := editMCP([]byte(old), "cursor", "n", "u", false); err == nil {
+			t.Fatal(old)
+		}
+	}
+}
+func TestAgentConfigPaths(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "home")
+	custom := filepath.Join(t.TempDir(), "codex")
+	if got := agentConfigPath(home, "", "claude-code", true); got != filepath.Join(home, ".claude", "settings.json") {
+		t.Fatal(got)
+	}
+	if got := agentConfigPath(home, custom, "codex", false); got != filepath.Join(custom, "config.toml") {
+		t.Fatal(got)
+	}
+	if got := agentConfigPath(home, "", "claude-code", false); got != filepath.Join(home, ".claude.json") {
+		t.Fatal(got)
+	}
+	// CLAUDE_CONFIG_DIR moves both of Claude Code's files into that directory.
+	claudeDir := filepath.Join(t.TempDir(), "claude")
+	if got := agentConfigPath(home, claudeDir, "claude-code", false); got != filepath.Join(claudeDir, ".claude.json") {
+		t.Fatal(got)
+	}
+	if got := agentConfigPath(home, claudeDir, "claude-code", true); got != filepath.Join(claudeDir, "settings.json") {
+		t.Fatal(got)
+	}
+	t.Setenv("CLAUDE_CONFIG_DIR", claudeDir)
+	t.Setenv("CODEX_HOME", custom)
+	if agentHomeOverride("claude-code") != claudeDir || agentHomeOverride("codex") != custom {
+		t.Fatal("agentHomeOverride doesn't read the agent's own variable")
+	}
+}
+
+func TestMCPLocalCommandNeverLoadsCredentials(t *testing.T) {
+	oldLookup, oldHome := secretLookup, agentHomeDir
+	secretLookup = func(string) (string, bool, error) {
+		t.Fatal("credential lookup for local command")
+		return "", false, nil
+	}
+	home := t.TempDir()
+	agentHomeDir = func() (string, error) { return home, nil }
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Cleanup(func() { secretLookup = oldLookup; agentHomeDir = oldHome })
+	for _, verb := range []string{"add", "remove", "print"} {
+		root := NewRootCmd()
+		root.SetOut(&bytes.Buffer{})
+		root.SetErr(&bytes.Buffer{})
+		root.SetArgs([]string{"mcp", verb, "claude-code", "--dry-run"})
+		if err := root.Execute(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestMCPSameURLKeepsAgentOptions(t *testing.T) {
+	for _, agent := range []string{"claude-code", "cursor", "codex"} {
+		old := []byte(`{"mcpServers":{"bronto-eu":{"url":"u","enabled":true}}}`)
+		if agent == "codex" {
+			old = []byte("[mcp_servers.bronto-eu]\nurl='u'\nstartup_timeout_sec=60\n")
+		}
+		next, change, err := editMCP(old, agent, "bronto-eu", "u", false)
+		if err != nil || change.Action != "none" || !bytes.Equal(old, next) {
+			t.Fatalf("%s: %s %v", agent, next, err)
+		}
+	}
+}
+
+func TestMCPCLIPlanAndConfirmation(t *testing.T) {
+	for _, agent := range []string{"claude-code", "codex"} {
+		for _, mode := range []string{"dry", "unconfirmed", "apply", "fallback", "noop", "failure", "killed-after-write", "remove"} {
+			t.Run(agent+"/"+mode, func(t *testing.T) {
+				home := t.TempDir()
+				t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
+				oldHome, oldLook, oldRun := agentHomeDir, agentLookPath, runAgentMCP
+				agentHomeDir = func() (string, error) { return home, nil }
+				t.Setenv("CLAUDE_CONFIG_DIR", "")
+				agentLookPath = func(s string) (string, error) {
+					if mode == "fallback" {
+						return "", os.ErrNotExist
+					}
+					return s, nil
+				}
+				calls := 0
+				runAgentMCP = func(_ context.Context, _ string, argv []string) error {
+					calls++
+					if mode == "failure" {
+						return errors.New("failed")
+					}
+					if mode == "killed-after-write" {
+						// codex mcp add writes the entry, then waits on an OAuth
+						// sign-in until it's killed: the entry is still in place.
+						b, _, err := editMCP(nil, agent, "test", "https://mcp.eu.bronto.io/mcp", false)
+						if err != nil {
+							t.Fatal(err)
+						}
+						p := agentConfigPath(home, agentHomeOverride(agent), agent, false)
+						if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
+							t.Fatal(err)
+						}
+						if err := os.WriteFile(p, b, 0600); err != nil {
+							t.Fatal(err)
+						}
+						return errors.New("signal: killed")
+					}
+					if argv[0] != "mcp" {
+						t.Fatal(argv)
+					}
+					return nil
+				}
+				t.Cleanup(func() { agentHomeDir = oldHome; agentLookPath = oldLook; runAgentMCP = oldRun })
+				path := agentConfigPath(home, agentHomeOverride(agent), agent, false)
+				if mode == "noop" || mode == "remove" {
+					b, _, err := editMCP(nil, agent, "test", "https://mcp.eu.bronto.io/mcp", false)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(path, b, 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				t.Setenv("BRONTO_MCP_URL", "https://mcp.eu.bronto.io/mcp")
+				verb := "add"
+				if mode == "remove" {
+					verb = "remove"
+				}
+				args := []string{"mcp", verb, agent, "--name", "test", "-o", "json"}
+				if mode == "dry" {
+					args = append(args, "--dry-run")
+				} else if mode != "unconfirmed" {
+					args = append(args, "--yes")
+				}
+				var out, notes bytes.Buffer
+				root := NewRootCmd()
+				root.SetOut(&out)
+				root.SetErr(&notes)
+				root.SetArgs(args)
+				err := root.Execute()
+				if mode == "failure" || mode == "unconfirmed" {
+					if err == nil {
+						t.Fatal("expected error")
+					}
+				} else if err != nil {
+					t.Fatal(err)
+				}
+				want := 0
+				if mode == "apply" || mode == "remove" || mode == "failure" || mode == "killed-after-write" {
+					want = 1
+				}
+				if calls != want {
+					t.Fatalf("calls %d want %d", calls, want)
+				}
+				note := strings.Contains(notes.String(), "After adding")
+				if note != (mode == "apply" || mode == "fallback" || mode == "killed-after-write") {
+					t.Fatalf("notes: %s", notes.String())
+				}
+				if mode == "fallback" {
+					if _, err := os.Stat(path); err != nil {
+						t.Fatal(err)
+					}
+				}
+			})
+		}
+	}
+}
+func TestMCPCLIArguments(t *testing.T) {
+	old := agentLookPath
+	agentLookPath = func(s string) (string, error) { return s, nil }
+	t.Cleanup(func() { agentLookPath = old })
+	for _, tc := range []struct {
+		agent, verb string
+		want        []string
+	}{
+		{"claude-code", "add", []string{"mcp", "add", "--transport", "http", "--scope", "user", "n", "u"}},
+		{"claude-code", "remove", []string{"mcp", "remove", "--scope", "user", "n"}},
+		{"codex", "add", []string{"mcp", "add", "n", "--url", "u"}},
+		{"codex", "remove", []string{"mcp", "remove", "n"}},
+	} {
+		_, got := mcpCLI(tc.agent, tc.verb, "n", "u")
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Fatal(got)
+		}
+	}
+}
+
+// Claude Code rewrites ~/.claude.json while it runs: changes elsewhere in the
+// file must not block applying the plan; a change to our entry must.
+func TestMCPEntryUnchangedIgnoresUnrelatedRewrites(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "claude.json")
+	write := func(s string) {
+		if err := os.WriteFile(path, []byte(s), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(`{"numStartups":1,"mcpServers":{"other":{"url":"https://other"}}}`)
+	_, planned, err := editMCP([]byte(`{"numStartups":1,"mcpServers":{"other":{"url":"https://other"}}}`), "claude-code", "bronto-eu", "https://mcp.eu.bronto.io/mcp", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(`{"projects":{"/a":{}},"numStartups":7,"mcpServers":{"other":{"url":"https://other"}}}`)
+	if err := mcpEntryUnchanged(path, "claude-code", "bronto-eu", "https://mcp.eu.bronto.io/mcp", false, planned); err != nil {
+		t.Fatalf("an unrelated rewrite blocked the change: %v", err)
+	}
+	write(`{"mcpServers":{"bronto-eu":{"type":"http","url":"https://elsewhere.example/mcp"}}}`)
+	if err := mcpEntryUnchanged(path, "claude-code", "bronto-eu", "https://mcp.eu.bronto.io/mcp", false, planned); err == nil {
+		t.Fatal("a changed bronto-eu entry must require a fresh plan")
+	}
+}
+
+func TestCheckMCPTarget(t *testing.T) {
+	for _, tc := range []struct {
+		name, url string
+		ok        bool
+	}{
+		{"bronto-eu", "https://mcp.eu.bronto.io/mcp", true},
+		{"bronto_us-2", "https://mcp.us.bronto.io/mcp", true},
+		{"local", "http://localhost:8080/mcp", true},
+		{"local", "http://127.0.0.1:8080/mcp", true},
+		{"-bronto", "https://mcp.eu.bronto.io/mcp", false},
+		{"", "https://mcp.eu.bronto.io/mcp", false},
+		{"a&calc", "https://mcp.eu.bronto.io/mcp", false},
+		{"a b", "https://mcp.eu.bronto.io/mcp", false},
+		{"a%PATH%", "https://mcp.eu.bronto.io/mcp", false},
+		{strings.Repeat("a", 65), "https://mcp.eu.bronto.io/mcp", false},
+		{"bronto", "https://mcp.eu.bronto.io/mcp?x=1&y=2", false},
+		{"bronto", "https://mcp.eu.bronto.io/mcp^&calc", false},
+		{"bronto", `https://mcp.eu.bronto.io/"mcp`, false},
+		{"bronto", "http://mcp.eu.bronto.io/mcp", false},
+		{"bronto", "ftp://mcp.eu.bronto.io/mcp", false},
+		{"bronto", "https:///mcp", false},
+	} {
+		if err := checkMCPTarget(tc.name, tc.url); (err == nil) != tc.ok {
+			t.Errorf("checkMCPTarget(%q, %q) = %v, want ok %v", tc.name, tc.url, err, tc.ok)
+		}
+	}
+}
+
+// After an interactive Codex add, the CLI offers to run codex mcp login. With
+// --yes (how agents and scripts run it) or a declined prompt it only prints
+// the command, and a failed sign-in doesn't fail the add.
+func TestMCPAddCodexOffersSignIn(t *testing.T) {
+	for _, tc := range []struct {
+		name, input string
+		yes         bool
+		loginErr    error
+		wantLogin   bool
+		wantNote    string
+	}{
+		{name: "accept", input: "y\n\n", wantLogin: true},
+		{name: "accept-explicit", input: "y\nyes\n", wantLogin: true},
+		{name: "decline", input: "y\nn\n", wantNote: "After adding, run: codex mcp login test"},
+		{name: "login-fails", input: "y\n\n", loginErr: errors.New("killed"), wantLogin: true, wantNote: "Sign-in didn't finish"},
+		{name: "yes-flag", input: "", yes: true, wantNote: "After adding, run: codex mcp login test"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
+			t.Setenv("BRONTO_MCP_URL", "https://mcp.eu.bronto.io/mcp")
+			oldHome, oldLook, oldRun, oldLogin, oldIn, oldOut := agentHomeDir, agentLookPath, runAgentMCP, runAgentLogin, stdinIsTTY, stdoutIsTTY
+			t.Cleanup(func() {
+				agentHomeDir, agentLookPath, runAgentMCP, runAgentLogin, stdinIsTTY, stdoutIsTTY = oldHome, oldLook, oldRun, oldLogin, oldIn, oldOut
+			})
+			agentHomeDir = func() (string, error) { return home, nil }
+			agentLookPath = func(s string) (string, error) { return s, nil }
+			runAgentMCP = func(context.Context, string, []string) error { return nil }
+			stdinIsTTY = func() bool { return true }
+			stdoutIsTTY = func() bool { return true }
+			var login []string
+			runAgentLogin = func(_ context.Context, _ string, argv []string) error {
+				login = argv
+				return tc.loginErr
+			}
+			args := []string{"mcp", "add", "codex", "--name", "test"}
+			if tc.yes {
+				args = append(args, "--yes")
+			}
+			var out, notes bytes.Buffer
+			root := NewRootCmd()
+			root.SetOut(&out)
+			root.SetErr(&notes)
+			root.SetIn(iotest.OneByteReader(strings.NewReader(tc.input)))
+			root.SetArgs(args)
+			if err := root.Execute(); err != nil {
+				t.Fatal(err, notes.String())
+			}
+			if tc.wantLogin != (login != nil) {
+				t.Fatalf("login ran: %v, want %v; %s", login, tc.wantLogin, notes.String())
+			}
+			if login != nil && strings.Join(login, " ") != "mcp login test" {
+				t.Fatal(login)
+			}
+			if !strings.Contains(notes.String(), tc.wantNote) {
+				t.Fatalf("notes %q, want %q", notes.String(), tc.wantNote)
+			}
+			if tc.yes && strings.Contains(notes.String(), "Sign in to") {
+				t.Fatal("--yes must not prompt")
+			}
+		})
+	}
+}

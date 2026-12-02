@@ -145,6 +145,10 @@ var unprobedCommands = map[string]string{
 
 // commandsWithoutSpecEndpoints are probed too, and must make no request.
 var commandsWithoutSpecEndpoints = map[string][]string{
+	"bronto mcp add":      {"mcp", "add", "claude-code", "--dry-run"},
+	"bronto mcp remove":   {"mcp", "remove", "claude-code", "--dry-run"},
+	"bronto mcp print":    {"mcp", "print", "codex"},
+	"bronto mcp status":   {"mcp", "status", "codex"},
 	"bronto auth logout":  {"auth", "logout"},
 	"bronto auth switch":  {"auth", "switch", "nope"},
 	"bronto auth token":   {"auth", "token"},

@@ -58,6 +58,7 @@ var envKeys = map[string]string{
 	"timeout":     "BRONTO_TIMEOUT",
 	"max_retries": "BRONTO_MAX_RETRIES",
 	"ingest_url":  "BRONTO_INGEST_URL",
+	"mcp_url":     "BRONTO_MCP_URL",
 	"ask_url":     "BRONTO_ASK_URL",
 	"ask_model":   "BRONTO_ASK_MODEL",
 	"ask_api_key": "BRONTO_ASK_API_KEY",
@@ -68,7 +69,7 @@ var envKeys = map[string]string{
 // from files. ask_url/ask_model configure the LLM endpoint for
 // `bronto ask` (ask_api_key is env-only, see SetUserValue); app_url is the
 // web-UI base for `search --url/--open` deep links.
-var userFileKeys = []string{"profile", "region", "base_url", "app_url", "org_id", "output", "default_dataset", "timeout", "max_retries", "ingest_url", "ask_url", "ask_model"}
+var userFileKeys = []string{"profile", "region", "base_url", "app_url", "org_id", "output", "default_dataset", "timeout", "max_retries", "ingest_url", "mcp_url", "ask_url", "ask_model"}
 
 // projectFileKeys are settable from a discovered .bronto.toml. It walks UP
 // from the working directory (loadProjectFile), so a project file can
@@ -160,7 +161,7 @@ func Load(opts LoadOptions) (*Config, error) {
 	// A malformed base_url would otherwise surface as a retryable
 	// network_error on the first request (or, with a query string, as a
 	// silently mangled path), so reject it as the config error it is.
-	for _, k := range []string{"base_url", "ingest_url"} {
+	for _, k := range []string{"base_url", "ingest_url", "mcp_url"} {
 		if v, ok := c.values[k]; ok && !opts.Lenient {
 			if err := validateURLSetting(k, v.Val); err != nil {
 				return nil, err
@@ -333,6 +334,14 @@ func (c *Config) ProjectFile() string { return c.projectFile }
 
 func (c *Config) APIKey() string  { return c.values["api_key"].Val }
 func (c *Config) Profile() string { return c.values["profile"].Val }
+
+// MCPURL returns the trusted override or the region MCP endpoint.
+func (c *Config) MCPURL() string {
+	if v, ok := c.Get("mcp_url"); ok {
+		return v.Val
+	}
+	return fmt.Sprintf("https://mcp.%s.bronto.io/mcp", c.values["region"].Val)
+}
 
 func (c *Config) BaseURL() string {
 	if v, ok := c.values["base_url"]; ok {

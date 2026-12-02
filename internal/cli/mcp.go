@@ -1,0 +1,465 @@
+package cli
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	neturl "net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/bronto-community/bronto-cli/internal/clierr"
+	"github.com/bronto-community/bronto-cli/internal/config"
+	"github.com/pelletier/go-toml/v2"
+	"github.com/spf13/cobra"
+)
+
+var agentHomeDir = os.UserHomeDir
+var agentLookPath = exec.LookPath
+var runAgentMCP = func(ctx context.Context, path string, args []string) error {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	// Do not echo agent output: it can contain unrelated server credentials.
+	if err := exec.CommandContext(ctx, path, args...).Run(); err != nil { // #nosec G204 -- installed agent executable and structured arguments, no shell
+		return clierr.New("config_io_error", "agent MCP command failed: "+err.Error())
+	}
+	return nil
+}
+
+// runAgentLogin runs the agent's OAuth sign-in in the user's terminal: it
+// prints a URL, opens the browser and waits for the user, so it gets the
+// terminal and minutes, not seconds. Only called after an interactive add.
+var runAgentLogin = func(ctx context.Context, path string, args []string) error {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	c := exec.CommandContext(ctx, path, args...) // #nosec G204 -- installed agent executable and checked arguments, no shell
+	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stderr, os.Stderr
+	return c.Run()
+}
+
+// askYesDefault asks a yes/no question whose default is yes: anything but
+// n or no, including an empty line, is yes. EOF is no.
+func askYesDefault(cmd *cobra.Command, app *App, question string) bool {
+	if _, err := fmt.Fprint(app.Stderr, question); err != nil {
+		return false
+	}
+	line, err := bufio.NewReader(cmd.InOrStdin()).ReadString('\n')
+	if err != nil {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(line)) {
+	case "n", "no":
+		return false
+	}
+	return true
+}
+
+var (
+	mcpNameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
+	// The characters an MCP URL may hold here. On Windows the agents' CLIs
+	// are often npm .cmd shims, which run through cmd.exe, where & | < > ^ %
+	// and quotes are shell syntax, so they're refused on every OS.
+	mcpURLRE = regexp.MustCompile(`^https?://[A-Za-z0-9.:\[\]/_~-]+$`)
+)
+
+// checkMCPTarget refuses a server name or MCP URL that isn't safe to write
+// into every agent's config or to pass to its CLI, on any OS.
+func checkMCPTarget(name, rawURL string) error {
+	if !mcpNameRE.MatchString(name) {
+		return clierr.New("usage_invalid_flags", fmt.Sprintf("invalid server name %q", name)).
+			WithHint("Use letters, digits, - and _ (up to 64), starting with a letter or digit.")
+	}
+	u, err := neturl.Parse(rawURL)
+	if err != nil || !mcpURLRE.MatchString(rawURL) || u.Hostname() == "" ||
+		(u.Scheme == "http" && u.Hostname() != "localhost" && u.Hostname() != "127.0.0.1") {
+		return clierr.New("config_invalid_url", fmt.Sprintf("invalid MCP URL %q", rawURL)).
+			WithHint("Set mcp_url (or BRONTO_MCP_URL) to an https URL with no query string, or unset it to use the region's.")
+	}
+	return nil
+}
+
+func mcpCLI(agent, verb, name, url string) (string, []string) {
+	binary := map[string]string{"claude-code": "claude", "codex": "codex"}[agent]
+	if binary == "" {
+		return "", nil
+	}
+	path, err := agentLookPath(binary)
+	if err != nil {
+		return "", nil
+	}
+	if agent == "claude-code" {
+		if verb == "remove" {
+			return path, []string{"mcp", "remove", "--scope", "user", name}
+		}
+		return path, []string{"mcp", "add", "--transport", "http", "--scope", "user", name, url}
+	}
+	if verb == "remove" {
+		return path, []string{"mcp", "remove", name}
+	}
+	return path, []string{"mcp", "add", name, "--url", url}
+}
+
+// agentHomeOverride is the agent's own setting for where it keeps its
+// config: CODEX_HOME for Codex, CLAUDE_CONFIG_DIR for Claude Code.
+func agentHomeOverride(agent string) string {
+	if agent == "claude-code" {
+		return os.Getenv("CLAUDE_CONFIG_DIR")
+	}
+	return os.Getenv("CODEX_HOME")
+}
+
+// agentConfigPath is the file an agent keeps its MCP servers (or, with
+// telemetry, its settings) in. override is agentHomeOverride's value.
+func agentConfigPath(home, override, agent string, telemetry bool) string {
+	switch agent {
+	case "codex":
+		if override == "" {
+			override = filepath.Join(home, ".codex")
+		}
+		return filepath.Join(override, "config.toml")
+	case "claude-code":
+		if override != "" {
+			if telemetry {
+				return filepath.Join(override, "settings.json")
+			}
+			return filepath.Join(override, ".claude.json")
+		}
+		if telemetry {
+			return filepath.Join(home, ".claude", "settings.json")
+		}
+		return filepath.Join(home, ".claude.json")
+	default:
+		return filepath.Join(home, ".cursor", "mcp.json")
+	}
+}
+func checkAgent(agent string) error {
+	switch agent {
+	case "claude-code", "codex", "cursor":
+		return nil
+	}
+	return clierr.New("usage_invalid_args", "unknown agent "+agent).WithHint("Use claude-code, codex or cursor.")
+}
+func newMCPCmd() *cobra.Command {
+	parent := &cobra.Command{Use: "mcp", Short: "Connect coding agents to Bronto with OAuth"}
+	parent.AddCommand(newMCPStatusCmd())
+	short := map[string]string{
+		"add":    "Add the Bronto MCP server to an agent, after showing the plan",
+		"print":  "Print what to add by hand; changes nothing",
+		"remove": "Remove the Bronto MCP server from an agent, after showing the plan",
+	}
+	for _, verb := range []string{"add", "print", "remove"} {
+		var name string
+		var yes bool
+		cmd := &cobra.Command{Use: verb + " <agent>", Short: short[verb], Args: cobra.ExactArgs(1), ValidArgs: []string{"claude-code", "codex", "cursor"}}
+		cmd.Flags().StringVar(&name, "name", "", "server name (default from the MCP URL, e.g. bronto-eu or bronto-us)")
+		if verb != "print" {
+			cmd.Flags().BoolVar(&yes, "yes", false, "apply the displayed plan without prompting")
+		}
+		cmd.RunE = func(cmd *cobra.Command, args []string) error {
+			if err := checkAgent(args[0]); err != nil {
+				return err
+			}
+			app, err := newApp(cmd, appOptions{noCredentials: true})
+			if err != nil {
+				return err
+			}
+			server := name
+			if server == "" {
+				server = defaultMCPName(app)
+			}
+			url := app.Config.MCPURL()
+			if err := checkMCPTarget(server, url); err != nil {
+				return err
+			}
+			if verb == "print" {
+				return printMCP(app, args[0], server, url)
+			}
+			home, err := agentHomeDir()
+			if err != nil {
+				return err
+			}
+			path := agentConfigPath(home, agentHomeOverride(args[0]), args[0], false)
+			var desc fileChange
+			f, err := prepareFileChange(fileChange{File: path}, configValidator(args[0]), func(old []byte) ([]byte, error) {
+				next, c, err := editMCP(old, args[0], server, url, verb == "remove")
+				desc = c
+				return next, err
+			})
+			if err != nil {
+				return err
+			}
+			desc.File = path
+			binary, cliArgs := mcpCLI(args[0], verb, server, url)
+			if binary != "" && desc.Action != "none" {
+				desc.Note += "; run " + strings.Join(append([]string{strings.TrimSuffix(filepath.Base(binary), filepath.Ext(binary))}, cliArgs...), " ")
+				if desc.Action == "replace" {
+					desc.Note += "; remove the existing entry first"
+				}
+			}
+			f.Change = desc
+			ok, err := (changePlan{Changes: []fileChange{desc}}).Confirm(cmd, app, yes)
+			if err != nil {
+				return err
+			}
+			if ok {
+				if binary != "" {
+					if err := mcpEntryUnchanged(path, args[0], server, url, verb == "remove", desc); err != nil {
+						return err
+					}
+					if desc.Action == "replace" {
+						_, removeArgs := mcpCLI(args[0], "remove", server, url)
+						if err := runAgentMCP(cmd.Context(), binary, removeArgs); err != nil {
+							return err
+						}
+					}
+					if err := runAgentMCP(cmd.Context(), binary, cliArgs); err != nil && !mcpEntryInPlace(path, args[0], server, url, verb == "remove") {
+						return err
+					}
+				} else if _, err := f.Apply(); err != nil {
+					return err
+				}
+			}
+			if ok && verb == "add" {
+				switch args[0] {
+				case "codex":
+					if binary != "" && !yes && app.StdoutIsTTY && stdinIsTTY() && askYesDefault(cmd, app, fmt.Sprintf("Sign in to %s now? [Y/n]: ", server)) {
+						if err := runAgentLogin(cmd.Context(), binary, []string{"mcp", "login", server}); err == nil {
+							return nil
+						}
+						app.Notef("Sign-in didn't finish. The server is added; to sign in, run: codex mcp login %s\n", server)
+						return nil
+					}
+					app.Notef("After adding, run: codex mcp login %s\n", server)
+				case "claude-code":
+					app.Notef("After adding, restart Claude Code, run /mcp, choose %s and sign in.\n", server)
+				default:
+					app.Notef("After adding, open Cursor Settings > MCP and sign in to %s.\n", server)
+				}
+			}
+			return nil
+		}
+		parent.AddCommand(cmd)
+	}
+	return parent
+}
+
+func configValidator(agent string) func([]byte) error {
+	if agent == "codex" {
+		return func(b []byte) error { var m map[string]any; return toml.Unmarshal(b, &m) }
+	}
+	return func(b []byte) error { _, err := jsonObject(b); return err }
+}
+func jsonObject(b []byte) (map[string]json.RawMessage, error) {
+	m := map[string]json.RawMessage{}
+	if b == nil {
+		return m, nil
+	}
+	if err := json.Unmarshal(b, &m); err != nil {
+		return nil, clierr.New("config_parse_error", "config must be a JSON object")
+	}
+	if m == nil {
+		return nil, clierr.New("config_parse_error", "config must be a JSON object, not null")
+	}
+	return m, nil
+}
+func sameJSONBytes(a, b []byte) bool {
+	var x, y any
+	return json.Unmarshal(a, &x) == nil && json.Unmarshal(b, &y) == nil && reflect.DeepEqual(x, y)
+}
+
+// editMCP adapts the prototype's JSON and TOML editors: URL-only entries,
+// semantic no-ops, and a verified in-place TOML edit that preserves other tables.
+// mcpEntryUnchanged re-reads the agent's config just before its own CLI is
+// run, and refuses only when our server's entry changed since the plan was
+// shown. The rest of the file is not compared: Claude Code rewrites
+// ~/.claude.json constantly while it runs (usually it's the agent running
+// this command), so a whole-file check would fail almost every time.
+func mcpEntryUnchanged(path, agent, name, url string, remove bool, planned fileChange) error {
+	current, _, _, err := readPlanFile(path)
+	if err != nil {
+		return err
+	}
+	_, now, err := editMCP(current, agent, name, url, remove)
+	if err != nil {
+		return err
+	}
+	if now.Action != planned.Action || now.Before != planned.Before {
+		return clierr.New("config_changed", "the "+name+" entry in "+path+" changed after the plan was shown; rerun to review a fresh plan")
+	}
+	return nil
+}
+
+// mcpEntryInPlace reports whether the agent's config already says what the
+// change asked for. An agent's own command can do more than write the entry
+// and then fail: codex mcp add goes on to start the server's OAuth sign-in
+// and waits for a browser until it's killed. The entry is what was asked
+// for; the sign-in is left to the user.
+func mcpEntryInPlace(path, agent, name, url string, remove bool) bool {
+	current, _, _, err := readPlanFile(path)
+	if err != nil {
+		return false
+	}
+	_, now, err := editMCP(current, agent, name, url, remove)
+	return err == nil && now.Action == "none"
+}
+
+func editMCP(old []byte, agent, name, url string, remove bool) ([]byte, fileChange, error) {
+	c := fileChange{Action: "add", After: url, Note: "server " + name + "; the agent signs in with OAuth"}
+	desired := map[string]any{"url": url}
+	if agent == "claude-code" {
+		desired["type"] = "http"
+	}
+	var prev any
+	var out []byte
+	if agent == "codex" {
+		doc := map[string]any{}
+		if err := toml.Unmarshal(old, &doc); err != nil {
+			return nil, c, clierr.New("config_parse_error", "invalid Codex TOML")
+		}
+		servers, ok := doc["mcp_servers"].(map[string]any)
+		if doc["mcp_servers"] != nil && !ok {
+			return nil, c, clierr.New("config_parse_error", "mcp_servers must be a table")
+		}
+		if servers == nil {
+			servers = map[string]any{}
+		}
+		prev = servers[name]
+		if (!remove && mcpHasURL(prev, url)) || (remove && prev == nil) {
+			c.Action = "none"
+			c.Before = url
+			return old, c, nil
+		}
+		if remove {
+			delete(servers, name)
+		} else {
+			servers[name] = desired
+		}
+		doc["mcp_servers"] = servers
+		block := ""
+		if !remove {
+			block = fmt.Sprintf("[mcp_servers.%s]\nurl = %q\n", tomlKey(name), url)
+		}
+		out = []byte(replaceTOMLTables(string(old), func(path []string) bool { return len(path) >= 2 && path[0] == "mcp_servers" && path[1] == name }, block))
+		got := map[string]any{}
+		if err := toml.Unmarshal(out, &got); err != nil || !equalTOMLMaps(got, doc) {
+			return nil, c, clierr.New("config_parse_error", "cannot safely edit this TOML layout; use explicit MCP server tables")
+		}
+	} else {
+		doc, err := jsonObject(old)
+		if err != nil {
+			return nil, c, err
+		}
+		servers, err := jsonObject(doc["mcpServers"])
+		if err != nil {
+			return nil, c, err
+		}
+		if raw, ok := servers[name]; ok {
+			_ = json.Unmarshal(raw, &prev)
+		}
+		raw, _ := json.Marshal(desired)
+		if (!remove && (sameJSONBytes(servers[name], raw) || mcpHasURL(prev, url))) || (remove && prev == nil) {
+			c.Action = "none"
+			c.Before = url
+			return old, c, nil
+		}
+		if remove {
+			delete(servers, name)
+		} else {
+			servers[name] = raw
+		}
+		doc["mcpServers"], _ = json.Marshal(servers)
+		out, err = json.MarshalIndent(doc, "", "  ")
+		if err != nil {
+			return nil, c, err
+		}
+		out = append(out, '\n')
+	}
+	if prev != nil {
+		c.Action = "replace"
+		c.Before = "existing entry"
+		if m, ok := prev.(map[string]any); ok {
+			if u, ok := m["url"].(string); ok {
+				c.Before = config.RedactURLString(u)
+			}
+		}
+	}
+	if remove {
+		c.Action = "remove"
+		c.After = "absent"
+	}
+	return out, c, nil
+}
+
+var tomlHeaderRE = regexp.MustCompile(`^\s*\[\[?\s*([^\]]+?)\s*\]\]?\s*(#.*)?$`)
+
+func tomlKey(s string) string { b, _ := json.Marshal(s); return string(b) }
+func tomlHeaderPath(line string) []string {
+	if !tomlHeaderRE.MatchString(line) {
+		return nil
+	}
+	var m map[string]any
+	if toml.Unmarshal([]byte(line), &m) != nil {
+		return nil
+	}
+	var path []string
+	for len(m) == 1 {
+		for k, v := range m {
+			path = append(path, k)
+			switch x := v.(type) {
+			case map[string]any:
+				m = x
+			case []any:
+				if len(x) != 1 {
+					return nil
+				}
+				m, _ = x[0].(map[string]any)
+			default:
+				return nil
+			}
+		}
+	}
+	return path
+}
+func replaceTOMLTables(old string, drop func([]string) bool, block string) string {
+	var out strings.Builder
+	skipping, placed := false, false
+	for _, line := range strings.SplitAfter(old, "\n") {
+		if p := tomlHeaderPath(line); len(p) > 0 {
+			skipping = drop(p)
+			if skipping && !placed && block != "" {
+				out.WriteString(block)
+				placed = true
+			}
+		}
+		if !skipping {
+			out.WriteString(line)
+		}
+	}
+	if !placed && block != "" {
+		if out.Len() > 0 && !strings.HasSuffix(out.String(), "\n") {
+			out.WriteByte('\n')
+		}
+		out.WriteString(block)
+	}
+	return out.String()
+}
+func equalTOMLMaps(a, b map[string]any) bool {
+	// Removing the final server can remove its now-empty parent table too.
+	for _, m := range []map[string]any{a, b} {
+		if v, ok := m["mcp_servers"].(map[string]any); ok && len(v) == 0 {
+			delete(m, "mcp_servers")
+		}
+	}
+	return reflect.DeepEqual(a, b)
+}
+
+func mcpHasURL(entry any, url string) bool {
+	m, ok := entry.(map[string]any)
+	return ok && m["url"] == url
+}

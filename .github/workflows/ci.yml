@@ -29,6 +29,17 @@ jobs:
       - run: go test ./...
       - run: CGO_ENABLED=0 go build ./...
 
+  test-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - run: go test ./internal/cli/ ./internal/config/
+
   # coverage runs on ubuntu alongside (and slightly duplicating) the
   # ubuntu leg of the `test` matrix above. It is kept separate rather
   # than folded into `test (ubuntu-latest)` because the branch

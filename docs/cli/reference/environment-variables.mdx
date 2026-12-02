@@ -15,6 +15,7 @@ See [precedence](/cli/configuration/config-files#precedence).
 | `BRONTO_API_KEY` | none (never read from files) | `--api-key` | API key. When set, the keychain isn't consulted. |
 | `BRONTO_REGION` | `region` | `--region` | `eu` (default) or `us`. Must be a lowercase slug. |
 | `BRONTO_BASE_URL` | `base_url` | `--base-url` | Full REST API base URL. Overrides the region-derived `https://api.<region>.bronto.io`. |
+| `BRONTO_MCP_URL` | MCP endpoint override; user config or environment only |
 | `BRONTO_INGEST_URL` | `ingest_url` | `--ingest-url` on `bronto send` | Ingestion endpoint. Overrides `https://ingestion.<region>.bronto.io`. |
 | `BRONTO_PROFILE` | `profile` | `--profile` | Named profile to use. |
 | `BRONTO_CONFIG_DIR` | | | Parent directory of `bronto/config.toml`, the fallback credentials file, and REPL history. Defaults to the OS user config directory. |
