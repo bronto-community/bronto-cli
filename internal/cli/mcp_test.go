@@ -9,7 +9,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"testing/iotest"
 )
 
 func TestMCPEditors(t *testing.T) {
@@ -74,21 +73,14 @@ func TestMCPInvalid(t *testing.T) {
 func TestAgentConfigPaths(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "home")
 	custom := filepath.Join(t.TempDir(), "codex")
-	if got := agentConfigPath(home, "", "claude-code", true); got != filepath.Join(home, ".claude", "settings.json") {
+	if got := agentConfigPath(home, custom, "codex"); got != filepath.Join(custom, "config.toml") {
 		t.Fatal(got)
 	}
-	if got := agentConfigPath(home, custom, "codex", false); got != filepath.Join(custom, "config.toml") {
+	if got := agentConfigPath(home, "", "claude-code"); got != filepath.Join(home, ".claude.json") {
 		t.Fatal(got)
 	}
-	if got := agentConfigPath(home, "", "claude-code", false); got != filepath.Join(home, ".claude.json") {
-		t.Fatal(got)
-	}
-	// CLAUDE_CONFIG_DIR moves both of Claude Code's files into that directory.
 	claudeDir := filepath.Join(t.TempDir(), "claude")
-	if got := agentConfigPath(home, claudeDir, "claude-code", false); got != filepath.Join(claudeDir, ".claude.json") {
-		t.Fatal(got)
-	}
-	if got := agentConfigPath(home, claudeDir, "claude-code", true); got != filepath.Join(claudeDir, "settings.json") {
+	if got := agentConfigPath(home, claudeDir, "claude-code"); got != filepath.Join(claudeDir, ".claude.json") {
 		t.Fatal(got)
 	}
 	t.Setenv("CLAUDE_CONFIG_DIR", claudeDir)
@@ -134,7 +126,7 @@ func TestMCPSameURLKeepsAgentOptions(t *testing.T) {
 
 func TestMCPCLIPlanAndConfirmation(t *testing.T) {
 	for _, agent := range []string{"claude-code", "codex"} {
-		for _, mode := range []string{"dry", "unconfirmed", "apply", "fallback", "noop", "failure", "killed-after-write", "remove"} {
+		for _, mode := range []string{"dry", "unconfirmed", "apply", "fallback", "noop", "failure", "remove"} {
 			t.Run(agent+"/"+mode, func(t *testing.T) {
 				home := t.TempDir()
 				t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
@@ -153,29 +145,13 @@ func TestMCPCLIPlanAndConfirmation(t *testing.T) {
 					if mode == "failure" {
 						return errors.New("failed")
 					}
-					if mode == "killed-after-write" {
-						// codex mcp add writes the entry, then waits on an OAuth
-						// sign-in until it's killed: the entry is still in place.
-						b, _, err := editMCP(nil, agent, "test", "https://mcp.eu.bronto.io/mcp", false)
-						if err != nil {
-							t.Fatal(err)
-						}
-						p := agentConfigPath(home, agentHomeOverride(agent), agent, false)
-						if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
-							t.Fatal(err)
-						}
-						if err := os.WriteFile(p, b, 0600); err != nil {
-							t.Fatal(err)
-						}
-						return errors.New("signal: killed")
-					}
 					if argv[0] != "mcp" {
 						t.Fatal(argv)
 					}
 					return nil
 				}
 				t.Cleanup(func() { agentHomeDir = oldHome; agentLookPath = oldLook; runAgentMCP = oldRun })
-				path := agentConfigPath(home, agentHomeOverride(agent), agent, false)
+				path := agentConfigPath(home, agentHomeOverride(agent), agent)
 				if mode == "noop" || mode == "remove" {
 					b, _, err := editMCP(nil, agent, "test", "https://mcp.eu.bronto.io/mcp", false)
 					if err != nil {
@@ -205,7 +181,10 @@ func TestMCPCLIPlanAndConfirmation(t *testing.T) {
 				root.SetErr(&notes)
 				root.SetArgs(args)
 				err := root.Execute()
-				if mode == "failure" || mode == "unconfirmed" {
+				// Only Claude Code's changes go through its CLI; Codex's are
+				// always a file edit.
+				viaCLI := agent == "claude-code"
+				if mode == "unconfirmed" || (mode == "failure" && viaCLI) {
 					if err == nil {
 						t.Fatal("expected error")
 					}
@@ -213,19 +192,23 @@ func TestMCPCLIPlanAndConfirmation(t *testing.T) {
 					t.Fatal(err)
 				}
 				want := 0
-				if mode == "apply" || mode == "remove" || mode == "failure" || mode == "killed-after-write" {
+				if viaCLI && (mode == "apply" || mode == "remove" || mode == "failure") {
 					want = 1
 				}
 				if calls != want {
 					t.Fatalf("calls %d want %d", calls, want)
 				}
 				note := strings.Contains(notes.String(), "After adding")
-				if note != (mode == "apply" || mode == "fallback" || mode == "killed-after-write") {
+				if note != (mode == "apply" || mode == "fallback" || (mode == "failure" && !viaCLI)) {
 					t.Fatalf("notes: %s", notes.String())
 				}
-				if mode == "fallback" {
-					if _, err := os.Stat(path); err != nil {
+				if mode == "fallback" || (!viaCLI && (mode == "apply" || mode == "remove")) {
+					b, err := os.ReadFile(path)
+					if err != nil {
 						t.Fatal(err)
+					}
+					if has := strings.Contains(string(b), "mcp.eu.bronto.io"); has != (mode != "remove") {
+						t.Fatalf("%s: file after %s: %s", agent, mode, b)
 					}
 				}
 			})
@@ -242,8 +225,8 @@ func TestMCPCLIArguments(t *testing.T) {
 	}{
 		{"claude-code", "add", []string{"mcp", "add", "--transport", "http", "--scope", "user", "n", "u"}},
 		{"claude-code", "remove", []string{"mcp", "remove", "--scope", "user", "n"}},
-		{"codex", "add", []string{"mcp", "add", "n", "--url", "u"}},
-		{"codex", "remove", []string{"mcp", "remove", "n"}},
+		{"codex", "add", nil},
+		{"codex", "remove", nil},
 	} {
 		_, got := mcpCLI(tc.agent, tc.verb, "n", "u")
 		if !reflect.DeepEqual(got, tc.want) {
@@ -315,7 +298,7 @@ func TestMCPReplaceIsOneFileWrite(t *testing.T) {
 				t.Errorf("agent CLI called for a replacement: %v", argv)
 				return nil
 			}
-			path := agentConfigPath(home, agentHomeOverride(agent), agent, false)
+			path := agentConfigPath(home, agentHomeOverride(agent), agent)
 			old := `{"mcpServers":{"test":{"type":"http","url":"https://mcp.us.bronto.io/mcp"},"keep":{"url":"https://k"}}}`
 			if agent == "codex" {
 				old = "[mcp_servers.test]\nurl = 'https://mcp.us.bronto.io/mcp'\n[mcp_servers.keep]\nurl = 'https://k'\n"
@@ -419,7 +402,7 @@ func TestMCPAddCodexOffersSignIn(t *testing.T) {
 			root := NewRootCmd()
 			root.SetOut(&out)
 			root.SetErr(&notes)
-			root.SetIn(iotest.OneByteReader(strings.NewReader(tc.input)))
+			root.SetIn(strings.NewReader(tc.input)) // both answers arrive at once
 			root.SetArgs(args)
 			if err := root.Execute(); err != nil {
 				t.Fatal(err, notes.String())
@@ -465,5 +448,75 @@ func TestMCPURLsShownWithoutSecrets(t *testing.T) {
 	}
 	if s := inspectMCP(old, "claude-code", "b", "https://mcp.eu.bronto.io/mcp"); strings.Contains(s.URL, "SECRET") {
 		t.Errorf("status shows a secret: %q", s.URL)
+	}
+}
+
+func runMCP(t *testing.T, home string, env map[string]string, args ...string) (string, error) {
+	t.Helper()
+	t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Setenv("BRONTO_MCP_URL", "https://mcp.eu.bronto.io/mcp")
+	for k, v := range env {
+		t.Setenv(k, v)
+	}
+	oldHome, oldLook := agentHomeDir, agentLookPath
+	t.Cleanup(func() { agentHomeDir, agentLookPath = oldHome, oldLook })
+	agentHomeDir = func() (string, error) { return home, nil }
+	agentLookPath = func(string) (string, error) { return "", os.ErrNotExist }
+	var out, notes bytes.Buffer
+	root := NewRootCmd()
+	root.SetOut(&out)
+	root.SetErr(&notes)
+	root.SetArgs(args)
+	err := root.Execute()
+	return out.String(), err
+}
+
+// A server that isn't a Bronto host has no default name: it must never take
+// over bronto-eu.
+func TestMCPNonBrontoHostNeedsName(t *testing.T) {
+	env := map[string]string{"BRONTO_MCP_URL": "http://localhost:8080/mcp"}
+	if _, err := runMCP(t, t.TempDir(), env, "mcp", "add", "cursor", "--yes"); err == nil || !strings.Contains(err.Error(), "default server name") {
+		t.Fatalf("want a --name error, got %v", err)
+	}
+	if _, err := runMCP(t, t.TempDir(), env, "mcp", "add", "cursor", "--name", "bronto-local", "--yes"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Printed commands must paste into cmd.exe as well as a POSIX shell.
+func TestMCPPrintIsUnquoted(t *testing.T) {
+	for _, agent := range []string{"claude-code", "codex"} {
+		out, err := runMCP(t, t.TempDir(), nil, "mcp", "print", agent, "-o", "json")
+		if err != nil || strings.Contains(out, "'") || !strings.Contains(out, "bronto-eu") {
+			t.Fatalf("%s: %s %v", agent, out, err)
+		}
+	}
+}
+
+// A symlinked config is edited where it points; the link stays. Other
+// settings keep their & < > as written.
+func TestMCPAddThroughSymlinkKeepsFile(t *testing.T) {
+	home := t.TempDir()
+	real := filepath.Join(t.TempDir(), "mcp.json")
+	if err := os.WriteFile(real, []byte(`{"note":"a & b <c>","mcpServers":{}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(home, ".cursor", "mcp.json")
+	if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, link); err != nil {
+		t.Skip("symlinks unavailable:", err)
+	}
+	if _, err := runMCP(t, home, nil, "mcp", "add", "cursor", "--yes"); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("the symlink was replaced: %v", err)
+	}
+	b, _ := os.ReadFile(real)
+	if !strings.Contains(string(b), "mcp.eu.bronto.io") || !strings.Contains(string(b), "a & b <c>") {
+		t.Fatalf("target file: %s", b)
 	}
 }

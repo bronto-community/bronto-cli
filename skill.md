@@ -169,9 +169,9 @@ bronto exports create --dataset <dataset> --since 1h --download out.ndjson.zst
 
 - `bronto mcp status [agent]`: whether each agent has the server and whether it matches the active profile. No agent scans this machine.
 - `bronto mcp print <agent>`: the command or config entry to add by hand. Changes nothing.
-- `bronto mcp add <agent>` / `bronto mcp remove <agent>`: show the change plan, then ask. `--dry-run` shows the plan only. Without a terminal they return `confirmation_required` (exit 2): show the complete plan to the user and get their approval before rerunning with `--yes`. A dry-run plan never authorizes applying changes.
+- `bronto mcp add <agent>` / `bronto mcp remove <agent>`: show the change plan, then ask. `--dry-run` shows the plan only. Without a terminal they return `usage_confirmation_required` (exit 2): show the complete plan to the user and get their approval before rerunning with `--yes`. A dry-run plan never authorizes applying changes.
 
-Changes go through the agent's own CLI (`claude`, `codex`) when installed, otherwise straight to its config file: `~/.claude.json` (or `$CLAUDE_CONFIG_DIR`), `$CODEX_HOME/config.toml` (default `~/.codex`), `~/.cursor/mcp.json`. The server is named after the MCP host (`bronto-eu`); `--name` takes letters, digits, `-` and `_`. `mcp_url` / `BRONTO_MCP_URL` (user config or environment only) points at another server: https, or http for localhost.
+Claude Code changes go through `claude` when installed; everything else goes straight to the config file: `~/.claude.json` (or `$CLAUDE_CONFIG_DIR`), `$CODEX_HOME/config.toml` (default `~/.codex`), `~/.cursor/mcp.json`. The server is named after the MCP host (`bronto-eu`); for a non-Bronto host `--name` is required. Names take letters, digits, `-` and `_`. `mcp_url` / `BRONTO_MCP_URL` (user config or environment only) points at another server: https, or http for localhost.
 
 After an applied add, tell the user how to sign in, as the CLI's note says: Claude Code `/mcp`, `codex mcp login <name>`, or Cursor Settings > MCP. With `--yes` the CLI never starts a sign-in itself; only a person answering the prompts in a terminal is offered the Codex sign-in.
 

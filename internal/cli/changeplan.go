@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bufio"
 	"bytes"
 	"errors"
 	"fmt"
@@ -17,21 +16,13 @@ import (
 )
 
 // fileChange is the public description of a proposed edit. Before, After and
-// Note are caller-supplied summaries: callers must redact credentials. Raw
-// file contents belong only in plannedFile, never in the displayed plan.
-type settingChange struct {
-	Name   string `json:"name"`
+// Note are summaries shown to the user, so callers must redact credentials.
+type fileChange struct {
+	File   string `json:"file"`
+	Action string `json:"action"` // add, replace, remove, none
 	Before string `json:"before"`
 	After  string `json:"after"`
-}
-
-type fileChange struct {
-	File     string          `json:"file"`
-	Action   string          `json:"action"` // add, replace, remove, none
-	Before   string          `json:"before"`
-	After    string          `json:"after"`
-	Note     string          `json:"note"`
-	Settings []settingChange `json:"settings,omitempty"`
+	Note   string `json:"note"`
 }
 
 type changePlan struct {
@@ -40,9 +31,7 @@ type changePlan struct {
 
 // Confirm always prints the complete plan, including under --quiet/--yes.
 // A true result authorizes applying it; false means dry-run, no changes, or
-// declined. Callers must check the result before any file or API mutation.
-// Approval is deliberately separate from writing so later commands can also
-// include API actions (such as key creation) in the same confirmation.
+// declined.
 func (p changePlan) Confirm(cmd *cobra.Command, app *App, yes bool) (bool, error) {
 	changed := false
 	for i := range p.Changes {
@@ -50,7 +39,7 @@ func (p changePlan) Confirm(cmd *cobra.Command, app *App, yes bool) (bool, error
 	}
 	for _, c := range p.Changes {
 		switch c.Action {
-		case "add", "change", "replace", "remove":
+		case "add", "replace", "remove":
 			changed = true
 		case "none":
 		default:
@@ -74,35 +63,13 @@ func (p changePlan) Confirm(cmd *cobra.Command, app *App, yes bool) (bool, error
 			if _, err = fmt.Fprintln(app.Stdout, c.File); err != nil {
 				return false, err
 			}
-			if len(c.Settings) > 0 {
-				for _, v := range c.Settings {
-					action := "changed"
-					if v.Before == "" {
-						action = "added"
-					}
-					if v.After == "" {
-						action = "removed"
-					}
-					line := fmt.Sprintf("  %s %s: %s → %s\n", action, v.Name, v.Before, v.After)
-					if v.Before == "" {
-						line = fmt.Sprintf("  added %s → %s\n", v.Name, v.After)
-					}
-					if v.After == "" {
-						line = fmt.Sprintf("  removed %s: %s\n", v.Name, v.Before)
-					}
-					if _, err = fmt.Fprint(app.Stdout, line); err != nil {
-						return false, err
-					}
-				}
-			} else {
-				action := map[string]string{"add": "added", "change": "changed", "replace": "changed (replaces your existing settings)", "remove": "removed", "none": "unchanged"}[c.Action]
-				line := fmt.Sprintf("  %s: %s → %s\n", action, c.Before, c.After)
-				if c.Before == "" {
-					line = fmt.Sprintf("  %s: %s\n", action, c.After)
-				}
-				if _, err = fmt.Fprint(app.Stdout, line); err != nil {
-					return false, err
-				}
+			action := map[string]string{"add": "added", "replace": "changed (replaces your existing settings)", "remove": "removed", "none": "unchanged"}[c.Action]
+			line := fmt.Sprintf("  %s: %s → %s\n", action, c.Before, c.After)
+			if c.Before == "" {
+				line = fmt.Sprintf("  %s: %s\n", action, c.After)
+			}
+			if _, err = fmt.Fprint(app.Stdout, line); err != nil {
+				return false, err
 			}
 			if c.Note != "" {
 				if _, err = fmt.Fprintln(app.Stdout, "  "+c.Note); err != nil {
@@ -123,12 +90,12 @@ func (p changePlan) Confirm(cmd *cobra.Command, app *App, yes bool) (bool, error
 		return true, nil
 	}
 	if !app.StdoutIsTTY || !stdinIsTTY() {
-		return false, clierr.New("confirmation_required", "these changes require confirmation").WithHint("show this plan to the user, then rerun with --yes")
+		return false, clierr.New("usage_confirmation_required", "these changes require confirmation").WithHint("show this plan to the user, then rerun with --yes")
 	}
 	if _, err := fmt.Fprint(app.Stderr, "Apply these changes? [y/N]: "); err != nil {
 		return false, err
 	}
-	line, err := bufio.NewReader(cmd.InOrStdin()).ReadString('\n')
+	line, err := readLine(cmd.InOrStdin())
 	if err != nil && !errors.Is(err, io.EOF) {
 		return false, err
 	}
@@ -246,4 +213,24 @@ func (f *plannedFile) Apply() (string, error) {
 
 func planFileError(path string, err error) error {
 	return clierr.New("config_io_error", fmt.Sprintf("could not read or write %s: %v", path, err))
+}
+
+// readLine reads one line of an answer a byte at a time, so a second prompt
+// still gets what was typed after the first (a buffered reader would keep
+// it). The error is io.EOF when the input ends before a newline.
+func readLine(r io.Reader) (string, error) {
+	var line []byte
+	b := make([]byte, 1)
+	for {
+		n, err := r.Read(b)
+		if n == 1 {
+			if b[0] == '\n' {
+				return string(line), nil
+			}
+			line = append(line, b[0])
+		}
+		if err != nil {
+			return string(line), err
+		}
+	}
 }

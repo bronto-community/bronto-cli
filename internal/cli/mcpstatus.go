@@ -19,17 +19,17 @@ func printMCP(app *App, agent, name, endpoint string) error {
 	if err != nil {
 		return err
 	}
+	// No quoting: checkMCPTarget allows only characters that need none in
+	// any shell, and POSIX quotes would be passed on literally by cmd.exe.
 	text := string(b)
 	if agent == "claude-code" {
-		text = fmt.Sprintf("claude mcp add --transport http --scope user %s %s", shellArgument(name), shellArgument(endpoint))
+		text = fmt.Sprintf("claude mcp add --transport http --scope user %s %s", name, endpoint)
 	}
 	if agent == "codex" {
-		text = fmt.Sprintf("codex mcp add %s --url %s\ncodex mcp login %s", shellArgument(name), shellArgument(endpoint), shellArgument(name))
+		text = fmt.Sprintf("codex mcp add %s --url %s\ncodex mcp login %s", name, endpoint, name)
 	}
 	return onboardingOutput(app, map[string]any{"agent": agent, "name": name, "url": endpoint, "auth": "OAuth", "text": text}, text)
 }
-
-func shellArgument(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'" }
 
 type mcpState struct {
 	Agent   string `json:"agent"`
@@ -41,9 +41,10 @@ type mcpState struct {
 	Error   string `json:"error,omitempty"`
 }
 
-// defaultMCPName is the server name used when --name isn't given. It follows
-// the MCP URL, so a profile whose mcp_url names another Bronto host gets that
-// host's name rather than its region's.
+// defaultMCPName is the server name used when --name isn't given: from the
+// MCP host, so mcp.eu.bronto.io gives bronto-eu. Any other host gives "",
+// and the caller asks for --name, so a local or test server never takes
+// over the name of a real one.
 func defaultMCPName(app *App) string {
 	if u, err := url.Parse(app.Config.MCPURL()); err == nil {
 		h := u.Hostname()
@@ -51,8 +52,7 @@ func defaultMCPName(app *App) string {
 			return "bronto-" + strings.ReplaceAll(mid, ".", "-")
 		}
 	}
-	region, _ := app.Config.Get("region")
-	return "bronto-" + strings.ReplaceAll(region.Val, ".", "-")
+	return ""
 }
 
 func isBrontoMCPURL(raw string) bool {
@@ -149,7 +149,7 @@ func newMCPStatusCmd() *cobra.Command {
 		states := []mcpState{}
 		var lines []string
 		for _, agent := range agents {
-			path := agentConfigPath(home, agentHomeOverride(agent), agent, false)
+			path := agentConfigPath(home, agentHomeOverride(agent), agent)
 			data, err := os.ReadFile(path) // #nosec G304 -- read-only agent configuration at a resolved user path
 			if os.IsNotExist(err) && len(args) == 0 {
 				continue

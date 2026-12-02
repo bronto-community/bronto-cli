@@ -20,7 +20,7 @@ bronto mcp add claude-code
 
 On Windows, `~` is your user folder, for example `C:\Users\you\.claude.json`.
 
-When the agent's own CLI is installed (`claude` or `codex`), the change is made through it; otherwise the bronto CLI edits the file. After adding to Codex in a terminal, the CLI asks whether to sign in now and opens the browser; with `--yes` it prints the command instead.
+For Claude Code, the change goes through `claude` when it's installed; otherwise, and for Codex and Cursor, the bronto CLI edits the file. After adding to Codex in a terminal, the CLI asks whether to sign in now and opens the browser; with `--yes` it prints the command instead.
 
 ## Add, check, remove
 
@@ -32,9 +32,9 @@ bronto mcp print cursor         # what to add by hand; changes nothing
 bronto mcp remove codex         # show the change, ask, then remove
 ```
 
-`add` and `remove` show every file change and ask before writing. Without a terminal (in a script, or run by an agent), they stop with `confirmation_required`: review the plan, then rerun with `--yes`. Running `add` again changes nothing. Another server entry with the same URL keeps its options. A file that isn't valid JSON or TOML is never overwritten, and a changed file is backed up first.
+`add` and `remove` show every file change and ask before writing. Without a terminal (in a script, or run by an agent), they stop with `usage_confirmation_required`: review the plan, then rerun with `--yes`. Running `add` again changes nothing. Another server entry with the same URL keeps its options. A file that isn't valid JSON or TOML is never overwritten, and a changed file is backed up first.
 
-The server is named after its host, for example `bronto-eu` for `mcp.eu.bronto.io`. `--name` sets another name: letters, digits, `-` and `_`.
+The server is named after its host, for example `bronto-eu` for `mcp.eu.bronto.io`; any other host needs `--name`. `--name` takes letters, digits, `-` and `_`.
 
 ## Try it without changing anything
 

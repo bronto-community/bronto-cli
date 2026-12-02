@@ -29,7 +29,7 @@ func (e *Error) Error() string            { return e.Message }
 
 func (e *Error) ExitCode() int {
 	switch {
-	case e.Code == "confirmation_required", strings.HasPrefix(e.Code, "usage_"), strings.HasPrefix(e.Code, "config_"):
+	case strings.HasPrefix(e.Code, "usage_"), strings.HasPrefix(e.Code, "config_"):
 		return 2
 	case strings.HasPrefix(e.Code, "auth_"):
 		return 3

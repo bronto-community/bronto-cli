@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -49,7 +48,7 @@ func askYesDefault(cmd *cobra.Command, app *App, question string) bool {
 	if _, err := fmt.Fprint(app.Stderr, question); err != nil {
 		return false
 	}
-	line, err := bufio.NewReader(cmd.InOrStdin()).ReadString('\n')
+	line, err := readLine(cmd.InOrStdin())
 	if err != nil {
 		return false
 	}
@@ -67,6 +66,19 @@ var (
 	// and quotes are shell syntax, so they're refused on every OS.
 	mcpURLRE = regexp.MustCompile(`^https?://[A-Za-z0-9.:\[\]/_~-]+$`)
 )
+
+// marshalJSON is json.MarshalIndent plus a final newline, without HTML
+// escaping, so &, < and > in the user's file stay as they are.
+func marshalJSON(v any, indent string) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", indent)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
 
 // displayURL is a URL as plans, errors and status may show it: without
 // userinfo, query or fragment, where tokens and passwords live. A URL that
@@ -98,25 +110,22 @@ func checkMCPTarget(name, rawURL string) error {
 	return nil
 }
 
+// mcpCLI is Claude Code's own command for the change, when claude is
+// installed: the supported way to edit ~/.claude.json, which Claude Code
+// rewrites while it runs. Codex and Cursor get a direct file edit (codex mcp
+// add would start a browser sign-in).
 func mcpCLI(agent, verb, name, url string) (string, []string) {
-	binary := map[string]string{"claude-code": "claude", "codex": "codex"}[agent]
-	if binary == "" {
+	if agent != "claude-code" {
 		return "", nil
 	}
-	path, err := agentLookPath(binary)
+	path, err := agentLookPath("claude")
 	if err != nil {
 		return "", nil
 	}
-	if agent == "claude-code" {
-		if verb == "remove" {
-			return path, []string{"mcp", "remove", "--scope", "user", name}
-		}
-		return path, []string{"mcp", "add", "--transport", "http", "--scope", "user", name, url}
-	}
 	if verb == "remove" {
-		return path, []string{"mcp", "remove", name}
+		return path, []string{"mcp", "remove", "--scope", "user", name}
 	}
-	return path, []string{"mcp", "add", name, "--url", url}
+	return path, []string{"mcp", "add", "--transport", "http", "--scope", "user", name, url}
 }
 
 // agentHomeOverride is the agent's own setting for where it keeps its
@@ -128,9 +137,9 @@ func agentHomeOverride(agent string) string {
 	return os.Getenv("CODEX_HOME")
 }
 
-// agentConfigPath is the file an agent keeps its MCP servers (or, with
-// telemetry, its settings) in. override is agentHomeOverride's value.
-func agentConfigPath(home, override, agent string, telemetry bool) string {
+// agentConfigPath is the file an agent keeps its MCP servers in. override is
+// agentHomeOverride's value.
+func agentConfigPath(home, override, agent string) string {
 	switch agent {
 	case "codex":
 		if override == "" {
@@ -139,13 +148,7 @@ func agentConfigPath(home, override, agent string, telemetry bool) string {
 		return filepath.Join(override, "config.toml")
 	case "claude-code":
 		if override != "" {
-			if telemetry {
-				return filepath.Join(override, "settings.json")
-			}
 			return filepath.Join(override, ".claude.json")
-		}
-		if telemetry {
-			return filepath.Join(home, ".claude", "settings.json")
 		}
 		return filepath.Join(home, ".claude.json")
 	default:
@@ -185,7 +188,10 @@ func newMCPCmd() *cobra.Command {
 			}
 			server := name
 			if server == "" {
-				server = defaultMCPName(app)
+				if server = defaultMCPName(app); server == "" {
+					return clierr.New("usage_invalid_flags", "mcp_url isn't a Bronto MCP host, so there's no default server name").
+						WithHint("Pass --name, for example --name bronto-local.")
+				}
 			}
 			url := app.Config.MCPURL()
 			if err := checkMCPTarget(server, url); err != nil {
@@ -198,7 +204,12 @@ func newMCPCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			path := agentConfigPath(home, agentHomeOverride(args[0]), args[0], false)
+			path := agentConfigPath(home, agentHomeOverride(args[0]), args[0])
+			// A symlinked config (dotfile managers) is edited where it
+			// points, which keeps the link.
+			if real, err := filepath.EvalSymlinks(path); err == nil {
+				path = real
+			}
 			var desc fileChange
 			edit := func(old []byte) ([]byte, error) {
 				next, c, err := editMCP(old, args[0], server, url, verb == "remove")
@@ -217,9 +228,9 @@ func newMCPCmd() *cobra.Command {
 			desc.File = path
 			binary, cliArgs := mcpCLI(args[0], verb, server, url)
 			if desc.Action == "replace" {
-				// The agents' CLIs can only replace by removing first, which
-				// would lose the old entry if the add then failed. One
-				// backed-up file write swaps it instead.
+				// claude can only replace by removing first, which would lose
+				// the old entry if the add then failed. One backed-up file
+				// write swaps it instead.
 				binary = ""
 			}
 			if binary != "" && desc.Action != "none" {
@@ -235,7 +246,7 @@ func newMCPCmd() *cobra.Command {
 					return err
 				}
 				if binary != "" {
-					if err := runAgentMCP(cmd.Context(), binary, cliArgs); err != nil && !mcpEntryInPlace(path, args[0], server, url, verb == "remove") {
+					if err := runAgentMCP(cmd.Context(), binary, cliArgs); err != nil {
 						return err
 					}
 				} else {
@@ -259,8 +270,9 @@ func newMCPCmd() *cobra.Command {
 			if ok && verb == "add" {
 				switch args[0] {
 				case "codex":
-					if binary != "" && !yes && app.StdoutIsTTY && stdinIsTTY() && askYesDefault(cmd, app, fmt.Sprintf("Sign in to %s now? [Y/n]: ", server)) {
-						if err := runAgentLogin(cmd.Context(), binary, []string{"mcp", "login", server}); err == nil {
+					codex, lookErr := agentLookPath("codex")
+					if lookErr == nil && !yes && app.StdoutIsTTY && stdinIsTTY() && askYesDefault(cmd, app, fmt.Sprintf("Sign in to %s now? [Y/n]: ", server)) {
+						if err := runAgentLogin(cmd.Context(), codex, []string{"mcp", "login", server}); err == nil {
 							return nil
 						}
 						app.Notef("Sign-in didn't finish. The server is added; to sign in, run: codex mcp login %s\n", server)
@@ -360,20 +372,6 @@ func mcpEntryUnchanged(path, agent, name, planned string) error {
 	return nil
 }
 
-// mcpEntryInPlace reports whether the agent's config already says what the
-// change asked for. An agent's own command can do more than write the entry
-// and then fail: codex mcp add goes on to start the server's OAuth sign-in
-// and waits for a browser until it's killed. The entry is what was asked
-// for; the sign-in is left to the user.
-func mcpEntryInPlace(path, agent, name, url string, remove bool) bool {
-	current, _, _, err := readPlanFile(path)
-	if err != nil {
-		return false
-	}
-	_, now, err := editMCP(current, agent, name, url, remove)
-	return err == nil && now.Action == "none"
-}
-
 func editMCP(old []byte, agent, name, url string, remove bool) ([]byte, fileChange, error) {
 	c := fileChange{Action: "add", After: url, Note: "server " + name + "; the agent signs in with OAuth"}
 	desired := map[string]any{"url": url}
@@ -438,12 +436,11 @@ func editMCP(old []byte, agent, name, url string, remove bool) ([]byte, fileChan
 		} else {
 			servers[name] = raw
 		}
-		doc["mcpServers"], _ = json.Marshal(servers)
-		out, err = json.MarshalIndent(doc, "", "  ")
+		doc["mcpServers"], _ = marshalJSON(servers, "")
+		out, err = marshalJSON(doc, "  ")
 		if err != nil {
 			return nil, c, err
 		}
-		out = append(out, '\n')
 	}
 	if prev != nil {
 		c.Action = "replace"

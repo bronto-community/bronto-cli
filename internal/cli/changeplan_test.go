@@ -27,7 +27,7 @@ func TestChangePlanConfirmation(t *testing.T) {
 		{name: "terminal default", input: "\n", tty: true},
 		{name: "terminal EOF", tty: true},
 		{name: "yes flag", yes: true, want: true},
-		{name: "no terminal", code: "confirmation_required"},
+		{name: "no terminal", code: "usage_confirmation_required"},
 		{name: "dry run", dry: true},
 		{name: "dry run with yes", dry: true, yes: true},
 	} {
@@ -258,36 +258,6 @@ func TestPlannedFilePermissions(t *testing.T) {
 	}
 	if runtime.GOOS == "windows" && info.Mode().Perm()&0200 == 0 {
 		t.Fatal("config must be writable")
-	}
-}
-
-func TestChangePlanTextSettingsNotTruncated(t *testing.T) {
-	var out bytes.Buffer
-	long := strings.Repeat("endpoint", 100)
-	p := changePlan{Changes: []fileChange{{File: "settings.json", Action: "replace", Settings: []settingChange{{"content", "1", "0"}, {"endpoint", "old", long}, {"headers", "(redacted)", ""}}}}}
-	_, err := p.Confirm(&cobra.Command{}, &App{Stdout: &out, OutputFlag: "table", DryRun: true}, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{"settings.json\n", "changed content: 1 → 0", "changed endpoint: old → " + long, "removed headers: (redacted)"} {
-		if !strings.Contains(out.String(), want) {
-			t.Fatal(out.String())
-		}
-	}
-	if strings.Contains(out.String(), `"`) {
-		t.Fatal(out.String())
-	}
-}
-
-func TestChangePlanAddedSettingAndNote(t *testing.T) {
-	var out bytes.Buffer
-	p := changePlan{Changes: []fileChange{{File: "config", Action: "change", Note: "Content off. ", Settings: []settingChange{{Name: "otel_enabled", After: "true"}}}}}
-	_, err := p.Confirm(&cobra.Command{}, &App{Stdout: &out, OutputFlag: "table", DryRun: true}, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(out.String(), "added otel_enabled → true") || strings.Contains(out.String(), ". ") {
-		t.Fatal(out.String())
 	}
 }
 
