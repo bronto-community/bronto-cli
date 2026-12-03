@@ -92,4 +92,29 @@ BRONTO_MCP_URL=http://localhost:8080/mcp bronto mcp add codex --name bronto-loca
 
 The URL must be `https`, or `http` for `localhost`, with no query string. Project config can't set it.
 
+## Troubleshooting
+
+**Codex sends nothing from its conversations, even after a restart.** Codex 0.173 runs conversations in a background app-server daemon that keeps running when you close Codex, and the daemon reads its telemetry settings only when it starts. Typical signs:
+
+- `bronto setup verify codex` passes.
+- Logs from the Codex window arrive (service `codex_cli_rs`), but there are no `codex.user_prompt` or `codex.api_request` events.
+- `codex exec` runs do arrive: they use their own embedded server.
+
+Quit Codex, stop the daemon and start Codex again:
+
+```sh
+cat ~/.codex/app-server-daemon/daemon.pid   # its pid and processStartTime; under $CODEX_HOME if you set it
+kill <pid>
+```
+
+Codex starts a new daemon when it next runs, and its events then arrive from service `codex-app-server`.
+
+**Settings changes don't show up in a running Claude Code session.** Claude Code reads its settings when a session starts. Start a new session.
+
+**Sessions have no repository.** Claude Code takes the repository from the `origin` remote of the directory the session started in. Outside a git repository, or in one with no `origin`, its events have no `vcs.*` attributes. Start the session inside the repository. Codex doesn't report a repository.
+
+**The data isn't where you're looking.** `bronto setup verify <agent>` sends a test record with the agent's own key and searches for it with your profile, so a pass means both are in the same organization. If you don't see that record in the web app, the browser is signed in to another organization.
+
+**The headers helper fails when an agent runs it as a tool.** `bronto setup headers <agent>`, run as a command inside an agent's sandbox (a Codex shell command, for example), can fail with `auth_key_unavailable`: the sandbox can't read the keychain or the credentials file. The agent runs its own helper outside the sandbox, so test the helper from your own terminal instead.
+
 Learn more about [Bronto](https://docs.bronto.io).

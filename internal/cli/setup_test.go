@@ -153,7 +153,7 @@ func writeLegacyClaude(t *testing.T, home, key string) string {
 // An expired key in the settings is replaced; the new one goes to the
 // keychain and the file gets otelHeadersHelper instead of a key.
 func TestSetupReplacesExpiredKey(t *testing.T) {
-	// The API documents expires_at in seconds; staging returns milliseconds.
+	// The API documents expires_at in seconds; some environments return milliseconds.
 	expired := time.Now().Add(-time.Hour)
 	for unit, exp := range map[string]int64{"seconds": expired.Unix(), "milliseconds": expired.UnixMilli()} {
 		t.Run(unit, func(t *testing.T) {
