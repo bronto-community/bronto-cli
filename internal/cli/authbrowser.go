@@ -64,12 +64,27 @@ type sessionTokens struct {
 }
 
 // sameLogin reports whether two sessions belong to the same login: the
-// same region, pool, app client and organization. A refresh rotates tokens,
-// never these. A missing OrgID matches any: a refresh fills it in from the
-// ID token, so a copy from before the refresh may not have it yet.
+// same region, pool, app client and Cognito user (the ID token's sub). A
+// refresh rotates tokens, never these; the organization is not compared,
+// because two users of one organization are different logins and a refresh
+// may fill in or change the org claim. If either sub can't be read the
+// answer is no: an unidentifiable session is never adopted or written over.
 func sameLogin(a, b *secrets.Session) bool {
-	return a.Region == b.Region && a.Pool == b.Pool && a.ClientID == b.ClientID &&
-		(a.OrgID == b.OrgID || a.OrgID == "" || b.OrgID == "")
+	if a.Region != b.Region || a.Pool != b.Pool || a.ClientID != b.ClientID {
+		return false
+	}
+	sa, sb := sessionSub(a), sessionSub(b)
+	return sa != "" && sa == sb
+}
+
+// sessionSub returns the Cognito user id from the session's ID token, or ""
+// when the token can't be parsed.
+func sessionSub(s *secrets.Session) string {
+	c, err := auth.ParseIDToken(s.IDToken)
+	if err != nil {
+		return ""
+	}
+	return c.Sub
 }
 
 // errCredentialsChanged is returned when the profile's stored credential was

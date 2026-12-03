@@ -24,12 +24,23 @@ import (
 	"github.com/bronto-community/bronto-cli/internal/secrets"
 )
 
-// fakeIDToken builds an unsigned JWT with the claims the CLI reads.
+// fakeIDToken builds an unsigned JWT with the claims the CLI reads; the user
+// is always sub-alice, whatever the email.
 func fakeIDToken(t *testing.T, email, org string, exp time.Time) string {
 	t.Helper()
-	b, _ := json.Marshal(map[string]any{"email": email, "custom:org_id": org, "exp": exp.Unix()})
+	b, _ := json.Marshal(map[string]any{"email": email, "custom:org_id": org, "exp": exp.Unix(), "sub": "sub-alice"})
 	return "eyJhbGciOiJub25lIn0." + base64.RawURLEncoding.EncodeToString(b) + ".sig"
 }
+
+// subToken is an unsigned JWT for the given Cognito user id; label makes
+// tokens of one user distinguishable.
+func subToken(sub, label string) string {
+	b, _ := json.Marshal(map[string]any{"sub": sub, "jti": label})
+	return "eyJhbGciOiJub25lIn0." + base64.RawURLEncoding.EncodeToString(b) + ".sig"
+}
+
+// aliceTok is a stand-in ID token for the stub refresher's user.
+func aliceTok(label string) string { return subToken("sub-alice", label) }
 
 type stubRefresher struct {
 	mu    sync.Mutex
@@ -434,7 +445,7 @@ func TestLocalSearchIgnoresTheSession(t *testing.T) {
 	r := browserLoginEnv(t)
 	r.tok = func() (*auth.Tokens, error) { return nil, clierr.New("auth_expired", "revoked") }
 	storeSession(t, secrets.Session{Region: "eu", Pool: "social", ClientID: "client-1",
-		RefreshToken: "rt-secret", IDToken: "expired", ExpiresAt: time.Now().Add(-time.Hour)})
+		RefreshToken: "rt-secret", IDToken: aliceTok("expired"), ExpiresAt: time.Now().Add(-time.Hour)})
 	file := filepath.Join(t.TempDir(), "events.jsonl")
 	if err := os.WriteFile(file, []byte(`{"status":502}`+"\n"+`{"status":200}`+"\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -462,13 +473,13 @@ func TestStoredSessionSendsBearerAndRefreshes(t *testing.T) {
 	}))
 	defer srv.Close()
 	storeSession(t, secrets.Session{Region: "eu", Pool: "social", ClientID: "client-1",
-		RefreshToken: "rt-secret", IDToken: "about-to-expire", ExpiresAt: time.Now().Add(time.Minute)})
+		RefreshToken: "rt-secret", IDToken: aliceTok("about-to-expire"), ExpiresAt: time.Now().Add(time.Minute)})
 
 	if _, _, err := runCLI(t, "ping", "--base-url", srv.URL); err != nil {
 		t.Fatal(err)
 	}
 	s := storedSession(t, "default")
-	if r.calls != 1 || s.IDToken == "about-to-expire" || s.Email != "alice@example.com" {
+	if r.calls != 1 || s.IDToken == aliceTok("about-to-expire") || s.Email != "alice@example.com" {
 		t.Fatalf("calls %d, stored %+v", r.calls, s)
 	}
 	if gotAuth != "Bearer "+s.IDToken || gotKey != "" {
@@ -482,7 +493,7 @@ func TestExpiredSessionFailsCommandsWithAuthExpired(t *testing.T) {
 		return nil, clierr.New("auth_expired", "revoked").WithHint("Run 'bronto auth login' to sign in again.")
 	}
 	storeSession(t, secrets.Session{Region: "eu", Pool: "social", ClientID: "client-1",
-		RefreshToken: "rt-secret", IDToken: "expired", ExpiresAt: time.Now().Add(-time.Minute)})
+		RefreshToken: "rt-secret", IDToken: aliceTok("expired"), ExpiresAt: time.Now().Add(-time.Minute)})
 	_, _, err := runCLI(t, "ping", "--base-url", "http://127.0.0.1:1")
 	var ce *clierr.Error
 	if !errors.As(err, &ce) || ce.Code != "auth_expired" || clierr.ExitCode(err) != 3 {
@@ -540,7 +551,7 @@ func TestSessionTokenRefreshesDuringALongRun(t *testing.T) {
 	}))
 	defer srv.Close()
 	storeSession(t, secrets.Session{Region: "eu", Pool: "social", ClientID: "client-1",
-		RefreshToken: "rt-secret", IDToken: "first", ExpiresAt: now.Add(time.Hour)})
+		RefreshToken: "rt-secret", IDToken: aliceTok("first"), ExpiresAt: now.Add(time.Hour)})
 
 	root := NewRootCmd()
 	cmd, _, err := root.Find([]string{"ping"})
@@ -559,7 +570,7 @@ func TestSessionTokenRefreshesDuringALongRun(t *testing.T) {
 		}
 	}
 	get()
-	if r.calls != 0 || seen[0] != "Bearer first" {
+	if r.calls != 0 || seen[0] != "Bearer "+aliceTok("first") {
 		t.Fatalf("calls %d, sent %q", r.calls, seen[0])
 	}
 
@@ -577,7 +588,7 @@ func TestSessionTokenRefreshesDuringALongRun(t *testing.T) {
 	}
 	stored := storedSession(t, "default")
 	for _, a := range seen[1:] {
-		if a != "Bearer "+stored.IDToken || stored.IDToken == "first" {
+		if a != "Bearer "+stored.IDToken || stored.IDToken == aliceTok("first") {
 			t.Fatalf("sent %q, stored token %q", a, stored.IDToken)
 		}
 	}
@@ -591,11 +602,11 @@ func TestSessionTokenAdoptsAFresherStoredSession(t *testing.T) {
 	now := time.Now()
 	stubVar(t, &timeNow, func() time.Time { return now })
 	storeSession(t, secrets.Session{Region: "eu", Pool: "social", ClientID: "client-1",
-		RefreshToken: "rt-new", IDToken: "from-other-process", ExpiresAt: now.Add(time.Hour)})
+		RefreshToken: "rt-new", IDToken: aliceTok("from-other-process"), ExpiresAt: now.Add(time.Hour)})
 	src := &sessionTokens{profile: "default", s: &secrets.Session{Region: "eu", Pool: "social", ClientID: "client-1",
-		RefreshToken: "rt-old", IDToken: "stale", ExpiresAt: now.Add(time.Minute)}}
+		RefreshToken: "rt-old", IDToken: aliceTok("stale"), ExpiresAt: now.Add(time.Minute)}}
 	tok, err := src.Token(context.Background())
-	if err != nil || tok != "from-other-process" || r.calls != 0 {
+	if err != nil || tok != aliceTok("from-other-process") || r.calls != 0 {
 		t.Fatalf("token %q, err %v, refreshes %d", tok, err, r.calls)
 	}
 }
@@ -651,7 +662,7 @@ func stubRevokerVar(t *testing.T, r *stubRevoker) {
 
 func expiredSession() secrets.Session {
 	return secrets.Session{Region: "eu", Pool: "social", ClientID: "client-1", OrgID: "org-1",
-		RefreshToken: "rt-secret", IDToken: "expired", ExpiresAt: time.Now().Add(-time.Hour)}
+		RefreshToken: "rt-secret", IDToken: aliceTok("expired"), ExpiresAt: time.Now().Add(-time.Hour)}
 }
 
 func requireAuthExpired(t *testing.T, err error, msgPart string) {
@@ -743,7 +754,7 @@ func TestLoadSessionRetriesWithAReplacedStoredSession(t *testing.T) {
 				return nil, clierr.New("auth_expired", "rotated")
 			}
 			exp := time.Now().Add(time.Hour)
-			return &auth.Tokens{IDToken: "fresh", ExpiresAt: exp}, nil
+			return &auth.Tokens{IDToken: aliceTok("fresh"), ExpiresAt: exp}, nil
 		})
 	})
 	old := expiredSession()
@@ -752,10 +763,10 @@ func TestLoadSessionRetriesWithAReplacedStoredSession(t *testing.T) {
 	cur.RefreshToken = "rt-new"
 	storeSession(t, cur)
 	s, err := loadSession(context.Background(), "default", oldEnc)
-	if err != nil || s.IDToken != "fresh" || calls != 2 {
+	if err != nil || s.IDToken != aliceTok("fresh") || calls != 2 {
 		t.Fatalf("session %v, err %v, calls %d", s, err, calls)
 	}
-	if got := storedSession(t, "default"); got.IDToken != "fresh" {
+	if got := storedSession(t, "default"); got.IDToken != aliceTok("fresh") {
 		t.Fatalf("stored %+v", got)
 	}
 }
@@ -779,7 +790,7 @@ func TestLoadSessionDoesNotRetryAnUnchangedStore(t *testing.T) {
 
 func staleSource(s secrets.Session) *sessionTokens {
 	s.ExpiresAt = time.Now().Add(time.Minute)
-	s.IDToken = "stale"
+	s.IDToken = aliceTok("stale")
 	return &sessionTokens{profile: "default", s: &s}
 }
 
@@ -833,10 +844,10 @@ func TestTokenStopsWhenTheCredentialIsNowAnAPIKey(t *testing.T) {
 func TestTokenAdoptsAFresherSessionOfTheSameLogin(t *testing.T) {
 	r := browserLoginEnv(t)
 	fresh := expiredSession()
-	fresh.RefreshToken, fresh.IDToken, fresh.ExpiresAt = "rt-new", "from-other-process", time.Now().Add(time.Hour)
+	fresh.RefreshToken, fresh.IDToken, fresh.ExpiresAt = "rt-new", aliceTok("from-other-process"), time.Now().Add(time.Hour)
 	storeSession(t, fresh)
 	tok, err := staleSource(expiredSession()).Token(context.Background())
-	if err != nil || tok != "from-other-process" || r.calls != 0 {
+	if err != nil || tok != aliceTok("from-other-process") || r.calls != 0 {
 		t.Fatalf("token %q, err %v, refreshes %d", tok, err, r.calls)
 	}
 }
@@ -901,5 +912,60 @@ func TestLoadSessionDoesNotStoreOverAChangeDuringRefresh(t *testing.T) {
 	requireAuthExpired(t, err, "credentials changed")
 	if got := storedSession(t, "default"); got.ClientID != "client-2" {
 		t.Fatalf("overwritten: %+v", got)
+	}
+}
+
+// Two users of one organization are different logins: a stored session with
+// the same region, pool, client and org but another sub is not adopted, and
+// nothing is written over it.
+func TestTokenDoesNotAdoptAnotherUserOfTheSameOrg(t *testing.T) {
+	r := browserLoginEnv(t)
+	other := expiredSession()
+	other.IDToken, other.ExpiresAt = subToken("sub-bob", "bob"), time.Now().Add(time.Hour)
+	storeSession(t, other)
+	_, err := staleSource(expiredSession()).Token(context.Background())
+	requireAuthExpired(t, err, "credentials changed")
+	if r.calls != 0 {
+		t.Fatal("refreshed")
+	}
+	if got := storedSession(t, "default"); got.IDToken != other.IDToken {
+		t.Fatalf("store changed: %+v", got)
+	}
+}
+
+// A refresh may change the org claim; the Cognito user is the same, so the
+// refreshed session is still ours to store.
+func TestRefreshThatChangesTheOrgIsStillTheSameLogin(t *testing.T) {
+	browserLoginEnv(t)
+	stubVar(t, &newRefresher, func(auth.Endpoints) auth.Refresher {
+		return refresherFunc(func(_, _ string) (*auth.Tokens, error) {
+			exp := time.Now().Add(time.Hour)
+			return &auth.Tokens{IDToken: fakeIDToken(t, "alice@new.example.com", "org-2", exp), ExpiresAt: exp}, nil
+		})
+	})
+	s := expiredSession()
+	enc, _ := secrets.EncodeSession(s)
+	storeSession(t, s)
+	got, err := loadSession(context.Background(), "default", enc)
+	if err != nil || got.OrgID != "org-2" {
+		t.Fatalf("session %+v, err %v", got, err)
+	}
+	if st := storedSession(t, "default"); st.OrgID != "org-2" {
+		t.Fatalf("stored %+v", st)
+	}
+}
+
+// A session whose ID token can't be read has no identity: fail closed.
+func TestSameLoginFailsClosedOnAnUnreadableIDToken(t *testing.T) {
+	good := expiredSession()
+	for name, tok := range map[string]string{"garbage": "not-a-jwt", "empty": "", "no sub": subToken("", "x")} {
+		bad := good
+		bad.IDToken = tok
+		if sameLogin(&good, &bad) || sameLogin(&bad, &good) || sameLogin(&bad, &bad) {
+			t.Errorf("%s: treated as the same login", name)
+		}
+	}
+	if !sameLogin(&good, &good) {
+		t.Error("a session is not the same login as itself")
 	}
 }
