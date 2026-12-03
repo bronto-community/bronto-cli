@@ -60,6 +60,7 @@ func NewRootCmd() *cobra.Command {
 	cmd.AddCommand(newVersionCmd())
 	cmd.AddCommand(newConfigCmd())
 	cmd.AddCommand(newAuthCmd())
+	cmd.AddCommand(newMCPCmd())
 	cmd.AddCommand(newLoginAliasCmd())
 	cmd.AddCommand(newPingCmd())
 	cmd.AddCommand(newAPICmd())

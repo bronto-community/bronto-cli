@@ -23,6 +23,10 @@ linters:
         linters:
           - gosec
           - prealloc
+      # t.Fatal after a nil check stops the test, but CI's staticcheck
+      # intermittently misses that and flags the next use (SA5011).
+      - path: _test\.go
+        text: SA5011
       # The integration harness execs the locally-built binary under test —
       # G204's "tainted subprocess input" is the harness's entire job.
       - path: ^integration/

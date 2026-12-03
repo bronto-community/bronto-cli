@@ -115,6 +115,7 @@ var flagClasses = map[string]argClass{
 // names them in a command's Use line, e.g. <id> or [query].
 var argPlaceholders = map[string]argClass{
 	"METHOD":         argValue,
+	"agent":          argValue,
 	"dashboard":      argValue,
 	"dataset":        argValue,
 	"definition":     argValue,

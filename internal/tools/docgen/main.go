@@ -277,6 +277,7 @@ func loadLinks(file string, root *cobra.Command) (map[string]learnMore, error) {
 // commandIcons maps each documented top-level command to the Lucide icon
 // (https://lucide.dev/icons) shown next to its page in the sidebar.
 var commandIcons = map[string]string{
+	"mcp":             "plug",
 	"access":          "shield-check",
 	"api":             "braces",
 	"api-keys":        "key-round",

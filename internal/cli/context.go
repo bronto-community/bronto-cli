@@ -81,6 +81,8 @@ func NewApp(cmd *cobra.Command) (*App, error) { return newApp(cmd, appOptions{})
 // appOptions tunes newApp for the few commands that must run on a broken
 // configuration.
 type appOptions struct {
+	// noCredentials is for local config commands: never look up or refresh a session.
+	noCredentials bool
 	// lenientConfig ignores invalid region/timeout/max_retries/output
 	// values (falling back to defaults) instead of failing. `bronto config`
 	// uses it: it is how a user inspects and repairs those values, so it
@@ -116,7 +118,7 @@ func newApp(cmd *cobra.Command, opts appOptions) (*App, error) {
 	quiet, _ := cmd.Flags().GetBool("quiet")
 	var secretLookupErr error
 	var session *secrets.Session
-	if cfg.APIKey() == "" {
+	if !opts.noCredentials && cfg.APIKey() == "" {
 		switch key, fb, err := secretLookup(profileOrDefault(cfg.Profile())); {
 		case err == nil && secrets.IsSession(key) && opts.offline:
 			// Leave the session unloaded: refreshing it would be a network

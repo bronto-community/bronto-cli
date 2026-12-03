@@ -1,0 +1,59 @@
+---
+title: "Connect coding agents"
+description: "Add the Bronto MCP server to Claude Code, Codex or Cursor with the bronto CLI."
+icon: "plug"
+---
+
+`bronto mcp` adds the Bronto MCP server to a coding agent, so the agent can search your logs, traces and metrics. The CLI needs no sign-in and no API key for this: it only writes the server's URL into the agent's config. The agent then signs in to Bronto itself, in the browser, with OAuth.
+
+```sh
+bronto mcp add claude-code
+```
+
+## Agents
+
+| Agent | Target | Config file | Then sign in |
+| --- | --- | --- | --- |
+| Claude Code | `claude-code` | `~/.claude.json`, or `$CLAUDE_CONFIG_DIR/.claude.json` | Restart Claude Code, run `/mcp`, choose the server |
+| Codex | `codex` | `~/.codex/config.toml`, or `$CODEX_HOME/config.toml` | Offered straight after `add`, or `codex mcp login <name>` |
+| Cursor | `cursor` | `~/.cursor/mcp.json` | Cursor Settings > MCP |
+
+On Windows, `~` is your user folder, for example `C:\Users\you\.claude.json`.
+
+For Claude Code, the change goes through `claude` when it's installed; otherwise, for Codex and Cursor, and on Windows, the bronto CLI edits the file. After adding to Codex in a terminal, the CLI asks whether to sign in now and opens the browser; with `--yes`, and on Windows, it prints the command instead.
+
+## Add, check, remove
+
+```sh
+bronto mcp add claude-code      # show the change, ask, then add
+bronto mcp status               # every agent on this machine
+bronto mcp status codex         # one agent
+bronto mcp print cursor         # what to add by hand; changes nothing
+bronto mcp remove codex         # show the change, ask, then remove
+```
+
+`add` and `remove` show every file change and ask before writing. Without a terminal (in a script, or run by an agent), they stop with `usage_confirmation_required`: review the plan, then rerun with `--yes`. Running `add` again changes nothing. Another server entry with the same URL keeps its options. A file that isn't valid JSON or TOML is never overwritten, and a changed file is backed up first.
+
+The server is named after its host, for example `bronto-eu` for `mcp.eu.bronto.io`; any other host needs `--name`. `--name` takes letters, digits, `-` and `_`.
+
+## Try it without changing anything
+
+```sh
+bronto mcp add claude-code --dry-run         # the plan only
+bronto mcp add claude-code --dry-run -o json # the plan as JSON
+bronto mcp print codex                       # the command or entry to add by hand
+```
+
+`--dry-run` makes no changes, runs no agent CLI and needs no network.
+
+## Another MCP server
+
+The URL is `https://mcp.<region>.bronto.io/mcp`, from your profile's region. To use another server, set `mcp_url` in your user config or `BRONTO_MCP_URL` in the environment, for example a server on your machine:
+
+```sh
+BRONTO_MCP_URL=http://localhost:8080/mcp bronto mcp add codex --name bronto-local --dry-run
+```
+
+The URL must be `https`, or `http` for `localhost`, with no query string. Project config can't set it.
+
+Learn more about [Bronto](https://docs.bronto.io).

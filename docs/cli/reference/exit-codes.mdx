@@ -87,7 +87,7 @@ Every code `bronto` emits is listed below. Scripts should match on `code`.
 | `usage_dataset_as_filter` | 2 | `bronto fields <name>` got a dataset as its name filter; pass the dataset with `-d` |
 | `usage_invalid_query` | 2 | the WHERE expression doesn't parse |
 | `usage_invalid_dataset` | 2 | `bronto send -d` isn't `<dataset>` or `<collection>/<dataset>` |
-| `usage_confirmation_required` | 2 | a destructive command ran without a terminal and without `--yes` |
+| `usage_confirmation_required` | 2 | a destructive command or a change plan ran without a terminal and without `--yes`: show the plan to the user, then rerun with `--yes` |
 | `usage_invalid_args` | 2 | wrong number of arguments, or an unknown command or subcommand |
 | `usage_invalid_flag`, `usage_invalid_flags` | 2 | unknown flag, or flags that can't be combined |
 | `usage_missing_flag` | 2 | a required flag, or one of a required group of flags, is missing |
@@ -129,7 +129,10 @@ Every code `bronto` emits is listed below. Scripts should match on `code`.
 | `config_invalid_region` | 2 | region isn't a slug like `eu` |
 | `config_invalid_timeout`, `config_invalid_max_retries` | 2 | `timeout` isn't a positive whole number of seconds, or `max_retries` isn't a whole number of 0 or more |
 | `config_invalid_url` | 2 | a URL setting isn't an `http` or `https` URL, or `base_url` has a query string or fragment |
-| `config_parse_error` | 2 | a config file isn't valid TOML |
+| `config_parse_error` | 2 | existing or proposed config content does not parse (TOML or JSON) |
+| `config_changed` | 2 | a file changed after its plan was prepared; rerun to review a fresh plan |
+| `config_invalid_plan` | 2 | a change plan has an invalid action or targets a non-regular file |
+| `config_io_error` | 2 | a planned config file or backup could not be read or written |
 | `config_secret_in_project_file`, `config_secret_in_config_file` | 2 | a config file contains `api_key` |
 | `config_secret_rejected` | 2 | `bronto config set` was asked to store `api_key` or `ask_api_key` in the config file |
 | `config_unknown_key` | 2 | `bronto config get` for a key with no value, or `bronto config set` for a key that isn't a setting |
