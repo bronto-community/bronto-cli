@@ -20,8 +20,6 @@ import (
 
 const otelKeyTTL = 2592000 // 30 days
 
-var timeNow = time.Now
-
 // The telemetry key is kept like the CLI's own credential: in the OS
 // keychain, or the owner-only credentials file where there is none. The agent
 // reads it through its headers helper (Claude Code's otelHeadersHelper,
