@@ -68,6 +68,13 @@ type resourceDesc struct {
 	Export     bool
 	ExportDeps bool
 
+	// Cascade adds delete's --cascade flag for the endpoints whose DELETE
+	// takes a cascade query parameter. The text says what the flag also
+	// deletes, e.g. "the monitor's metric definition"; empty
+	// means the endpoint has no such parameter. resourcespec_test.go keeps
+	// it in step with api/openapi.yaml.
+	Cascade string
+
 	// AttachTo nests this resource's command under a parent command name
 	// instead of the root (e.g. templates/downtimes under monitors).
 	AttachTo string
@@ -215,6 +222,7 @@ func (d resourceDesc) plural() string {
 // can't express, so `bronto tags` is hand-written (tagscmd.go).
 var resourceRegistry = []resourceDesc{
 	{Name: "monitors", Base: "/monitors", UpdateMethod: http.MethodPut, Export: true, ExportDeps: true,
+		Cascade:      "the monitor's metric definition",
 		CreateFields: monitorExampleFields, UpdateFields: monitorExampleFields,
 		Columns: []string{"name", "window", "threshold", "created", "id"}},
 	// No widget count column: list rows carry an empty widget_ids even
@@ -228,6 +236,7 @@ var resourceRegistry = []resourceDesc{
 	// an apply manifest by default and calls the export endpoint for
 	// --format terraform|opentofu.
 	{Name: "dashboards", Base: "/dashboards", CheckBody: checkDashboardBody, Export: true,
+		Cascade: "the dashboard's widgets, including nested container widgets",
 		Columns: []string{"name", "description", "created", "id"}},
 	// updateWidget is PUT (204, no body) and a full replacement: the API
 	// rejects a create or update without both `name` and `type` (live-
@@ -1132,7 +1141,7 @@ func checkUpdateRequires(desc resourceDesc, body []byte) error {
 }
 
 func newResourceDeleteCmd(desc resourceDesc) *cobra.Command {
-	var yes bool
+	var yes, cascade bool
 	cmd := &cobra.Command{
 		Use:               "delete <id>",
 		Short:             fmt.Sprintf("Delete %s", desc.aSingular()),
@@ -1156,6 +1165,9 @@ func newResourceDeleteCmd(desc resourceDesc) *cobra.Command {
 				if id != args[0] {
 					prompt = fmt.Sprintf("Delete %s %s (%s)?", desc.singular(), args[0], id)
 				}
+				if cascade {
+					prompt = strings.TrimSuffix(prompt, "?") + ", and also " + desc.Cascade + "?"
+				}
 				if err := confirmDestructive(cmd, app, prompt, yes); err != nil {
 					if errors.Is(err, errAborted) {
 						_, _ = fmt.Fprintln(app.Stderr, "Aborted.")
@@ -1164,18 +1176,32 @@ func newResourceDeleteCmd(desc resourceDesc) *cobra.Command {
 					return err
 				}
 			}
-			payload, err := doJSONRequest(cmd.Context(), app, http.MethodDelete, desc.idBase()+"/"+url.PathEscape(id), nil)
+			path := desc.idBase() + "/" + url.PathEscape(id)
+			if cascade {
+				path += "?cascade=true"
+			}
+			payload, err := doJSONRequest(cmd.Context(), app, http.MethodDelete, path, nil)
 			if err != nil {
 				return err
 			}
 			if isDryRunPlan(payload) {
+				if cascade {
+					app.Notef("With --cascade this also deletes %s.\n", desc.Cascade)
+				}
 				return printDryRunPlan(app, payload)
+			}
+			if cascade {
+				app.Notef("Deleted %s %s and %s.\n", desc.singular(), args[0], desc.Cascade)
+				return nil
 			}
 			app.Notef("Deleted %s %s.\n", desc.singular(), args[0])
 			return nil
 		},
 	}
 	cmd.Flags().BoolVar(&yes, "yes", false, "skip the confirmation prompt")
+	if desc.Cascade != "" {
+		cmd.Flags().BoolVar(&cascade, "cascade", false, "also delete "+desc.Cascade)
+	}
 	return cmd
 }
 
