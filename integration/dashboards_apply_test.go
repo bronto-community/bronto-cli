@@ -75,6 +75,36 @@ func TestDashboardsApplyLive(t *testing.T) {
 		return true, nil
 	})
 
+	// Search can see the spans before GET /logs lists their datasets, and
+	// apply resolves dataset names from that list, so wait for it too
+	// (#253: apply failed with `no dataset ".traces/…"`).
+	PollUntil(t, seedPollBudget(), 10*time.Second, func() (bool, error) {
+		res, err := r.Run(t.Context(), "", "datasets", "list", "-o", "json")
+		if err != nil {
+			return false, err
+		}
+		if res.ExitCode != 0 {
+			return false, fmt.Errorf("datasets list: exit %d: %s", res.ExitCode, res.Stderr)
+		}
+		var rows []struct {
+			Collection string `json:"collection"`
+			Log        string `json:"log"`
+		}
+		if err := json.Unmarshal([]byte(res.Stdout), &rows); err != nil {
+			return false, fmt.Errorf("datasets list: %w", err)
+		}
+		listed := map[string]bool{}
+		for _, row := range rows {
+			listed[row.Collection+"/"+row.Log] = true
+		}
+		for _, ds := range []string{dsA, dsB} {
+			if !listed[ds] {
+				return false, fmt.Errorf("%s not in datasets list yet", ds)
+			}
+		}
+		return true, nil
+	})
+
 	dashName := resourceName("dash")
 	requests, errRate := resourceName("requests"), resourceName("error-rate")
 	shared := mustRunJSONObject(t, r, "widgets", "create", "-f", "name="+resourceName("shared"), "-f", "type=line", "-o", "json")
