@@ -160,13 +160,13 @@ func TestQuery_JSONLLineParses(t *testing.T) {
 // discovery) surfaces the ci_marker field name, since every seeded event
 // carries it. The /top-keys index lags behind search visibility (the first
 // live run returned [] right after the seed poll passed), so this polls
-// with the same budget the seed itself uses instead of asserting once.
+// instead of asserting once, with its own longer budget (topKeysPollBudget).
 func TestQuery_FieldsCommandListsMarkerKey(t *testing.T) {
 	key := skipIfNoCreds(t)
 	r := NewRunner(t, key)
 	logID := seededLogID(t)
 
-	PollUntil(t, seedPollBudget(), seedPollInterval, func() (bool, error) {
+	PollUntil(t, topKeysPollBudget(), seedPollInterval, func() (bool, error) {
 		res, err := r.Run(t.Context(), "", "fields", "-d", logID, "--since", "1h", "-o", "json")
 		if err != nil {
 			return false, err

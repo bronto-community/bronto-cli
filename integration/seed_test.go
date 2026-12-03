@@ -48,6 +48,19 @@ func seedPollBudget() time.Duration {
 	return seedPollTimeout
 }
 
+// topKeysPollTimeout bounds the wait for /top-keys (bronto fields) to list
+// the seeded marker. Every run seeds a fresh dataset, and the top-keys index
+// catalogues a new dataset minutes after search can already see its events:
+// with the seed's 3-minute budget the fields test timed out with [] on runs
+// where search had passed. Still well inside go test's -timeout 20m.
+const topKeysPollTimeout = 6 * time.Minute
+
+// topKeysPollBudget is the larger of the seed budget (10 minutes nightly)
+// and topKeysPollTimeout.
+func topKeysPollBudget() time.Duration {
+	return max(seedPollBudget(), topKeysPollTimeout)
+}
+
 type seedState struct {
 	dataset string
 	logID   string
