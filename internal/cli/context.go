@@ -97,6 +97,11 @@ type appOptions struct {
 	// required, so the command works with no network and a session that
 	// has expired.
 	offline bool
+	// tolerateSessionErr keeps a failed session load or refresh from
+	// failing newApp: the error lands in App.SecretLookupErr instead.
+	// `auth status` uses it so it can report the expired session as its
+	// row rather than exit before printing one.
+	tolerateSessionErr bool
 }
 
 func newApp(cmd *cobra.Command, opts appOptions) (*App, error) {
@@ -118,27 +123,18 @@ func newApp(cmd *cobra.Command, opts appOptions) (*App, error) {
 	quiet, _ := cmd.Flags().GetBool("quiet")
 	var secretLookupErr error
 	var session *secrets.Session
+	var pendingSession string
+	var pendingFallback, havePending bool
 	if !opts.noCredentials && cfg.APIKey() == "" {
 		switch key, fb, err := secretLookup(profileOrDefault(cfg.Profile())); {
 		case err == nil && secrets.IsSession(key) && opts.offline:
 			// Leave the session unloaded: refreshing it would be a network
 			// call this run doesn't need.
 		case err == nil && secrets.IsSession(key):
-			s, serr := loadSession(cmd.Context(), profileOrDefault(cfg.Profile()), key)
-			switch {
-			case serr == nil:
-				session = s
-			case opts.allowNewProfile || opts.lenientConfig:
-				// login, logout and config must still run on an expired
-				// or unreadable session: they are how it gets replaced.
-				secretLookupErr = serr
-			default:
-				return nil, serr
-			}
-			if fb && !quiet {
-				_, _ = fmt.Fprintln(cmd.ErrOrStderr(),
-					"Warning: OS keychain unavailable — using the credentials file fallback.")
-			}
+			// Loaded (and possibly refreshed over the network) further
+			// down, after the flag checks: a usage error must win over
+			// an expired session.
+			pendingSession, pendingFallback, havePending = key, fb, true
 		case err == nil:
 			cfg.Inject("api_key", key, config.SourceKeychain)
 			if fb && !quiet {
@@ -233,6 +229,23 @@ func newApp(cmd *cobra.Command, opts appOptions) (*App, error) {
 		// make it a silent no-op (same reasoning as --fields with -o raw).
 		return nil, clierr.New("usage_invalid_flags", "--raw-output requires --jq").
 			WithHint("Example: bronto monitors get <id> --jq .id -r")
+	}
+	if havePending {
+		s, serr := loadSession(cmd.Context(), profileOrDefault(cfg.Profile()), pendingSession)
+		switch {
+		case serr == nil:
+			session = s
+		case opts.allowNewProfile || opts.lenientConfig || opts.tolerateSessionErr:
+			// login, logout and config must still run on an expired
+			// or unreadable session: they are how it gets replaced.
+			secretLookupErr = serr
+		default:
+			return nil, serr
+		}
+		if pendingFallback && !quiet {
+			_, _ = fmt.Fprintln(cmd.ErrOrStderr(),
+				"Warning: OS keychain unavailable — using the credentials file fallback.")
+		}
 	}
 	// CRITICAL: httpClient captures cfg.APIKey() at construction time, so the
 	// keychain injection above MUST happen before this line.

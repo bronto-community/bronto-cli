@@ -60,8 +60,10 @@ func newAuthLoginRunner(use, short string) *cobra.Command {
 With --browser, the bronto CLI opens the Bronto web app, where you sign in with your
 password, Google or your organization's SSO, and stores the resulting session in the
 OS keychain. Your organization's admin must turn on CLI login under the login methods
-settings first. --signup starts with account creation; --no-browser prints the URL to
-open on another machine.
+settings first. --signup starts with account creation; --no-browser prints the URL instead of
+opening a browser. The browser you open it in must be able to reach this machine's
+127.0.0.1 (for example the same machine, or with SSH port forwarding), because
+the sign-in returns to a local callback.
 
 Without --browser it prompts for an API key (or reads one with --key-stdin), finds its
 region, and stores it in the OS keychain.`,
@@ -303,7 +305,9 @@ key_source is where the credential comes from: flag, env or keychain for an API 
 signed-in email). status is ok when the API accepts the credential.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			app, err := NewApp(cmd)
+			// tolerateSessionErr: an expired session is a status to report,
+			// not a reason to exit before printing the row.
+			app, err := newApp(cmd, appOptions{tolerateSessionErr: true})
 			if err != nil {
 				return err
 			}
@@ -401,7 +405,9 @@ func newAuthSwitchCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// allowNewProfile: switching away from a missing profile must
 			// work. The target profile is checked below.
-			app, err := newApp(cmd, appOptions{allowNewProfile: true})
+			// offline: switching never calls the API, so it must not refresh
+			// a session over the network.
+			app, err := newApp(cmd, appOptions{allowNewProfile: true, offline: true})
 			if err != nil {
 				return err
 			}
@@ -450,12 +456,18 @@ func newAuthLogoutCmd() *cobra.Command {
 			}
 			profile := profileOrDefault(app.Config.Profile())
 			if stored, _, err := secrets.Get(profile); err == nil && secrets.IsSession(stored) {
-				if s, err := secrets.ParseSession(stored); err == nil {
-					if e, err := auth.EndpointsFor(s.Region, ""); err == nil {
-						if err := newRevoker(e).Revoke(cmd.Context(), s.ClientID, s.RefreshToken); err != nil {
-							app.Notef("Warning: could not revoke the session (%v); removing it locally anyway.\n", err)
-						}
-					}
+				// A failed revoke leaves the refresh token valid on the
+				// server, so every path that skips or fails it warns on
+				// stderr even with --quiet (Notef would hide it).
+				warn := func(format string, args ...any) {
+					_, _ = fmt.Fprintf(app.Stderr, "Warning: "+format+"; removing it locally anyway.\n", args...)
+				}
+				if s, err := secrets.ParseSession(stored); err != nil {
+					warn("could not read the stored session (%v), so it was not revoked", err)
+				} else if e, err := auth.EndpointsFor(s.Region, ""); err != nil {
+					warn("could not resolve the session's region (%v), so it was not revoked", err)
+				} else if err := newRevoker(e).Revoke(cmd.Context(), s.ClientID, s.RefreshToken); err != nil {
+					warn("could not revoke the session (%v)", err)
 				}
 			}
 			if err := secrets.Delete(profile); err != nil {

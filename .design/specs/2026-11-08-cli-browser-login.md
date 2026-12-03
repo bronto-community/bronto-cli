@@ -36,7 +36,7 @@ API keys keep working and stay the way to authenticate CI and agents. Browser lo
 
 - **`--browser`** signs in through the web app instead of storing an API key.
 - **`--signup`** opens the web app on account creation, then signs in. It implies `--browser`.
-- **`--no-browser`** prints the URL without opening a browser, for a remote machine. It implies `--browser`. Over SSH, forward the listener's port so the browser on your machine can reach it.
+- **`--no-browser`** prints the URL instead of opening a browser. It implies `--browser`. The browser you open it in must be able to reach this machine's `127.0.0.1` (the same machine, or an SSH port forward of the listener's port).
 - **`--wait`** is how long to wait for the browser (default 5 minutes).
 - **`--force`** signs in again even when the profile already has a valid session for that region. Without it, the command reports the existing session and exits.
 - `--key-stdin` can't be combined with any of the browser flags.

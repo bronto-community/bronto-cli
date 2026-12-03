@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -967,5 +968,103 @@ func TestSameLoginFailsClosedOnAnUnreadableIDToken(t *testing.T) {
 	}
 	if !sameLogin(&good, &good) {
 		t.Error("a session is not the same login as itself")
+	}
+}
+
+// --- review fixes: status on a dead session, local commands, flag order, logout warnings ---
+
+// failingRefresher makes any refresh attempt fail the test.
+func failingRefresher(t *testing.T) *stubRefresher {
+	t.Helper()
+	r := browserLoginEnv(t)
+	r.tok = func() (*auth.Tokens, error) {
+		t.Error("session refreshed unexpectedly")
+		return nil, clierr.New("auth_expired", "the session has expired or was revoked")
+	}
+	return r
+}
+
+func TestAuthStatusReportsAnExpiredSessionInItsRow(t *testing.T) {
+	r := browserLoginEnv(t)
+	r.tok = func() (*auth.Tokens, error) {
+		return nil, clierr.New("auth_expired", "the session has expired or was revoked")
+	}
+	storeSession(t, expiredSession())
+	stdout, _, err := runCLI(t, "auth", "status", "-o", "json")
+	_ = wantCLIErr(t, err, "auth_status_not_ok", 3)
+	var rows []map[string]any
+	if err := json.Unmarshal([]byte(stdout), &rows); err != nil {
+		t.Fatalf("stdout %q: %v", stdout, err)
+	}
+	if len(rows) != 1 || rows[0]["profile"] != "default" || rows[0]["region"] == nil ||
+		!strings.Contains(fmt.Sprint(rows[0]["status"]), "expired") {
+		t.Fatalf("stdout %q", stdout)
+	}
+}
+
+func TestLocalCommandsNeverTouchTheSession(t *testing.T) {
+	r := failingRefresher(t)
+	storeSession(t, expiredSession())
+	for _, args := range [][]string{{"plugins", "list"}, {"auth", "switch", "default"}} {
+		if _, _, err := runCLI(t, args...); err != nil {
+			t.Errorf("%v: %v", args, err)
+		}
+	}
+	if r.calls != 0 {
+		t.Fatalf("refreshed %d times", r.calls)
+	}
+}
+
+func TestFlagUsageErrorBeatsAnExpiredSession(t *testing.T) {
+	r := browserLoginEnv(t)
+	r.tok = func() (*auth.Tokens, error) {
+		return nil, clierr.New("auth_expired", "the session has expired or was revoked")
+	}
+	storeSession(t, expiredSession())
+	_, _, err := runCLI(t, "ping", "--raw-output")
+	_ = wantCLIErr(t, err, "usage_invalid_flags", 2)
+	if r.calls != 0 {
+		t.Fatalf("refreshed %d times before the flag check", r.calls)
+	}
+}
+
+func TestLogoutWarnsEvenWhenQuiet(t *testing.T) {
+	browserLoginEnv(t)
+	stubRevokerVar(t, &stubRevoker{err: errors.New("offline")})
+	storeSession(t, expiredSession())
+	_, stderr, err := runCLI(t, "auth", "logout", "--quiet")
+	if err != nil || !strings.Contains(stderr, "could not revoke") || strings.Contains(stderr, "Logged out") {
+		t.Fatalf("err %v, stderr %q", err, stderr)
+	}
+	requireNothingStored(t)
+}
+
+func TestLogoutWarnsWhenTheSessionCannotBeRevoked(t *testing.T) {
+	cases := map[string]struct {
+		stored string
+		want   string
+	}{
+		"unreadable": {`{"not":"a session"}`, "could not read the stored session"},
+		"region": {func() string {
+			s := expiredSession()
+			s.Region = "nowhere"
+			enc, _ := secrets.EncodeSession(s)
+			return enc
+		}(), "could not resolve the session's region"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			browserLoginEnv(t)
+			rev := &stubRevoker{}
+			stubRevokerVar(t, rev)
+			if _, err := secrets.Store("default", tc.stored); err != nil {
+				t.Fatal(err)
+			}
+			_, stderr, err := runCLI(t, "auth", "logout", "--quiet")
+			if err != nil || !strings.Contains(stderr, tc.want) || rev.calls != 0 {
+				t.Fatalf("err %v, calls %d, stderr %q", err, rev.calls, stderr)
+			}
+			requireNothingStored(t)
+		})
 	}
 }

@@ -12,8 +12,10 @@ Alias for 'bronto auth login'.
 With --browser, the bronto CLI opens the Bronto web app, where you sign in with your
 password, Google or your organization's SSO, and stores the resulting session in the
 OS keychain. Your organization's admin must turn on CLI login under the login methods
-settings first. --signup starts with account creation; --no-browser prints the URL to
-open on another machine.
+settings first. --signup starts with account creation; --no-browser prints the URL instead of
+opening a browser. The browser you open it in must be able to reach this machine's
+127.0.0.1 (for example the same machine, or with SSH port forwarding), because
+the sign-in returns to a local callback.
 
 Without --browser it prompts for an API key (or reads one with --key-stdin), finds its
 region, and stores it in the OS keychain.
