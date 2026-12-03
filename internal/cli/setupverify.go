@@ -345,14 +345,6 @@ func waitForRecord(ctx context.Context, app *App, e agentExportSettings, id stri
 	}
 }
 
-func verifyAfterSetup(cmd *cobra.Command, agent string) error {
-	app, err := NewApp(cmd)
-	if err != nil {
-		return err
-	}
-	return runVerify(cmd.Context(), app, agent, 2*time.Minute)
-}
-
 // envHeaderConflict: the agent adds OTEL_EXPORTER_OTLP_HEADERS (and the logs
 // variant) from its environment to every request, so Bronto headers there can
 // replace the key or the collection setup configured.

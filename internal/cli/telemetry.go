@@ -24,7 +24,7 @@ const cursorTelemetryNote = "Cursor has no local telemetry settings; Cursor Ente
 
 // telemetryOptions: remove Bronto's settings; rotate the key even if valid;
 // content also sends prompts, tool input and output and API bodies.
-type telemetryOptions struct{ remove, rotate, content, contentSet, verify bool }
+type telemetryOptions struct{ remove, rotate, content, contentSet bool }
 
 // telemetryChange is a planned telemetry add or remove: show Changes, then apply.
 type telemetryChange struct {

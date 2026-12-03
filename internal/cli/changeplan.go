@@ -239,13 +239,3 @@ func readLine(r io.Reader) (string, error) {
 		}
 	}
 }
-
-// changes reports whether the plan changes anything.
-func (p changePlan) changes() bool {
-	for _, c := range p.Changes {
-		if c.Action != "none" {
-			return true
-		}
-	}
-	return false
-}

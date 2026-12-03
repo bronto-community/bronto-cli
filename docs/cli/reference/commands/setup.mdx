@@ -34,7 +34,6 @@ bronto setup <command> [flags]
 | `--content` |  | bool |  | also send prompts and responses, and (Claude Code) tool details and output, never raw API bodies; --content=false stops it (default: ask in a terminal, keep the current choice on a rerun) |
 | `--name` |  | string |  | MCP server name (default from the MCP URL, e.g. bronto-eu) |
 | `--rotate-key` |  | bool |  | replace the agent's telemetry key with a new one, even if it's still valid |
-| `--verify` |  | bool |  | after setting up, send a test record and wait until it is searchable (see bronto setup verify) |
 | `--yes` |  | bool |  | apply the displayed plan without prompting |
 
 Also accepts the [global flags](/cli/reference/commands/global-flags).
@@ -45,7 +44,8 @@ Also accepts the [global flags](/cli/reference/commands/global-flags).
 bronto setup claude-code
 bronto setup codex --dry-run
 bronto setup claude-code --rotate-key
-bronto setup claude-code --content --verify
+bronto setup claude-code --content
+bronto setup verify claude-code
 bronto setup status
 bronto setup remove claude-code
 ```

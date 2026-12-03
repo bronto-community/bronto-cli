@@ -25,7 +25,8 @@ func newSetupCmd() *cobra.Command {
 		Example: "  bronto setup claude-code\n" +
 			"  bronto setup codex --dry-run\n" +
 			"  bronto setup claude-code --rotate-key\n" +
-			"  bronto setup claude-code --content --verify\n" +
+			"  bronto setup claude-code --content\n" +
+			"  bronto setup verify claude-code\n" +
 			"  bronto setup status\n" +
 			"  bronto setup remove claude-code",
 		Args:      cobra.ExactArgs(1),
@@ -39,7 +40,6 @@ func newSetupCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&yes, "yes", false, "apply the displayed plan without prompting")
 	cmd.Flags().BoolVar(&opts.rotate, "rotate-key", false, "replace the agent's telemetry key with a new one, even if it's still valid")
 	cmd.Flags().BoolVar(&opts.content, "content", false, "also send prompts and responses, and (Claude Code) tool details and output, never raw API bodies; --content=false stops it (default: ask in a terminal, keep the current choice on a rerun)")
-	cmd.Flags().BoolVar(&opts.verify, "verify", false, "after setting up, send a test record and wait until it is searchable (see bronto setup verify)")
 
 	var removeName string
 	var removeYes bool
@@ -101,9 +101,6 @@ func runSetup(cmd *cobra.Command, agent, name string, yes bool, opts telemetryOp
 	}
 	plan := changePlan{Changes: append([]fileChange{m.Change}, t.Changes...)}
 	ok, err := plan.Confirm(cmd, app, yes)
-	if err == nil && !ok && opts.verify && !app.DryRun && !plan.changes() && agent != "cursor" {
-		return verifyAfterSetup(cmd, agent) // nothing to change: still check it
-	}
 	if err != nil || !ok {
 		return err
 	}
@@ -125,14 +122,7 @@ func runSetup(cmd *cobra.Command, agent, name string, yes bool, opts telemetryOp
 			restart = "Start a new Claude Code session"
 		}
 		app.Notef("%s to send telemetry. The key expires %s; rerun bronto setup %s before then.\n", restart, time.Unix(t.key.Expiry, 0).UTC().Format("2 Jan 2006"), agent)
-		if !opts.verify {
-			app.Notef("Check it: bronto setup verify %s\n", agent)
-		}
-	}
-	if opts.verify && agent != "cursor" {
-		if err := verifyAfterSetup(cmd, agent); err != nil {
-			return err
-		}
+		app.Notef("Check it: bronto setup verify %s\n", agent)
 	}
 	if m.Change.Action != "none" {
 		mcpSignIn(cmd, app, agent, server, yes)

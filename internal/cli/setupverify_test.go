@@ -152,8 +152,9 @@ func TestSetupVerify(t *testing.T) {
 	})
 }
 
-// setup --verify creates the key, writes the settings, then checks them.
-func TestSetupWithVerify(t *testing.T) {
+// setup creates the key and writes the settings without sending anything;
+// setup verify then checks them with the stored key.
+func TestSetupThenVerify(t *testing.T) {
 	old := verifyPoll
 	verifyPoll = 10 * time.Millisecond
 	t.Cleanup(func() { verifyPoll = old })
@@ -171,10 +172,17 @@ func TestSetupWithVerify(t *testing.T) {
 	})
 	srv, got := fakeIngestSearchWith(t, "codex", "codex_cli_rs", true, "abcdefgh.secret1", proxy)
 	home := t.TempDir()
-	out, err := runMCP(t, home, map[string]string{"BRONTO_BASE_URL": srv.URL, "BRONTO_API_KEY": "test", "BRONTO_INGEST_URL": srv.URL, "BRONTO_CONFIG_DIR": t.TempDir()},
-		"setup", "codex", "--yes", "--content=false", "--verify")
-	if err != nil || posts != 1 || len(*got) != 1 || !strings.Contains(out, "codex/codex_cli_rs") {
-		t.Fatalf("posts=%d records=%d err=%v\n%s", posts, len(*got), err, out)
+	env := map[string]string{"BRONTO_BASE_URL": srv.URL, "BRONTO_API_KEY": "test", "BRONTO_INGEST_URL": srv.URL, "BRONTO_CONFIG_DIR": t.TempDir()}
+	out, err := runMCP(t, home, env, "setup", "codex", "--yes", "--content=false")
+	if err != nil || posts != 1 || len(*got) != 0 {
+		t.Fatalf("setup: posts=%d records=%d err=%v\n%s", posts, len(*got), err, out)
+	}
+	out, err = runMCP(t, home, env, "setup", "verify", "codex")
+	if err != nil || len(*got) != 1 || !strings.Contains(out, "codex/codex_cli_rs") {
+		t.Fatalf("verify: records=%d err=%v\n%s", len(*got), err, out)
+	}
+	if _, err := runMCP(t, home, env, "setup", "codex", "--verify"); err == nil {
+		t.Fatal("setup accepted --verify; the check is only `bronto setup verify <agent>`")
 	}
 }
 
