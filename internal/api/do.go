@@ -69,6 +69,13 @@ func ClassifyTransportError(ctx context.Context, err error) error {
 	if ctx.Err() != nil {
 		return err
 	}
+	// Already typed by the transport itself, e.g. a session that could
+	// not be refreshed (auth_expired): keep its code instead of calling it
+	// a network error.
+	var ce *clierr.Error
+	if errors.As(err, &ce) {
+		return ce
+	}
 	var ne net.Error
 	if errors.As(err, &ne) && ne.Timeout() {
 		return clierr.New("timeout", "request timed out: "+err.Error()).WithRetryable().

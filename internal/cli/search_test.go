@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -781,6 +782,24 @@ func TestPatternLinePrefersMessage(t *testing.T) {
 	} {
 		if got := patternLine(tc.ev); got != tc.want {
 			t.Errorf("patternLine(%v) = %q, want %q", tc.ev, got, tc.want)
+		}
+	}
+}
+
+func TestBrowserCommand(t *testing.T) {
+	const u = "https://app.eu.bronto.io/x?a=1&b=2"
+	cases := []struct {
+		goos, name string
+		args       []string
+	}{
+		{"darwin", "open", []string{u}},
+		{"linux", "xdg-open", []string{u}},
+		{"windows", "rundll32", []string{"url.dll,FileProtocolHandler", u}},
+	}
+	for _, tc := range cases {
+		name, args := browserCommand(tc.goos, u)
+		if name != tc.name || !slices.Equal(args, tc.args) {
+			t.Errorf("%s: got %s %q", tc.goos, name, args)
 		}
 	}
 }

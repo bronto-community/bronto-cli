@@ -35,6 +35,27 @@ func TestTransportSetsHeaders(t *testing.T) {
 	}
 }
 
+func TestTransportSendsBearerTokenInsteadOfKey(t *testing.T) {
+	var gotAuth string
+	var sawKey bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		sawKey = len(r.Header.Values("X-BRONTO-API-KEY")) > 0
+	}))
+	defer srv.Close()
+
+	c := NewHTTPClient("", "1.2.3")
+	c.Transport.(*Transport).BearerToken = "id-token"
+	resp, err := c.Get(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if gotAuth != "Bearer id-token" || sawKey {
+		t.Fatalf("Authorization = %q, X-BRONTO-API-KEY present = %v", gotAuth, sawKey)
+	}
+}
+
 func TestTransportRetriesOn429ThenSucceeds(t *testing.T) {
 	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
