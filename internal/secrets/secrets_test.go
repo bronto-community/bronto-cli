@@ -1,10 +1,14 @@
 package secrets
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/zalando/go-keyring"
 
@@ -244,8 +248,65 @@ func TestFileStoreAtomicPreservesOriginalOnCommitFailure(t *testing.T) {
 	// No leftover temp file beside the credentials file.
 	entries, _ := os.ReadDir(filepath.Join(dir, "bronto"))
 	for _, e := range entries {
-		if e.Name() != "credentials" {
+		if e.Name() != "credentials" && e.Name() != "locks" {
 			t.Errorf("leftover temp artifact after failed write: %q", e.Name())
 		}
+	}
+}
+
+// With the keyring failing, every profile lands in the one credentials
+// file. Concurrent stores for different profiles must not lose each other's
+// key (the read-modify-write holds the credentials lock).
+func TestConcurrentFileStoresOnTwoProfilesKeepBoth(t *testing.T) {
+	keyring.MockInitWithError(errors.New("keyring unavailable"))
+	t.Setenv("BRONTO_CONFIG_DIR", t.TempDir())
+	const rounds = 15
+	var wg sync.WaitGroup
+	for i := 0; i < rounds; i++ {
+		for _, p := range []string{"a", "b"} {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if _, err := Store(fmt.Sprintf("%s%d", p, i), "key-"+p); err != nil {
+					t.Error(err)
+				}
+			}()
+		}
+	}
+	wg.Wait()
+	for i := 0; i < rounds; i++ {
+		for _, p := range []string{"a", "b"} {
+			if got, err := fileGet(fmt.Sprintf("%s%d", p, i)); err != nil || got != "key-"+p {
+				t.Fatalf("profile %s%d: %q, %v (lost update)", p, i, got, err)
+			}
+		}
+	}
+}
+
+func TestLockProfileProceedsUnlockedAfterTheWait(t *testing.T) {
+	t.Setenv("BRONTO_CONFIG_DIR", t.TempDir())
+	old := lockWait
+	lockWait = 100 * time.Millisecond
+	t.Cleanup(func() { lockWait = old })
+	unlock, err := LockProfile(context.Background(), "p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	done := make(chan error, 1)
+	go func() {
+		u, err := LockProfile(context.Background(), "p") // held elsewhere: times out, proceeds
+		if u != nil {
+			u()
+		}
+		done <- err
+	}()
+	if err := <-done; err != nil {
+		t.Fatalf("err = %v, want nil after the wait", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := LockProfile(ctx, "p"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
 	}
 }

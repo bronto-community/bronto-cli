@@ -4,14 +4,19 @@
 package secrets
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
+	"time"
 
 	toml "github.com/pelletier/go-toml/v2"
 	"github.com/zalando/go-keyring"
 
 	"github.com/bronto-community/bronto-cli/internal/clierr"
+	"github.com/bronto-community/bronto-cli/internal/filelock"
 )
 
 const service = "bronto-cli"
@@ -86,7 +91,9 @@ func Delete(profile string) error {
 	return nil
 }
 
-func credentialsPath() (string, error) {
+// configBase is the bronto directory under BRONTO_CONFIG_DIR or the OS user
+// config directory.
+func configBase() (string, error) {
 	dir := os.Getenv("BRONTO_CONFIG_DIR")
 	if dir == "" {
 		d, err := os.UserConfigDir()
@@ -95,7 +102,62 @@ func credentialsPath() (string, error) {
 		}
 		dir = d
 	}
-	return filepath.Join(dir, "bronto", "credentials"), nil
+	return filepath.Join(dir, "bronto"), nil
+}
+
+func credentialsPath() (string, error) {
+	base, err := configBase()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(base, "credentials"), nil
+}
+
+// lockWait is how long a lock waits before the caller proceeds unlocked.
+// A variable so tests can shorten it.
+var lockWait = 10 * time.Second
+
+// lockPath is the lock file for name under <config>/bronto/locks. Lock files
+// are never deleted.
+func lockPath(name string) (string, error) {
+	base, err := configBase()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(base, "locks", name+".lock"), nil
+}
+
+// lockFile takes the lock named name. It waits up to lockWait, then returns
+// a no-op unlock so the caller proceeds unlocked (its re-read guards stay
+// as the fallback), as it does when the lock can't be set up at all. Only
+// a cancelled ctx is an error.
+func lockFile(ctx context.Context, name string) (func(), error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	path, err := lockPath(name)
+	if err != nil {
+		return func() {}, nil //nolint:nilerr // no config dir: fail open, like an uncreatable lock file
+	}
+	unlock, err := filelock.Lock(ctx, path, lockWait)
+	if err != nil {
+		if cerr := ctx.Err(); cerr != nil {
+			return nil, cerr
+		}
+		return func() {}, nil // timeout (a nested lock in the same goroutine also lands here after lockWait): proceed unlocked
+	}
+	return unlock, nil
+}
+
+// LockProfile serializes session refresh, login and logout for profile
+// across processes. Hold it around the read-modify-write of the profile's
+// credential and call unlock when done. Lock order: the profile lock, then
+// the credentials-file lock that Store, Delete and friends take themselves.
+// It never fails except for a cancelled ctx: after lockWait, or when the
+// lock file can't be created, it returns a no-op unlock.
+func LockProfile(ctx context.Context, profile string) (unlock func(), err error) {
+	sum := sha256.Sum256([]byte(account(profile)))
+	return lockFile(ctx, hex.EncodeToString(sum[:])[:16])
 }
 
 // readFileMap loads the fallback credentials file. A missing file is not an
@@ -162,7 +224,16 @@ func writeCredentials(path string, b []byte) error {
 
 // mutateFileMap loads the fallback credentials map, applies fn, and writes
 // it back atomically. fn returning an error aborts without writing.
+//
+// The credentials file is shared by every profile, so the read-modify-write
+// holds the global credentials lock: the innermost lock, taken after any
+// profile lock.
 func mutateFileMap(fn func(m map[string]string) error) error {
+	unlock, err := lockFile(context.Background(), "credentials")
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	m, path, err := readFileMap()
 	if err != nil {
 		return err

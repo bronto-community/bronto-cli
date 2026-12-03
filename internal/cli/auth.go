@@ -104,7 +104,7 @@ func runAuthLogin(cmd *cobra.Command, keyStdin bool) error {
 	}
 
 	profile := profileOrDefault(app.Config.Profile())
-	fallback, err := secrets.Store(profile, key)
+	fallback, err := storeLocked(cmd.Context(), profile, key)
 	if err != nil {
 		return err
 	}
@@ -472,6 +472,13 @@ func newAuthLogoutCmd() *cobra.Command {
 				return err
 			}
 			profile := profileOrDefault(app.Config.Profile())
+			// Hold the profile lock from the read to the delete: a refresh
+			// in another process then waits, and finds the profile gone.
+			unlock, err := secrets.LockProfile(cmd.Context(), profile)
+			if err != nil {
+				return err
+			}
+			defer unlock()
 			if stored, _, err := secrets.Get(profile); err == nil && secrets.IsSession(stored) {
 				// A failed revoke leaves the refresh token valid on the
 				// server, so every path that skips or fails it warns on

@@ -295,7 +295,7 @@ func TestBrowserLoginForceAndUnrefreshableSessionSignInAgain(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := browserLoginEnv(t)
 			storeSession(t, secrets.Session{Region: "eu", Pool: "social", ClientID: "client-1",
-				RefreshToken: "rt-secret", IDToken: "old", ExpiresAt: time.Now().Add(tc.expiresAt)})
+				RefreshToken: "rt-secret", IDToken: aliceTok("old"), ExpiresAt: time.Now().Add(tc.expiresAt)})
 			if !tc.force {
 				// The stored session's refresh is rejected; the hand-off's works.
 				first := true
@@ -321,7 +321,7 @@ func TestBrowserLoginForceAndUnrefreshableSessionSignInAgain(t *testing.T) {
 			if l := jsonLines(t, stdout); l[len(l)-1]["status"] != "logged_in" {
 				t.Fatalf("stdout %q", stdout)
 			}
-			if s := storedSession(t, "default"); s.IDToken == "old" {
+			if s := storedSession(t, "default"); s.IDToken == aliceTok("old") {
 				t.Fatal("session not replaced")
 			}
 		})
@@ -764,7 +764,7 @@ func TestLoadSessionRetriesWithAReplacedStoredSession(t *testing.T) {
 	cur.RefreshToken = "rt-new"
 	storeSession(t, cur)
 	s, err := loadSession(context.Background(), "default", oldEnc)
-	if err != nil || s.IDToken != aliceTok("fresh") || calls != 2 {
+	if err != nil || s.IDToken != aliceTok("fresh") || calls != 1 { // the newer stored refresh token is used up front
 		t.Fatalf("session %v, err %v, calls %d", s, err, calls)
 	}
 	if got := storedSession(t, "default"); got.IDToken != aliceTok("fresh") {
