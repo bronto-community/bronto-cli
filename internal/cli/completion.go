@@ -52,7 +52,8 @@ func cobraHiddenBuiltin(name string) bool {
 type compFunc = func(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective)
 
 // completionTimeout bounds any API-backed completion.
-const completionTimeout = 2 * time.Second
+// A variable only so a test can shorten it.
+var completionTimeout = 2 * time.Second
 
 // completionApp builds an App for a completion callback. Flags are parsed by
 // the time __complete runs, so NewApp behaves as in a normal invocation; its
@@ -61,15 +62,19 @@ const completionTimeout = 2 * time.Second
 // credentials), in which case the caller completes nothing.
 func completionApp(cmd *cobra.Command) (app *App, ctx context.Context, cancel context.CancelFunc, ok bool) {
 	cmd.SetErr(io.Discard)
-	a, err := NewApp(cmd)
-	if err != nil {
-		return nil, nil, nil, false
-	}
+	// The timeout covers NewApp too: it may refresh a browser session, and
+	// that must not stall Tab for the length of a Cognito timeout.
 	base := cmd.Context()
 	if base == nil {
 		base = context.Background()
 	}
 	c, cxl := context.WithTimeout(base, completionTimeout)
+	cmd.SetContext(c)
+	a, err := NewApp(cmd)
+	if err != nil {
+		cxl()
+		return nil, nil, nil, false
+	}
 	return a, c, cxl, true
 }
 

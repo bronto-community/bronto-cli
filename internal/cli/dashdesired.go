@@ -358,10 +358,6 @@ func (q manQuery) resolve(i int, lookup datasetLookup, widgetUnit map[string]any
 		if err != nil {
 			return aq, err
 		}
-		if len(expr) > maxFromExprLen {
-			return aq, fmt.Errorf("the datasets make a from_expr of %d characters; the API takes at most %d (use fewer datasets or a shorter from_expr)",
-				len(expr), maxFromExprLen)
-		}
 		aq.FromExpr = expr
 	case q.FromExpr != "":
 		aq.FromExpr = q.FromExpr

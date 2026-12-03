@@ -170,7 +170,7 @@ func newPluginsListCmd() *cobra.Command {
 			"  bronto plugins list -o json",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			app, err := NewApp(cmd)
+			app, err := newApp(cmd, appOptions{noCredentials: true})
 			if err != nil {
 				return err
 			}

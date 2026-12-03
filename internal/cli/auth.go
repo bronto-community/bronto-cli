@@ -14,6 +14,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/bronto-community/bronto-cli/internal/api"
+	"github.com/bronto-community/bronto-cli/internal/auth"
 	"github.com/bronto-community/bronto-cli/internal/clierr"
 	"github.com/bronto-community/bronto-cli/internal/config"
 	"github.com/bronto-community/bronto-cli/internal/secrets"
@@ -45,20 +46,44 @@ func newLoginAliasCmd() *cobra.Command {
 }
 
 func newAuthLoginCmd() *cobra.Command {
-	return newAuthLoginRunner("login", "Authenticate and store a Bronto API key")
+	return newAuthLoginRunner("login", "Sign in through the browser, or store a Bronto API key")
 }
 
 func newAuthLoginRunner(use, short string) *cobra.Command {
 	var keyStdin bool
+	var browser browserLoginOpts
 	cmd := &cobra.Command{
 		Use:   use,
 		Short: short,
-		Args:  cobra.NoArgs,
+		Long: short + `.
+
+With --browser, the bronto CLI opens the Bronto web app, where you sign in with your
+password, Google or your organization's SSO, and stores the resulting session in the
+OS keychain. Your organization's admin must turn on CLI login under the login methods
+settings first. --signup starts with account creation; --no-browser prints the URL instead of
+opening a browser. The browser you open it in must be able to reach this machine's
+127.0.0.1 (for example the same machine, or with SSH port forwarding), because
+the sign-in returns to a local callback.
+
+Without --browser it prompts for an API key (or reads one with --key-stdin), finds its
+region, and stores it in the OS keychain.`,
+		Example: `  bronto auth login --browser
+  bronto auth login --signup
+  bronto auth login --no-browser --region eu
+  op read "op://Private/Bronto/credential" | bronto auth login --key-stdin`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if browser.wanted() {
+				if keyStdin {
+					return clierr.New("usage_invalid_flags", "--key-stdin cannot be combined with browser sign-in")
+				}
+				return runBrowserLogin(cmd, browser)
+			}
 			return runAuthLogin(cmd, keyStdin)
 		},
 	}
 	cmd.Flags().BoolVar(&keyStdin, "key-stdin", false, "read the API key from stdin instead of prompting")
+	addBrowserLoginFlags(cmd, &browser)
 	return cmd
 }
 
@@ -250,6 +275,17 @@ func isAuthRejection(err error) bool {
 	return errors.As(err, &ce) && (ce.Code == "auth_invalid_key" || ce.Code == "auth_insufficient_role")
 }
 
+// isTransientErr reports whether err is a failure worth retrying rather
+// than a verdict on the credential: a cancelled or expired context, or a
+// clierr marked retryable (network_error, timeout, rate_limited).
+func isTransientErr(err error) bool {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var ce *clierr.Error
+	return errors.As(err, &ce) && ce.Retryable
+}
+
 // probeTimeout bounds each detectRegion probe. A variable so tests can
 // shorten it.
 var probeTimeout = 5 * time.Second
@@ -273,9 +309,16 @@ func newAuthStatusCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "status",
 		Short: "Show the resolved profile, credential source, and API reachability",
-		Args:  cobra.NoArgs,
+		Long: `Show the resolved profile, credential source, and API reachability.
+
+key_source is where the credential comes from: flag, env or keychain for an API key
+(key shows its first characters), or session for a browser sign-in (key shows the
+signed-in email). status is ok when the API accepts the credential.`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			app, err := NewApp(cmd)
+			// tolerateSessionErr: an expired session is a status to report,
+			// not a reason to exit before printing the row.
+			app, err := newApp(cmd, appOptions{tolerateSessionErr: true})
 			if err != nil {
 				return err
 			}
@@ -285,6 +328,11 @@ func newAuthStatusCmd() *cobra.Command {
 				key, source = v.Val, string(v.Source)
 			}
 			maskedKey := maskSecret(key)
+			if key == "" && app.Session != nil {
+				// A browser sign-in: name who is signed in, never the
+				// tokens.
+				source, maskedKey = "session", app.Session.Email
+			}
 
 			status := "no key"
 			// liveErr is a failure of the live check that is NOT about the
@@ -293,13 +341,19 @@ func newAuthStatusCmd() *cobra.Command {
 			// the user to 'bronto auth login' for an outage.
 			var liveErr error
 			switch {
-			case key != "":
+			case app.HasCredential():
 				status, liveErr = checkLiveStatus(cmd.Context(), app)
 			case app.SecretLookupErr != nil:
 				// A genuine credential-lookup failure (e.g. a corrupt
 				// credentials file) is not the same as "nothing configured"
 				// — surface it instead of reporting a plain "no key".
 				status = app.SecretLookupErr.Error()
+				// A session refresh that failed for a transient reason
+				// (network, timeout, throttling, cancellation) is no more
+				// a credential problem than a failed live check is.
+				if isTransientErr(app.SecretLookupErr) {
+					liveErr = app.SecretLookupErr
+				}
 			}
 
 			region := ""
@@ -368,7 +422,9 @@ func newAuthSwitchCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// allowNewProfile: switching away from a missing profile must
 			// work. The target profile is checked below.
-			app, err := newApp(cmd, appOptions{allowNewProfile: true})
+			// offline: switching never calls the API, so it must not refresh
+			// a session over the network.
+			app, err := newApp(cmd, appOptions{allowNewProfile: true, offline: true})
 			if err != nil {
 				return err
 			}
@@ -408,14 +464,29 @@ func profileExists(profile string) (bool, error) {
 func newAuthLogoutCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "logout",
-		Short: "Remove the stored API key for a profile",
+		Short: "Remove the stored API key or browser session for a profile",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			app, err := newApp(cmd, appOptions{allowNewProfile: true}) // logout is idempotent
+			app, err := newApp(cmd, appOptions{allowNewProfile: true, offline: true}) // logout is idempotent
 			if err != nil {
 				return err
 			}
 			profile := profileOrDefault(app.Config.Profile())
+			if stored, _, err := secrets.Get(profile); err == nil && secrets.IsSession(stored) {
+				// A failed revoke leaves the refresh token valid on the
+				// server, so every path that skips or fails it warns on
+				// stderr even with --quiet (Notef would hide it).
+				warn := func(format string, args ...any) {
+					_, _ = fmt.Fprintf(app.Stderr, "Warning: "+format+"; removing it locally anyway.\n", args...)
+				}
+				if s, err := secrets.ParseSession(stored); err != nil {
+					warn("could not read the stored session (%v), so it was not revoked", err)
+				} else if e, err := auth.EndpointsFor(s.Region, ""); err != nil {
+					warn("could not resolve the session's region (%v), so it was not revoked", err)
+				} else if err := newRevoker(e).Revoke(cmd.Context(), s.ClientID, s.RefreshToken); err != nil {
+					warn("could not revoke the session (%v)", err)
+				}
+			}
 			if err := secrets.Delete(profile); err != nil {
 				return err
 			}
@@ -437,6 +508,10 @@ func newAuthTokenCmd() *cobra.Command {
 				return err
 			}
 			key := app.Config.APIKey()
+			if key == "" && app.Session != nil {
+				return clierr.New("auth_missing_key", "this profile is signed in through the browser, which has no API key to print").
+					WithHint("For scripts, create an API key in the web app and set BRONTO_API_KEY, or run 'bronto auth login' without --browser on another profile.")
+			}
 			if key == "" {
 				return clierr.New("auth_missing_key", "no API key configured").
 					WithHint("Run 'bronto auth login', or set BRONTO_API_KEY / --api-key.")

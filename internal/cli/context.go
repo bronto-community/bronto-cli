@@ -65,6 +65,11 @@ type App struct {
 	// "no key" can check this field.
 	SecretLookupErr error
 
+	// Session is the profile's browser-login session, already refreshed,
+	// when that is the credential in use. Requests then carry its ID token
+	// instead of an API key.
+	Session *secrets.Session
+
 	// DryRun makes doJSONRequest print mutating calls as a plan instead of
 	// executing them (reads still run, so dataset-name resolution works).
 	DryRun bool
@@ -87,6 +92,16 @@ type appOptions struct {
 	// a config section yet: auth login and config set create one, config
 	// list/get only inspect, and auth logout is idempotent.
 	allowNewProfile bool
+	// offline is for a command run that makes no API request (search
+	// --local): a stored browser session is neither refreshed nor
+	// required, so the command works with no network and a session that
+	// has expired.
+	offline bool
+	// tolerateSessionErr keeps a failed session load or refresh from
+	// failing newApp: the error lands in App.SecretLookupErr instead.
+	// `auth status` uses it so it can report the expired session as its
+	// row rather than exit before printing one.
+	tolerateSessionErr bool
 }
 
 func newApp(cmd *cobra.Command, opts appOptions) (*App, error) {
@@ -107,8 +122,19 @@ func newApp(cmd *cobra.Command, opts appOptions) (*App, error) {
 	}
 	quiet, _ := cmd.Flags().GetBool("quiet")
 	var secretLookupErr error
+	var session *secrets.Session
+	var pendingSession string
+	var pendingFallback, havePending bool
 	if !opts.noCredentials && cfg.APIKey() == "" {
 		switch key, fb, err := secretLookup(profileOrDefault(cfg.Profile())); {
+		case err == nil && secrets.IsSession(key) && opts.offline:
+			// Leave the session unloaded: refreshing it would be a network
+			// call this run doesn't need.
+		case err == nil && secrets.IsSession(key):
+			// Loaded (and possibly refreshed over the network) further
+			// down, after the flag checks: a usage error must win over
+			// an expired session.
+			pendingSession, pendingFallback, havePending = key, fb, true
 		case err == nil:
 			cfg.Inject("api_key", key, config.SourceKeychain)
 			if fb && !quiet {
@@ -204,9 +230,29 @@ func newApp(cmd *cobra.Command, opts appOptions) (*App, error) {
 		return nil, clierr.New("usage_invalid_flags", "--raw-output requires --jq").
 			WithHint("Example: bronto monitors get <id> --jq .id -r")
 	}
+	if havePending {
+		s, serr := loadSession(cmd.Context(), profileOrDefault(cfg.Profile()), pendingSession)
+		switch {
+		case serr == nil:
+			session = s
+		case opts.allowNewProfile || opts.lenientConfig || opts.tolerateSessionErr:
+			// login, logout and config must still run on an expired
+			// or unreadable session: they are how it gets replaced.
+			secretLookupErr = serr
+		default:
+			return nil, serr
+		}
+		if pendingFallback && !quiet {
+			_, _ = fmt.Fprintln(cmd.ErrOrStderr(),
+				"Warning: OS keychain unavailable — using the credentials file fallback.")
+		}
+	}
 	// CRITICAL: httpClient captures cfg.APIKey() at construction time, so the
 	// keychain injection above MUST happen before this line.
 	httpClient := api.NewHTTPClient(cfg.APIKey(), version.Version)
+	if tr, ok := httpClient.Transport.(*api.Transport); ok && session != nil {
+		tr.BearerSource = &sessionTokens{profile: profileOrDefault(cfg.Profile()), s: session}
+	}
 	if debug, _ := cmd.Flags().GetBool("debug"); debug {
 		if tr, ok := httpClient.Transport.(*api.Transport); ok {
 			tr.Base = &api.DebugTransport{Base: tr.Base, W: cmd.ErrOrStderr()}
@@ -248,6 +294,7 @@ func newApp(cmd *cobra.Command, opts appOptions) (*App, error) {
 		JQListHint:      jqListHint,
 		RawOutput:       rawOutput,
 		SecretLookupErr: secretLookupErr,
+		Session:         session,
 		Color:           output.ColorEnabled(noColor, ttyNow, os.Getenv),
 	}
 	// A .bronto.toml can pick the profile, which brings that profile's key
@@ -258,6 +305,10 @@ func newApp(cmd *cobra.Command, opts appOptions) (*App, error) {
 	}
 	return app, nil
 }
+
+// HasCredential reports whether requests will be authenticated, with an
+// API key or a browser-login session.
+func (a *App) HasCredential() bool { return a.Config.APIKey() != "" || a.Session != nil }
 
 // Notef prints a non-data confirmation ("Deleted widget x.") to stderr
 // unless --quiet is set. Dry-run plans and errors are not notices: they

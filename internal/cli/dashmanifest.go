@@ -96,7 +96,6 @@ type manLayout struct {
 const (
 	maxDefinitionFormulas = 5
 	maxQueryGroups        = 5
-	maxFromExprLen        = 255
 	maxFormulaLen         = 100
 )
 
@@ -652,9 +651,6 @@ func parseQuery(e *manifestErrors, n *yaml.Node) manQuery {
 		if strings.TrimSpace(d) == "" {
 			e.at(n, "%s: a dataset reference is empty", label)
 		}
-	}
-	if len(q.FromExpr) > maxFromExprLen {
-		e.at(n, "%s: from_expr is %d characters; the API takes at most %d", label, len(q.FromExpr), maxFromExprLen)
 	}
 	return q
 }

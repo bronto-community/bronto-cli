@@ -64,7 +64,9 @@ func newSearchCmd() *cobra.Command {
 			"  bronto search --explain-only --since 1d",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			app, err := NewApp(cmd)
+			// --local reads a file and never calls the API, so it must not
+			// refresh (or need) a browser session.
+			app, err := newApp(cmd, appOptions{offline: localPath != ""})
 			if err != nil {
 				return err
 			}
@@ -624,12 +626,23 @@ func resolveOrgID(ctx context.Context, app *App) (string, error) {
 
 // browserOpen launches the platform browser opener. Seam for tests.
 var browserOpen = func(u string) error {
-	cmd := "xdg-open"
-	if runtime.GOOS == "darwin" {
-		cmd = "open"
-	}
-	c := exec.Command(cmd, u) // #nosec G204 -- fixed opener binary, URL built by us
+	name, args := browserCommand(runtime.GOOS, u)
+	c := exec.Command(name, args...) // #nosec G204 -- fixed opener binary, URL built by us
 	return c.Start()
+}
+
+// browserCommand picks the platform's opener for a URL. Windows uses
+// rundll32 rather than `cmd /c start`: cmd would treat the & in the URL's
+// query string as a command separator.
+func browserCommand(goos, u string) (name string, args []string) {
+	switch goos {
+	case "darwin":
+		return "open", []string{u}
+	case "windows":
+		return "rundll32", []string{"url.dll,FileProtocolHandler", u}
+	default:
+		return "xdg-open", []string{u}
+	}
 }
 
 // printPatterns clusters the fetched events' messages into templates.

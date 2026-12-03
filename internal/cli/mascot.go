@@ -144,7 +144,7 @@ func newGrazeCmd() *cobra.Command {
 		Hidden: true,
 		Args:   cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			app, err := NewApp(cmd)
+			app, err := newApp(cmd, appOptions{noCredentials: true})
 			if err != nil {
 				return err
 			}
@@ -169,7 +169,7 @@ func newHerdCmd() *cobra.Command {
 		Hidden: true,
 		Args:   cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			app, err := NewApp(cmd)
+			app, err := newApp(cmd, appOptions{noCredentials: true})
 			if err != nil {
 				return err
 			}
@@ -196,7 +196,7 @@ func newRumbleCmd() *cobra.Command {
 		Hidden: true,
 		Args:   cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			app, err := NewApp(cmd)
+			app, err := newApp(cmd, appOptions{noCredentials: true})
 			if err != nil {
 				return err
 			}

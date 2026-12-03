@@ -2,14 +2,20 @@ package cli
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
+
+	"github.com/bronto-community/bronto-cli/internal/auth"
+	"github.com/bronto-community/bronto-cli/internal/secrets"
 )
 
 // cobraBuiltin reports whether a command is one cobra adds itself (help,
@@ -494,4 +500,50 @@ func TestCompleteDuplicateNamesOfferIDs(t *testing.T) {
 	if strings.Join(cands, "|") != strings.Join(want, "|") {
 		t.Fatalf("cands = %q, want %q", cands, want)
 	}
+}
+
+// completionApp's timeout covers NewApp: a session refresh that hangs must
+// be cut off by the completion deadline, not run for Cognito's own timeout.
+func TestCompletionAppBoundsASessionRefresh(t *testing.T) {
+	browserLoginEnv(t)
+	stubVar(t, &completionTimeout, 200*time.Millisecond)
+	var sawDeadline bool
+	stubVar(t, &newRefresher, func(auth.Endpoints) auth.Refresher {
+		return refresherFunc2(func(ctx context.Context, _, _ string) (*auth.Tokens, error) {
+			_, sawDeadline = ctx.Deadline()
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(15 * time.Second):
+				return nil, errors.New("refresh was never cut off")
+			}
+		})
+	})
+	storeSession(t, secrets.Session{Region: "eu", Pool: "social", ClientID: "client-1",
+		RefreshToken: "rt-secret", IDToken: aliceTok("old"), ExpiresAt: time.Now().Add(time.Minute)})
+
+	cmd, _, err := NewRootCmd().Find([]string{"ping"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	app, _, cancel, ok := completionApp(cmd)
+	if cancel != nil {
+		defer cancel()
+	}
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Fatalf("completionApp took %v", elapsed)
+	}
+	if ok || app != nil {
+		t.Fatal("expected no App when the refresh is cut off")
+	}
+	if !sawDeadline {
+		t.Fatal("the refresher's context had no deadline")
+	}
+}
+
+type refresherFunc2 func(ctx context.Context, clientID, rt string) (*auth.Tokens, error)
+
+func (f refresherFunc2) Refresh(ctx context.Context, c, rt string) (*auth.Tokens, error) {
+	return f(ctx, c, rt)
 }

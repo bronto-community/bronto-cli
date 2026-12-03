@@ -21,7 +21,7 @@ func newConfigCmd() *cobra.Command {
 		Short: "List all config values and where each one comes from",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			app, err := newApp(cmd, appOptions{lenientConfig: true, allowNewProfile: true})
+			app, err := newApp(cmd, appOptions{lenientConfig: true, allowNewProfile: true, offline: true})
 			if err != nil {
 				return err
 			}
@@ -55,7 +55,7 @@ func newConfigCmd() *cobra.Command {
 		Args:              cobra.ExactArgs(1),
 		ValidArgsFunction: completeConfigKeys,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			app, err := newApp(cmd, appOptions{lenientConfig: true, allowNewProfile: true})
+			app, err := newApp(cmd, appOptions{lenientConfig: true, allowNewProfile: true, offline: true})
 			if err != nil {
 				return err
 			}
@@ -79,7 +79,7 @@ func newConfigCmd() *cobra.Command {
 		Args:              cobra.ExactArgs(2),
 		ValidArgsFunction: completeConfigKeys,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			app, err := newApp(cmd, appOptions{lenientConfig: true, allowNewProfile: true})
+			app, err := newApp(cmd, appOptions{lenientConfig: true, allowNewProfile: true, offline: true})
 			if err != nil {
 				return err
 			}
