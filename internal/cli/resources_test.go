@@ -1090,3 +1090,84 @@ func TestDryRunPlanMasksSecretsOfAnyShape(t *testing.T) {
 		t.Errorf("real request body changed:\n got %s\nwant %s", sent, body)
 	}
 }
+
+func TestResourcesDeleteCascade(t *testing.T) {
+	const id = "aaaaaaaa-aaaa-aaaa-aaaa-0000000000a1"
+	for _, kind := range []string{"monitors", "dashboards"} {
+		t.Run(kind+" sends cascade=true", func(t *testing.T) {
+			var gotMethod, gotPath, gotQuery string
+			_, stderr, err := runResource(t, func(w http.ResponseWriter, r *http.Request) {
+				gotMethod, gotPath, gotQuery = r.Method, r.URL.Path, r.URL.RawQuery
+				w.WriteHeader(http.StatusNoContent)
+			}, "", kind, "delete", id, "--yes", "--cascade")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if gotMethod != http.MethodDelete || gotPath != "/"+kind+"/"+id || gotQuery != "cascade=true" {
+				t.Fatalf("request = %s %s?%s", gotMethod, gotPath, gotQuery)
+			}
+			if !strings.Contains(stderr, "Deleted") || !strings.Contains(stderr, " and ") {
+				t.Fatalf("stderr = %q", stderr)
+			}
+		})
+		t.Run(kind+" omits cascade by default", func(t *testing.T) {
+			var gotQuery string
+			_, _, err := runResource(t, func(w http.ResponseWriter, r *http.Request) {
+				gotQuery = r.URL.RawQuery
+				w.WriteHeader(http.StatusNoContent)
+			}, "", kind, "delete", id, "--yes")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if gotQuery != "" {
+				t.Fatalf("query = %q, want none", gotQuery)
+			}
+		})
+	}
+}
+
+func TestResourcesDeleteCascadePromptAndDryRun(t *testing.T) {
+	const id = "aaaaaaaa-aaaa-aaaa-aaaa-0000000000a1"
+	oldOut, oldIn := stdoutIsTTY, stdinIsTTY
+	stdoutIsTTY = func() bool { return true }
+	stdinIsTTY = func() bool { return true }
+	t.Cleanup(func() { stdoutIsTTY, stdinIsTTY = oldOut, oldIn })
+	_, stderr, err := runResource(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Fatalf("aborted delete sent %s %s", r.Method, r.URL)
+	}, "n\n", "dashboards", "delete", id, "--cascade")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stderr, "and also the dashboard's widgets") {
+		t.Fatalf("prompt lacks the cascade text: %q", stderr)
+	}
+	var out string
+	out, stderr, err = runResource(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Fatalf("dry run sent %s %s", r.Method, r.URL)
+	}, "", "dashboards", "delete", id, "--cascade", "--dry-run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "cascade=true") {
+		t.Fatalf("plan lacks the query param: %q", out)
+	}
+	if !strings.Contains(stderr, "also deletes the dashboard's widgets") {
+		t.Fatalf("stderr lacks the cascade note: %q", stderr)
+	}
+}
+
+func TestResourcesDeleteCascadeFlagOnlyWhereDeclared(t *testing.T) {
+	for _, d := range resourceRegistry {
+		if d.NoDelete || d.AttachTo != "" {
+			continue
+		}
+		root := NewRootCmd()
+		cmd, _, err := root.Find([]string{d.Name, "delete"})
+		if err != nil || cmd == nil || cmd.Name() != "delete" {
+			continue
+		}
+		if has := cmd.Flags().Lookup("cascade") != nil; has != (d.Cascade != "") {
+			t.Errorf("%s delete: --cascade present = %v, Cascade set = %v", d.Name, has, d.Cascade != "")
+		}
+	}
+}
