@@ -41,7 +41,7 @@ func newQueryCheckCmd() *cobra.Command {
 			"  bronto query check - -o json < query.txt",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			app, err := NewApp(cmd)
+			app, err := newApp(cmd, appOptions{offline: dataset == ""})
 			if err != nil {
 				return err
 			}

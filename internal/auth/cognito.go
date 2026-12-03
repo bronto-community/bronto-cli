@@ -69,6 +69,15 @@ func (c *Cognito) Refresh(ctx context.Context, clientID, refreshToken string) (*
 	return &Tokens{IDToken: r.IdToken, ExpiresAt: exp, RefreshToken: r.RefreshToken}, nil
 }
 
+// Revoke invalidates a refresh token and the ID and access tokens issued
+// from it (Cognito RevokeToken).
+func (c *Cognito) Revoke(ctx context.Context, clientID, refreshToken string) error {
+	return c.call(ctx, "RevokeToken", map[string]any{
+		"ClientId": clientID,
+		"Token":    refreshToken,
+	}, &struct{}{})
+}
+
 // call makes one Cognito JSON 1.1 request. Bodies carry tokens, so
 // neither requests nor responses are ever logged.
 func (c *Cognito) call(ctx context.Context, action string, in, out any) error {

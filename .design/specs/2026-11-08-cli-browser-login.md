@@ -47,7 +47,8 @@ API keys keep working and stay the way to authenticate CI and agents. Browser lo
 |---|---|
 | `auth_listener_failed` | The CLI can't listen on `127.0.0.1`. |
 | `auth_login_denied` | The user cancelled or denied the sign-in in the browser. |
-| `auth_login_failed` | The web app returned another error, the hand-off didn't decrypt, or the wait ran out. |
+| `auth_login_failed` | The web app returned another error, or the hand-off didn't decrypt. |
+| `timeout` | The browser sign-in didn't finish within `--wait`. Exits 5. |
 | `auth_expired` | A stored session's refresh token was rejected. The hint is `Run 'bronto auth login'`. |
 | `usage_region_required` | No region was given, and there's no terminal to ask in. |
 

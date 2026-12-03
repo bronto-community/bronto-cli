@@ -181,3 +181,38 @@ func TestRefreshTransportErrorsAreTyped(t *testing.T) {
 		t.Errorf("cancelled: err = %v, want context.Canceled", err)
 	}
 }
+
+func TestRevoke(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Amz-Target") != "AWSCognitoIdentityProviderService.RevokeToken" ||
+			r.Header.Get("Content-Type") != "application/x-amz-json-1.1" {
+			t.Errorf("headers %v", r.Header)
+		}
+		b, _ := io.ReadAll(r.Body)
+		var in map[string]any
+		_ = json.Unmarshal(b, &in)
+		if in["ClientId"] != "client-1" || in["Token"] != "rt" {
+			t.Errorf("body %s", b)
+		}
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+	c := &Cognito{Endpoint: srv.URL, HTTP: srv.Client()}
+	if err := c.Revoke(context.Background(), "client-1", "rt"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRevokeError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(400)
+		_, _ = w.Write([]byte(`{"__type":"UnsupportedTokenTypeException","message":"revocation is not enabled"}`))
+	}))
+	defer srv.Close()
+	c := &Cognito{Endpoint: srv.URL, HTTP: srv.Client()}
+	err := c.Revoke(context.Background(), "client-1", "rt-secret")
+	var ce *clierr.Error
+	if !errors.As(err, &ce) || ce.Code != "auth_refresh_failed" || strings.Contains(ce.Message, "rt-secret") {
+		t.Fatalf("got %v", err)
+	}
+}

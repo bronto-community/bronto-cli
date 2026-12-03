@@ -14,6 +14,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/bronto-community/bronto-cli/internal/api"
+	"github.com/bronto-community/bronto-cli/internal/auth"
 	"github.com/bronto-community/bronto-cli/internal/clierr"
 	"github.com/bronto-community/bronto-cli/internal/config"
 	"github.com/bronto-community/bronto-cli/internal/secrets"
@@ -443,11 +444,20 @@ func newAuthLogoutCmd() *cobra.Command {
 		Short: "Remove the stored API key or browser session for a profile",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			app, err := newApp(cmd, appOptions{allowNewProfile: true}) // logout is idempotent
+			app, err := newApp(cmd, appOptions{allowNewProfile: true, offline: true}) // logout is idempotent
 			if err != nil {
 				return err
 			}
 			profile := profileOrDefault(app.Config.Profile())
+			if stored, _, err := secrets.Get(profile); err == nil && secrets.IsSession(stored) {
+				if s, err := secrets.ParseSession(stored); err == nil {
+					if e, err := auth.EndpointsFor(s.Region, ""); err == nil {
+						if err := newRevoker(e).Revoke(cmd.Context(), s.ClientID, s.RefreshToken); err != nil {
+							app.Notef("Warning: could not revoke the session (%v); removing it locally anyway.\n", err)
+						}
+					}
+				}
+			}
 			if err := secrets.Delete(profile); err != nil {
 				return err
 			}

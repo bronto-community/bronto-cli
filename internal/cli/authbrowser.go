@@ -22,6 +22,13 @@ import (
 // newRefresher returns the Cognito client for a region. Seam for tests.
 var newRefresher = func(e auth.Endpoints) auth.Refresher { return auth.NewCognito(e) }
 
+// newRevoker returns the Cognito client used by logout. Seam for tests.
+var newRevoker = func(e auth.Endpoints) interface {
+	Revoke(ctx context.Context, clientID, refreshToken string) error
+} {
+	return auth.NewCognito(e)
+}
+
 // timeNow is the clock for session expiry. Seam for tests.
 var timeNow = time.Now
 
@@ -56,19 +63,85 @@ type sessionTokens struct {
 	s  *secrets.Session
 }
 
+// sameLogin reports whether two sessions belong to the same login: the
+// same region, pool, app client and organization. A refresh rotates tokens,
+// never these. A missing OrgID matches any: a refresh fills it in from the
+// ID token, so a copy from before the refresh may not have it yet.
+func sameLogin(a, b *secrets.Session) bool {
+	return a.Region == b.Region && a.Pool == b.Pool && a.ClientID == b.ClientID &&
+		(a.OrgID == b.OrgID || a.OrgID == "" || b.OrgID == "")
+}
+
+// errCredentialsChanged is returned when the profile's stored credential was
+// removed or replaced while a command was running (auth logout, auth login,
+// a new API key). The command stops instead of writing its session back.
+func errCredentialsChanged() error {
+	return clierr.New("auth_expired", "the profile's credentials changed while this command was running").
+		WithHint("Run the command again.")
+}
+
+// storedLogin re-reads the profile's stored credential. It returns the
+// stored session when it is still ours (sameLogin). changed is true when
+// the credential is gone, is an API key, or belongs to another login: the
+// caller must neither refresh nor write. err is any other store failure
+// (a keychain error), where the callers keep their previous behavior.
+func storedLogin(profile string, ours *secrets.Session) (stored *secrets.Session, changed bool, err error) {
+	raw, _, err := secrets.Get(profile)
+	switch {
+	case errors.Is(err, secrets.ErrNotFound):
+		return nil, true, nil
+	case err != nil:
+		return nil, false, err
+	case !secrets.IsSession(raw):
+		return nil, true, nil
+	}
+	s, perr := secrets.ParseSession(raw)
+	if perr != nil {
+		return nil, true, perr // not a session we can use: treated as changed
+	}
+	if !sameLogin(s, ours) {
+		return nil, true, nil
+	}
+	return s, false, nil
+}
+
+// storeRefreshed writes a refreshed session back, unless the profile now
+// holds something else, in which case it reports stored=false and writes
+// nothing. The read-check-write window is not locked, so a logout landing
+// between the check and the write can still be undone; 'auth logout' now
+// revokes the refresh token, which closes that in practice: the written-back
+// session can no longer refresh.
+func storeRefreshed(profile string, s *secrets.Session) (stored bool, err error) {
+	// An unreadable store (a keychain error) keeps the previous behavior: write.
+	if _, changed, _ := storedLogin(profile, s); changed {
+		return false, nil
+	}
+	enc, err := secrets.EncodeSession(*s)
+	if err != nil {
+		return false, err
+	}
+	if _, err := secrets.Store(profile, enc); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 func (t *sessionTokens) Token(ctx context.Context) (string, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.s.IDToken != "" && timeNow().Add(auth.RefreshMargin).Before(t.s.ExpiresAt) {
 		return t.s.IDToken, nil
 	}
-	// Another bronto process may have refreshed the profile's session
-	// meanwhile (and Cognito may have rotated the refresh token): take the
-	// stored copy when it is fresher than ours.
-	if stored, _, err := secrets.Get(t.profile); err == nil && secrets.IsSession(stored) {
-		if s, err := secrets.ParseSession(stored); err == nil && s.ExpiresAt.After(t.s.ExpiresAt) {
-			t.s = s
-		}
+	// A logout or a new login must stop this run, not be overwritten by it.
+	// Another bronto process may also have refreshed the same login meanwhile
+	// (and Cognito may have rotated the refresh token): take the stored copy
+	// when it is fresher than ours.
+	stored, changed, err := storedLogin(t.profile, t.s)
+	if changed {
+		return "", errCredentialsChanged()
+	}
+	if err == nil && stored.ExpiresAt.After(t.s.ExpiresAt) {
+		t.s = stored
 	}
 	e, err := auth.EndpointsFor(t.s.Region, "")
 	if err != nil {
@@ -79,11 +152,9 @@ func (t *sessionTokens) Token(ctx context.Context) (string, error) {
 		return "", err
 	}
 	if refreshed {
-		enc, err := secrets.EncodeSession(*t.s)
-		if err != nil {
-			return "", err
-		}
-		if _, err := secrets.Store(t.profile, enc); err != nil {
+		// Not stored when the profile changed during the refresh: this run
+		// still gets its token, but must not overwrite the other login.
+		if _, err := storeRefreshed(t.profile, t.s); err != nil {
 			return "", err
 		}
 	}
@@ -93,6 +164,10 @@ func (t *sessionTokens) Token(ctx context.Context) (string, error) {
 // loadSession parses a stored session and refreshes it when its ID token
 // is near expiry, storing the refreshed session back.
 func loadSession(ctx context.Context, profile, stored string) (*secrets.Session, error) {
+	return loadSessionRetry(ctx, profile, stored, true)
+}
+
+func loadSessionRetry(ctx context.Context, profile, stored string, retry bool) (*secrets.Session, error) {
 	s, err := secrets.ParseSession(stored)
 	if err != nil {
 		return nil, err
@@ -104,15 +179,29 @@ func loadSession(ctx context.Context, profile, stored string) (*secrets.Session,
 	}
 	refreshed, err := auth.EnsureFresh(ctx, s, newRefresher(e), timeNow())
 	if err != nil {
-		return nil, err
+		// A parallel bronto run may have refreshed first, and Cognito may
+		// have rotated the refresh token: retry once with the stored copy
+		// when it changed and is still the same login.
+		var ce *clierr.Error
+		if !retry || !errors.As(err, &ce) || ce.Code != "auth_expired" {
+			return nil, err
+		}
+		latest, _, gerr := secrets.Get(profile)
+		if gerr != nil || latest == stored || !secrets.IsSession(latest) {
+			return nil, err
+		}
+		if ls, perr := secrets.ParseSession(latest); perr != nil || !sameLogin(ls, s) {
+			return nil, err
+		}
+		return loadSessionRetry(ctx, profile, latest, false)
 	}
 	if refreshed {
-		enc, err := secrets.EncodeSession(*s)
+		ok, err := storeRefreshed(profile, s)
 		if err != nil {
 			return nil, err
 		}
-		if _, err := secrets.Store(profile, enc); err != nil {
-			return nil, err
+		if !ok {
+			return nil, errCredentialsChanged()
 		}
 	}
 	return s, nil

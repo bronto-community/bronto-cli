@@ -159,7 +159,9 @@ bronto datasets list --profile staging   # one command against staging
 - `--profile <name>` or `BRONTO_PROFILE` picks a profile for one invocation.
 - `bronto auth switch <name>` changes the default. It fails with `profile_not_found` if
   you never logged into or configured that profile.
-- `bronto auth logout` removes the stored key for the active profile. Add
+- `bronto auth logout` removes the stored key or browser session for the active
+  profile. For a browser session it also revokes the session with Bronto's sign-in
+  service first; if that fails, it warns and removes the local copy anyway. Add
   `--profile <name>` to remove another one.
 
 [Configuration files and profiles](/cli/configuration/config-files) covers what else a

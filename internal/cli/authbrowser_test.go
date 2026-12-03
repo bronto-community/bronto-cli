@@ -619,3 +619,287 @@ func TestSessionTokenRefreshFailureIsTyped(t *testing.T) {
 		t.Fatalf("err = %#v", err)
 	}
 }
+
+// --- revoke on logout, offline commands, retry and concurrent-change guards ---
+
+type refresherFunc func(clientID, rt string) (*auth.Tokens, error)
+
+func (f refresherFunc) Refresh(_ context.Context, clientID, rt string) (*auth.Tokens, error) {
+	return f(clientID, rt)
+}
+
+type stubRevoker struct {
+	calls             int
+	clientID, refresh string
+	err               error
+}
+
+func (r *stubRevoker) Revoke(_ context.Context, clientID, rt string) error {
+	r.calls++
+	r.clientID, r.refresh = clientID, rt
+	return r.err
+}
+
+func stubRevokerVar(t *testing.T, r *stubRevoker) {
+	t.Helper()
+	stubVar(t, &newRevoker, func(auth.Endpoints) interface {
+		Revoke(ctx context.Context, clientID, refreshToken string) error
+	} {
+		return r
+	})
+}
+
+func expiredSession() secrets.Session {
+	return secrets.Session{Region: "eu", Pool: "social", ClientID: "client-1", OrgID: "org-1",
+		RefreshToken: "rt-secret", IDToken: "expired", ExpiresAt: time.Now().Add(-time.Hour)}
+}
+
+func requireAuthExpired(t *testing.T, err error, msgPart string) {
+	t.Helper()
+	var ce *clierr.Error
+	if !errors.As(err, &ce) || ce.Code != "auth_expired" || !strings.Contains(ce.Message, msgPart) {
+		t.Fatalf("err = %v, want auth_expired containing %q", err, msgPart)
+	}
+}
+
+func requireNothingStored(t *testing.T) {
+	t.Helper()
+	if _, _, err := secrets.Get("default"); !errors.Is(err, secrets.ErrNotFound) {
+		t.Fatalf("store holds a credential, err %v", err)
+	}
+}
+
+func TestLogoutRevokesTheSessionWithoutRefreshing(t *testing.T) {
+	r := browserLoginEnv(t)
+	rev := &stubRevoker{}
+	stubRevokerVar(t, rev)
+	storeSession(t, expiredSession())
+	_, _, err := runCLI(t, "auth", "logout")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rev.calls != 1 || rev.clientID != "client-1" || rev.refresh != "rt-secret" {
+		t.Fatalf("revoker %+v", rev)
+	}
+	if r.calls != 0 {
+		t.Fatalf("logout refreshed the session %d times", r.calls)
+	}
+	requireNothingStored(t)
+}
+
+func TestLogoutStillDeletesWhenRevokeFails(t *testing.T) {
+	browserLoginEnv(t)
+	rev := &stubRevoker{err: errors.New("offline")}
+	stubRevokerVar(t, rev)
+	storeSession(t, expiredSession())
+	stdout, stderr, err := runCLI(t, "auth", "logout")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stderr, "could not revoke") || strings.Contains(stdout+stderr, "rt-secret") {
+		t.Fatalf("stderr %q", stderr)
+	}
+	requireNothingStored(t)
+}
+
+func TestLogoutOfAnAPIKeyDoesNotRevoke(t *testing.T) {
+	browserLoginEnv(t)
+	rev := &stubRevoker{}
+	stubRevokerVar(t, rev)
+	if _, err := secrets.Store("default", "an-api-key"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := runCLI(t, "auth", "logout"); err != nil {
+		t.Fatal(err)
+	}
+	if rev.calls != 0 {
+		t.Fatal("revoked an API key login")
+	}
+	requireNothingStored(t)
+}
+
+// Commands that make no API request must not refresh the session.
+func TestLocalOnlyCommandsDoNotRefreshTheSession(t *testing.T) {
+	r := browserLoginEnv(t)
+	r.tok = func() (*auth.Tokens, error) { return nil, clierr.New("auth_expired", "revoked") }
+	storeSession(t, expiredSession())
+	for _, args := range [][]string{{"query", "check", "status >= 500"}, {"config", "list"}} {
+		if _, _, err := runCLI(t, args...); err != nil {
+			t.Errorf("%v: %v", args, err)
+		}
+	}
+	if r.calls != 0 {
+		t.Fatalf("refreshed %d times", r.calls)
+	}
+}
+
+func TestLoadSessionRetriesWithAReplacedStoredSession(t *testing.T) {
+	browserLoginEnv(t)
+	calls := 0
+	stubVar(t, &newRefresher, func(auth.Endpoints) auth.Refresher {
+		return refresherFunc(func(_, rt string) (*auth.Tokens, error) {
+			calls++
+			if rt != "rt-new" {
+				return nil, clierr.New("auth_expired", "rotated")
+			}
+			exp := time.Now().Add(time.Hour)
+			return &auth.Tokens{IDToken: "fresh", ExpiresAt: exp}, nil
+		})
+	})
+	old := expiredSession()
+	oldEnc, _ := secrets.EncodeSession(old)
+	cur := old
+	cur.RefreshToken = "rt-new"
+	storeSession(t, cur)
+	s, err := loadSession(context.Background(), "default", oldEnc)
+	if err != nil || s.IDToken != "fresh" || calls != 2 {
+		t.Fatalf("session %v, err %v, calls %d", s, err, calls)
+	}
+	if got := storedSession(t, "default"); got.IDToken != "fresh" {
+		t.Fatalf("stored %+v", got)
+	}
+}
+
+func TestLoadSessionDoesNotRetryAnUnchangedStore(t *testing.T) {
+	r := browserLoginEnv(t)
+	r.tok = func() (*auth.Tokens, error) { return nil, clierr.New("auth_expired", "revoked") }
+	stubVar(t, &newRefresher, func(auth.Endpoints) auth.Refresher {
+		return refresherFunc(func(c, rt string) (*auth.Tokens, error) { return r.Refresh(context.Background(), c, rt) })
+	})
+	s := expiredSession()
+	enc, _ := secrets.EncodeSession(s)
+	storeSession(t, s)
+	_, err := loadSession(context.Background(), "default", enc)
+	requireAuthExpired(t, err, "revoked")
+	_ = err
+	if r.calls != 1 {
+		t.Fatalf("refreshed %d times, want 1", r.calls)
+	}
+}
+
+func staleSource(s secrets.Session) *sessionTokens {
+	s.ExpiresAt = time.Now().Add(time.Minute)
+	s.IDToken = "stale"
+	return &sessionTokens{profile: "default", s: &s}
+}
+
+func TestTokenDoesNotAdoptAnotherLogin(t *testing.T) {
+	cases := map[string]func(*secrets.Session){
+		"region":    func(s *secrets.Session) { s.Region = "us" },
+		"client id": func(s *secrets.Session) { s.ClientID = "client-2" },
+		"org":       func(s *secrets.Session) { s.OrgID = "org-2" },
+	}
+	for name, mutate := range cases {
+		t.Run(name, func(t *testing.T) {
+			r := browserLoginEnv(t)
+			other := expiredSession()
+			mutate(&other)
+			other.IDToken, other.ExpiresAt = "other-login", time.Now().Add(time.Hour)
+			storeSession(t, other)
+			_, err := staleSource(expiredSession()).Token(context.Background())
+			requireAuthExpired(t, err, "credentials changed")
+			if r.calls != 0 {
+				t.Fatal("refreshed")
+			}
+			if got := storedSession(t, "default"); got.IDToken != "other-login" || got.ClientID != other.ClientID {
+				t.Fatalf("store changed: %+v", got)
+			}
+		})
+	}
+}
+
+func TestTokenStopsWhenTheCredentialIsGone(t *testing.T) {
+	r := browserLoginEnv(t)
+	_, err := staleSource(expiredSession()).Token(context.Background())
+	requireAuthExpired(t, err, "credentials changed")
+	if r.calls != 0 {
+		t.Fatal("refreshed")
+	}
+	requireNothingStored(t)
+}
+
+func TestTokenStopsWhenTheCredentialIsNowAnAPIKey(t *testing.T) {
+	r := browserLoginEnv(t)
+	if _, err := secrets.Store("default", "an-api-key"); err != nil {
+		t.Fatal(err)
+	}
+	_, err := staleSource(expiredSession()).Token(context.Background())
+	requireAuthExpired(t, err, "credentials changed")
+	if got, _, _ := secrets.Get("default"); got != "an-api-key" || r.calls != 0 {
+		t.Fatalf("stored %q, refreshes %d", got, r.calls)
+	}
+}
+
+func TestTokenAdoptsAFresherSessionOfTheSameLogin(t *testing.T) {
+	r := browserLoginEnv(t)
+	fresh := expiredSession()
+	fresh.RefreshToken, fresh.IDToken, fresh.ExpiresAt = "rt-new", "from-other-process", time.Now().Add(time.Hour)
+	storeSession(t, fresh)
+	tok, err := staleSource(expiredSession()).Token(context.Background())
+	if err != nil || tok != "from-other-process" || r.calls != 0 {
+		t.Fatalf("token %q, err %v, refreshes %d", tok, err, r.calls)
+	}
+}
+
+// The profile switches to another login while the refresh call is in
+// flight: the refreshed session must not overwrite it.
+func TestTokenDoesNotStoreOverAChangeDuringRefresh(t *testing.T) {
+	browserLoginEnv(t)
+	other := expiredSession()
+	other.ClientID, other.IDToken, other.ExpiresAt = "client-2", "other-login", time.Now().Add(time.Hour)
+	stubVar(t, &newRefresher, func(auth.Endpoints) auth.Refresher {
+		return refresherFunc(func(_, _ string) (*auth.Tokens, error) {
+			storeSession(t, other)
+			exp := time.Now().Add(time.Hour)
+			return &auth.Tokens{IDToken: "mine", ExpiresAt: exp}, nil
+		})
+	})
+	storeSession(t, expiredSession())
+	tok, err := staleSource(expiredSession()).Token(context.Background())
+	if err != nil || tok != "mine" {
+		t.Fatalf("token %q, err %v", tok, err)
+	}
+	if got := storedSession(t, "default"); got.ClientID != "client-2" || got.IDToken != "other-login" {
+		t.Fatalf("overwritten: %+v", got)
+	}
+}
+
+func TestLoadSessionDoesNotStoreOverAChangeDuringRefresh(t *testing.T) {
+	browserLoginEnv(t)
+	stubVar(t, &newRefresher, func(auth.Endpoints) auth.Refresher {
+		return refresherFunc(func(_, _ string) (*auth.Tokens, error) {
+			if err := secrets.Delete("default"); err != nil { // auth logout
+				t.Error(err)
+			}
+			if _, err := secrets.Store("default", "an-api-key"); err != nil {
+				t.Error(err)
+			}
+			exp := time.Now().Add(time.Hour)
+			return &auth.Tokens{IDToken: "mine", ExpiresAt: exp}, nil
+		})
+	})
+	s := expiredSession()
+	enc, _ := secrets.EncodeSession(s)
+	storeSession(t, s)
+	_, err := loadSession(context.Background(), "default", enc)
+	requireAuthExpired(t, err, "credentials changed")
+	if got, _, _ := secrets.Get("default"); got != "an-api-key" {
+		t.Fatalf("overwritten: %q", got)
+	}
+
+	// Another login replaced it: same outcome.
+	other := expiredSession()
+	other.ClientID = "client-2"
+	storeSession(t, other)
+	stubVar(t, &newRefresher, func(auth.Endpoints) auth.Refresher {
+		return refresherFunc(func(_, _ string) (*auth.Tokens, error) {
+			exp := time.Now().Add(time.Hour)
+			return &auth.Tokens{IDToken: "mine", ExpiresAt: exp}, nil
+		})
+	})
+	_, err = loadSession(context.Background(), "default", enc)
+	requireAuthExpired(t, err, "credentials changed")
+	if got := storedSession(t, "default"); got.ClientID != "client-2" {
+		t.Fatalf("overwritten: %+v", got)
+	}
+}
