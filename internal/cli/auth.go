@@ -275,6 +275,17 @@ func isAuthRejection(err error) bool {
 	return errors.As(err, &ce) && (ce.Code == "auth_invalid_key" || ce.Code == "auth_insufficient_role")
 }
 
+// isTransientErr reports whether err is a failure worth retrying rather
+// than a verdict on the credential: a cancelled or expired context, or a
+// clierr marked retryable (network_error, timeout, rate_limited).
+func isTransientErr(err error) bool {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var ce *clierr.Error
+	return errors.As(err, &ce) && ce.Retryable
+}
+
 // probeTimeout bounds each detectRegion probe. A variable so tests can
 // shorten it.
 var probeTimeout = 5 * time.Second
@@ -337,6 +348,12 @@ signed-in email). status is ok when the API accepts the credential.`,
 				// credentials file) is not the same as "nothing configured"
 				// — surface it instead of reporting a plain "no key".
 				status = app.SecretLookupErr.Error()
+				// A session refresh that failed for a transient reason
+				// (network, timeout, throttling, cancellation) is no more
+				// a credential problem than a failed live check is.
+				if isTransientErr(app.SecretLookupErr) {
+					liveErr = app.SecretLookupErr
+				}
 			}
 
 			region := ""

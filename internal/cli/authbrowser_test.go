@@ -1002,6 +1002,20 @@ func TestAuthStatusReportsAnExpiredSessionInItsRow(t *testing.T) {
 	}
 }
 
+func TestAuthStatusKeepsATransientRefreshFailure(t *testing.T) {
+	r := browserLoginEnv(t)
+	r.tok = func() (*auth.Tokens, error) {
+		return nil, clierr.New("timeout", "could not reach Cognito to refresh the session").WithRetryable()
+	}
+	storeSession(t, expiredSession())
+	stdout, _, err := runCLI(t, "auth", "status", "-o", "json")
+	_ = wantCLIErr(t, err, "timeout", 5)
+	var rows []map[string]any
+	if err := json.Unmarshal([]byte(stdout), &rows); err != nil || len(rows) != 1 {
+		t.Fatalf("stdout %q: %v", stdout, err)
+	}
+}
+
 func TestLocalCommandsNeverTouchTheSession(t *testing.T) {
 	r := failingRefresher(t)
 	storeSession(t, expiredSession())
