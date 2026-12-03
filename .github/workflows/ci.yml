@@ -132,7 +132,10 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     environment: bronto-it
-    timeout-minutes: 15
+    # Above the suite's go test -timeout 20m, plus setup and artifact upload,
+    # so a slow run fails in go test with a stack dump instead of being
+    # cancelled by Actions.
+    timeout-minutes: 25
     permissions:
       contents: read
     concurrency:
