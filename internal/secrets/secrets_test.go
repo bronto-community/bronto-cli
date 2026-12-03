@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -188,6 +189,11 @@ func TestFileStoreRepairsLoosePermissions(t *testing.T) {
 	info, err := os.Stat(path)
 	if err != nil {
 		t.Fatal(err)
+	}
+	// Windows has no unix permission bits: the file is protected by the
+	// user profile's ACL, and Go reports every writable file as 0666.
+	if runtime.GOOS == "windows" {
+		return
 	}
 	if perm := info.Mode().Perm(); perm != 0o600 {
 		t.Fatalf("credentials file perm = %v, want 0600", perm)
