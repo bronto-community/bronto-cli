@@ -36,6 +36,7 @@ type browserLoginOpts struct {
 	browser   bool
 	signup    bool
 	noBrowser bool
+	port      int
 	force     bool
 	wait      time.Duration
 }
@@ -46,11 +47,12 @@ func addBrowserLoginFlags(cmd *cobra.Command, o *browserLoginOpts) {
 	f.BoolVar(&o.browser, "browser", false, "sign in through the Bronto web app instead of storing an API key")
 	f.BoolVar(&o.signup, "signup", false, "create a Bronto account in the web app, then sign in (implies --browser)")
 	f.BoolVar(&o.noBrowser, "no-browser", false, "print the sign-in URL without opening a browser (implies --browser)")
+	f.IntVar(&o.port, "port", 0, "listen for the sign-in on this fixed port (1-65535) instead of a random one, so an SSH tunnel can be set up in advance (implies --browser)")
 	f.BoolVar(&o.force, "force", false, "sign in again even if the profile already has a valid session")
 	f.DurationVar(&o.wait, "wait", 5*time.Minute, "how long to wait for the browser sign-in")
 }
 
-func (o browserLoginOpts) wanted() bool { return o.browser || o.signup || o.noBrowser }
+func (o browserLoginOpts) wanted() bool { return o.browser || o.signup || o.noBrowser || o.port != 0 }
 
 // sessionTokens is the transport's bearer-token source for a browser
 // session. loadSession refreshes the token at startup; this keeps it fresh
@@ -226,6 +228,10 @@ func runBrowserLogin(cmd *cobra.Command, o browserLoginOpts) error {
 	if o.wait <= 0 {
 		return clierr.New("usage_invalid_flags", "--wait must be positive")
 	}
+	if o.port != 0 && (o.port < 1 || o.port > 65535) {
+		return clierr.New("usage_invalid_flags", fmt.Sprintf("--port %d is out of range", o.port)).
+			WithHint("Use a port from 1 to 65535, or omit --port for a random one.")
+	}
 	app, err := newApp(cmd, appOptions{allowNewProfile: true})
 	if err != nil {
 		return err
@@ -271,9 +277,13 @@ func runBrowserLogin(cmd *cobra.Command, o browserLoginOpts) error {
 	if err != nil {
 		return err
 	}
-	ln, err := auth.Listen(key, state)
+	ln, err := auth.Listen(key, state, o.port)
 	if err != nil {
-		return clierr.New("auth_listener_failed", fmt.Sprintf("could not listen on 127.0.0.1 for the sign-in: %v", err))
+		ce := clierr.New("auth_listener_failed", fmt.Sprintf("could not listen on 127.0.0.1 for the sign-in: %v", err))
+		if o.port != 0 {
+			ce = ce.WithHint(fmt.Sprintf("Port %d may be in use. Pick another with --port, or drop --port for a random one.", o.port))
+		}
+		return ce
 	}
 	u := e.AuthorizeURL(ln.RedirectURI(), state, auth.PublicKeyParam(key), o.signup)
 
@@ -292,7 +302,12 @@ func runBrowserLogin(cmd *cobra.Command, o browserLoginOpts) error {
 	} else {
 		_, _ = fmt.Fprintf(app.Stderr, "Open this URL to sign in:\n\n  %s\n\n", u)
 	}
-	if !o.noBrowser {
+	if o.noBrowser {
+		port := ln.Port()
+		app.Notef("If your browser is on another machine, forward the port from there first:\n\n"+
+			"  ssh -L %d:127.0.0.1:%d <user>@<this-host>\n\n"+
+			"Pass --port to pick a port you can set the tunnel up for in advance.\n\n", port, port)
+	} else {
 		if err := browserOpen(u); err != nil {
 			app.Notef("Could not open a browser (%v). Open the URL above instead.\n", err)
 		}

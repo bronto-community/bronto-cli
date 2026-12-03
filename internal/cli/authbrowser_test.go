@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -390,6 +391,90 @@ func TestBrowserLoginNeedsRegionWhenHeadless(t *testing.T) {
 	var ce *clierr.Error
 	if !errors.As(err, &ce) || ce.Code != "usage_region_required" {
 		t.Fatalf("got %v", err)
+	}
+}
+
+// freePort returns a port nothing listens on right now.
+func freePort(t *testing.T) int {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	return ln.Addr().(*net.TCPAddr).Port
+}
+
+func TestBrowserLoginPortBindsThatPort(t *testing.T) {
+	browserLoginEnv(t)
+	port := freePort(t)
+	opened, open := webApp("", nil)
+	stubVar(t, &browserOpen, open)
+	if _, _, err := runCLI(t, "auth", "login", "--browser", "--port", fmt.Sprint(port), "--region", "eu", "-o", "json"); err != nil {
+		t.Fatal(err)
+	}
+	u, _ := url.Parse(<-opened)
+	if got, want := u.Query().Get("redirect_uri"), fmt.Sprintf("http://127.0.0.1:%d/callback", port); got != want {
+		t.Fatalf("redirect_uri %q, want %q", got, want)
+	}
+}
+
+// --port implies --browser, like --no-browser and --signup do.
+func TestBrowserLoginPortImpliesBrowser(t *testing.T) {
+	browserLoginEnv(t)
+	port := freePort(t)
+	opened, open := webApp("", nil)
+	stubVar(t, &browserOpen, open)
+	if _, _, err := runCLI(t, "login", "--port", fmt.Sprint(port), "--region", "eu", "-o", "json"); err != nil {
+		t.Fatal(err)
+	}
+	u, _ := url.Parse(<-opened)
+	if !strings.Contains(u.Query().Get("redirect_uri"), fmt.Sprintf(":%d/", port)) {
+		t.Fatalf("redirect_uri %q", u.Query().Get("redirect_uri"))
+	}
+}
+
+func TestBrowserLoginPortOutOfRange(t *testing.T) {
+	browserLoginEnv(t)
+	for _, p := range []string{"-1", "65536", "99999"} {
+		_, _, err := runCLI(t, "auth", "login", "--browser", "--port", p, "--region", "eu", "--wait", "1s")
+		ce := wantCLIErr(t, err, "usage_invalid_flags", 2)
+		if !strings.Contains(ce.Message, p) {
+			t.Fatalf("message %q", ce.Message)
+		}
+	}
+}
+
+func TestBrowserLoginPortInUse(t *testing.T) {
+	browserLoginEnv(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	port := ln.Addr().(*net.TCPAddr).Port
+	_, _, err = runCLI(t, "auth", "login", "--browser", "--port", fmt.Sprint(port), "--region", "eu", "--wait", "1s")
+	ce := wantCLIErr(t, err, "auth_listener_failed", 3)
+	if !strings.Contains(ce.Hint, "--port") {
+		t.Fatalf("hint %q", ce.Hint)
+	}
+}
+
+func TestBrowserLoginNoBrowserPrintsSSHForward(t *testing.T) {
+	browserLoginEnv(t) // fails the test if a browser is opened
+	port := freePort(t)
+	_, stderr, err := runCLI(t, "auth", "login", "--no-browser", "--port", fmt.Sprint(port), "--region", "eu", "--wait", "300ms")
+	_ = wantCLIErr(t, err, "timeout", 5)
+	want := fmt.Sprintf("ssh -L %d:127.0.0.1:%d <user>@<this-host>", port, port)
+	if !strings.Contains(stderr, want) || !strings.Contains(stderr, "--port") {
+		t.Fatalf("stderr = %q, want %q", stderr, want)
+	}
+	// --quiet silences the hint but still prints the URL.
+	// (Without a TTY the URL goes out as a JSON line on stdout.)
+	stdout, stderr, err := runCLI(t, "auth", "login", "--no-browser", "--port", fmt.Sprint(port), "--region", "eu", "--wait", "300ms", "--quiet")
+	_ = wantCLIErr(t, err, "timeout", 5)
+	if strings.Contains(stderr, "ssh -L") || !strings.Contains(stdout, "/cli/authorize?") {
+		t.Fatalf("quiet stdout = %q, stderr = %q", stdout, stderr)
 	}
 }
 

@@ -35,12 +35,27 @@ which stores it in the OS keychain and makes the profile the default.
 - On a machine without a browser, such as over SSH, `--no-browser` prints the URL. Open it
   on a machine that can reach the CLI's `127.0.0.1` callback, for example through an SSH
   port forward.
+- To sign in from another machine, see [Signing in from a remote machine](#signing-in-from-a-remote-machine).
 - The CLI waits five minutes for the sign-in by default; change that with `--wait`.
 - If the profile already has a valid session, the CLI says so and stops. Pass `--force` to
   sign in again.
 
 The session carries the permissions of your user, so what you can do with the CLI matches
 what you can do in the web app. For CI and scripts, use an API key instead.
+
+### Signing in from a remote machine
+
+The sign-in returns to a callback on the CLI machine's `127.0.0.1`, so a browser on your
+laptop needs an SSH tunnel to it. Pick a fixed port so you can set the tunnel up first:
+
+1. On the remote machine, run `bronto auth login --no-browser --port 8765`. It prints the
+   sign-in URL.
+2. On your laptop, run `ssh -L 8765:127.0.0.1:8765 user@remote`.
+3. Open the URL in your laptop's browser and sign in. The tunnel carries the callback back
+   to the bronto CLI.
+
+Without `--port`, the CLI picks a random port and prints the matching `ssh -L` command
+next to the URL.
 
 ## Which key you need
 
