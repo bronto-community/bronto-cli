@@ -11,7 +11,7 @@ Command-line client for the [Bronto](https://bronto.io) observability platform. 
 
 - CI / agents: set `BRONTO_API_KEY` and `BRONTO_REGION` (`eu` or `us`) in the environment. No further setup needed.
 - Staging/localhost: `BRONTO_BASE_URL` (and `BRONTO_INGEST_URL` for `send`) override the region-derived hosts; `--base-url` wins over env for one-off calls.
-- Humans: `bronto auth login --browser` signs in through the web app (password, Google or SSO) and stores the session in the OS keychain; the org's admin must turn on CLI login first. `--no-browser` prints the URL instead of opening it; `--port <n>` fixes the callback port so an SSH tunnel (`ssh -L n:127.0.0.1:n`) lets a browser on another machine finish the sign-in. Plain `bronto auth login` prompts for an API key instead (`--key-stdin` to pipe it).
+- Humans: `bronto auth login --browser` signs in through the web app (password, Google or SSO) and stores the session in the OS keychain; the org's admin must turn on CLI login first. `--no-browser` prints the URL instead of opening it; `--port <n>` (1024-65535) fixes the callback port so an SSH tunnel (`ssh -N -o ExitOnForwardFailure=yes -L n:127.0.0.1:n`) lets a browser on another machine finish the sign-in. Plain `bronto auth login` prompts for an API key instead (`--key-stdin` to pipe it).
 - Scripting from a human's stored credential: `export BRONTO_API_KEY=$(bronto auth token)`.
 - Check what's resolved and from where: `bronto auth status`.
 

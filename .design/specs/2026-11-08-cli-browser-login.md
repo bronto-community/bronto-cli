@@ -37,7 +37,7 @@ API keys keep working and stay the way to authenticate CI and agents. Browser lo
 - **`--browser`** signs in through the web app instead of storing an API key.
 - **`--signup`** opens the web app on account creation, then signs in. It implies `--browser`.
 - **`--no-browser`** prints the URL instead of opening a browser. It implies `--browser`. The browser you open it in must be able to reach this machine's `127.0.0.1` (the same machine, or an SSH port forward of the listener's port).
-- **`--port`** listens on a fixed port (1-65535) instead of a random one, so `ssh -L <port>:127.0.0.1:<port>` can be set up before signing in from a browser on another machine. It implies `--browser`. With `--no-browser` the CLI also prints that `ssh -L` line, with `<user>@<this-host>` as a placeholder. A port that can't be bound fails with `auth_listener_failed` and a hint.
+- **`--port`** listens on a fixed port (1024-65535) instead of a random one, so `ssh -L <port>:127.0.0.1:<port>` can be set up before signing in from a browser on another machine. It implies `--browser`. With `--no-browser` the CLI also prints that `ssh -L` line, with `<user>@<this-host>` as a placeholder. A port that can't be bound fails with `auth_listener_failed` and a hint.
 - **`--wait`** is how long to wait for the browser (default 5 minutes).
 - **`--force`** signs in again even when the profile already has a valid session for that region. Without it, the command reports the existing session and exits.
 - `--key-stdin` can't be combined with any of the browser flags.

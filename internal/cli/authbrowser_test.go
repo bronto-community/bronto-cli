@@ -436,7 +436,7 @@ func TestBrowserLoginPortImpliesBrowser(t *testing.T) {
 
 func TestBrowserLoginPortOutOfRange(t *testing.T) {
 	browserLoginEnv(t)
-	for _, p := range []string{"-1", "65536", "99999"} {
+	for _, p := range []string{"-1", "0", "1", "80", "1023", "65536", "99999"} {
 		_, _, err := runCLI(t, "auth", "login", "--browser", "--port", p, "--region", "eu", "--wait", "1s")
 		ce := wantCLIErr(t, err, "usage_invalid_flags", 2)
 		if !strings.Contains(ce.Message, p) {
@@ -455,8 +455,51 @@ func TestBrowserLoginPortInUse(t *testing.T) {
 	port := ln.Addr().(*net.TCPAddr).Port
 	_, _, err = runCLI(t, "auth", "login", "--browser", "--port", fmt.Sprint(port), "--region", "eu", "--wait", "1s")
 	ce := wantCLIErr(t, err, "auth_listener_failed", 3)
-	if !strings.Contains(ce.Hint, "--port") {
+	if !strings.Contains(ce.Hint, "is in use") {
 		t.Fatalf("hint %q", ce.Hint)
+	}
+}
+
+// Without --port, --no-browser prints the forward for the random port and
+// suggests --port.
+func TestBrowserLoginNoBrowserRandomPortHint(t *testing.T) {
+	browserLoginEnv(t)
+	_, stderr, err := runCLI(t, "auth", "login", "--no-browser", "--region", "eu", "--wait", "300ms")
+	_ = wantCLIErr(t, err, "timeout", 5)
+	if !strings.Contains(stderr, "ssh -N -o ExitOnForwardFailure=yes -L ") || !strings.Contains(stderr, "Pass --port") {
+		t.Fatalf("stderr = %q", stderr)
+	}
+}
+
+// The ssh forward is for --no-browser only.
+func TestBrowserLoginNoSSHHintWithoutNoBrowser(t *testing.T) {
+	browserLoginEnv(t)
+	opened, open := webApp("", nil)
+	stubVar(t, &browserOpen, open)
+	_, stderr, err := runCLI(t, "auth", "login", "--browser", "--region", "eu")
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-opened
+	if strings.Contains(stderr, "ssh ") {
+		t.Fatalf("stderr = %q", stderr)
+	}
+}
+
+// --port 0 is a set flag: out of range, never the API-key prompt or a
+// silent random port, with or without --browser or --key-stdin.
+func TestBrowserLoginPortZeroIsRejected(t *testing.T) {
+	browserLoginEnv(t)
+	for _, args := range [][]string{
+		{"auth", "login", "--port", "0", "--region", "eu"},
+		{"auth", "login", "--port", "0", "--key-stdin", "--region", "eu"},
+		{"auth", "login", "--browser", "--port", "0", "--region", "eu"},
+	} {
+		_, _, err := runCLI(t, args...)
+		ce := wantCLIErr(t, err, "usage_invalid_flags", 2)
+		if args[3] == "0" && args[4] != "--key-stdin" && !strings.Contains(ce.Message, "--port 0") && !strings.Contains(ce.Message, "--key-stdin") {
+			t.Fatalf("%v: message %q", args, ce.Message)
+		}
 	}
 }
 
@@ -465,9 +508,12 @@ func TestBrowserLoginNoBrowserPrintsSSHForward(t *testing.T) {
 	port := freePort(t)
 	_, stderr, err := runCLI(t, "auth", "login", "--no-browser", "--port", fmt.Sprint(port), "--region", "eu", "--wait", "300ms")
 	_ = wantCLIErr(t, err, "timeout", 5)
-	want := fmt.Sprintf("ssh -L %d:127.0.0.1:%d <user>@<this-host>", port, port)
-	if !strings.Contains(stderr, want) || !strings.Contains(stderr, "--port") {
+	want := fmt.Sprintf("ssh -N -o ExitOnForwardFailure=yes -L %d:127.0.0.1:%d <user>@<this-host>", port, port)
+	if !strings.Contains(stderr, want) {
 		t.Fatalf("stderr = %q, want %q", stderr, want)
+	}
+	if strings.Contains(stderr, "Pass --port") {
+		t.Fatalf("stderr suggests --port although it was passed: %q", stderr)
 	}
 	// --quiet silences the hint but still prints the URL.
 	// (Without a TTY the URL goes out as a JSON line on stdout.)
