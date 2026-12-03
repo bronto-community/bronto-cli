@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -20,10 +22,15 @@ var otelHostname = os.Hostname
 
 const cursorTelemetryNote = "Cursor has no local telemetry settings; Cursor Enterprise can export OpenTelemetry: https://cursor.com/docs/enterprise/opentelemetry-export"
 
+// telemetryOptions: remove Bronto's settings; rotate the key even if valid;
+// content also sends prompts, tool input and output and API bodies.
+type telemetryOptions struct{ remove, rotate, content, contentSet, verify bool }
+
 // telemetryChange is a planned telemetry add or remove: show Changes, then apply.
 type telemetryChange struct {
 	agent, endpoint string
-	remove          bool
+	remove, content bool
+	helper          bool         // the agent reads its key through bronto setup headers
 	file            *plannedFile // nil when there's nothing to write
 	key             otelKeyPlan
 	api             *App // signed in; nil for a dry run or a remove
@@ -57,8 +64,9 @@ func ingestionEndpoint(app *App) string {
 // planTelemetry plans sending an agent's logs, metrics and traces to Bronto
 // with a 30-day ingestion key, or (remove) taking Bronto's settings out.
 // Prompts, responses and tool content stay off.
-func planTelemetry(cmd *cobra.Command, app *App, agent string, remove bool) (*telemetryChange, error) {
-	t := &telemetryChange{agent: agent, endpoint: ingestionEndpoint(app), remove: remove}
+func planTelemetry(cmd *cobra.Command, app *App, agent string, o telemetryOptions) (*telemetryChange, error) {
+	remove, rotate := o.remove, o.rotate
+	t := &telemetryChange{agent: agent, endpoint: ingestionEndpoint(app), remove: remove, content: o.content}
 	if agent == "cursor" {
 		t.Changes = []fileChange{{File: "Cursor telemetry", Action: "none", After: "not set up", Note: cursorTelemetryNote}}
 		return t, nil
@@ -69,7 +77,7 @@ func planTelemetry(cmd *cobra.Command, app *App, agent string, remove bool) (*te
 	}
 	if remove {
 		t.file, err = prepareFileChange(fileChange{File: path, Action: "remove", Before: "Bronto telemetry settings", After: "removed; other settings kept", Note: "The API key is left to expire."},
-			configValidator(agent), func(b []byte) ([]byte, error) { return editTelemetry(b, agent, "", "", true) })
+			configValidator(agent), func(b []byte) ([]byte, error) { return editTelemetry(b, otelEdit{agent: agent, remove: true}) })
 		if err != nil {
 			return nil, err
 		}
@@ -84,10 +92,17 @@ func planTelemetry(cmd *cobra.Command, app *App, agent string, remove bool) (*te
 		t.Changes = []fileChange{{File: path, Action: "none", After: "telemetry unchanged", Note: note}}
 		return t, nil
 	}
-	// Already Bronto: a real run reuses the key if it's still valid (no
-	// change) or plans a new one; a dry run can't check the key.
-	for _, v := range findings {
-		if v.Class == "bronto" && v.Scope == "user" && app.DryRun {
+	t.helper = agent == "claude-code" || codexHasHeadersHelper()
+	// Already Bronto: a real run reuses the key if it's still valid or plans a
+	// new one. A dry run can't check the key, so it shows no change only when
+	// the settings would stay as they are with the current key.
+	if app.DryRun && !rotate && slices.ContainsFunc(findings, func(v otelFinding) bool { return v.Class == "bronto" && v.Scope == "user" }) {
+		old, _, _, err := readPlanFile(path)
+		if err != nil {
+			return nil, err
+		}
+		next, err := editTelemetry(old, otelEdit{agent: agent, endpoint: t.endpoint, key: telemetrySecret(old, agent), content: o.content, helper: t.helper})
+		if err == nil && bytes.Equal(next, old) && (!t.ownerOnly() || !looseMode(path)) {
 			return unchanged("Telemetry already goes to Bronto. Without --dry-run, the key is checked and replaced if it has expired.")
 		}
 	}
@@ -111,37 +126,81 @@ func planTelemetry(cmd *cobra.Command, app *App, agent string, remove bool) (*te
 		if err != nil {
 			return nil, err
 		}
-		if t.key, err = resolveOTelKey(cmd.Context(), t.api, agent, host, telemetrySecret(old, agent)); err != nil {
+		local := telemetrySecret(old, agent)
+		if rotate {
+			local = "" // no key to reuse, so a new one is planned
+		}
+		if t.key, err = resolveOTelKey(cmd.Context(), t.api, agent, host, local); err != nil {
 			return nil, err
 		}
+	}
+	if rotate {
+		t.key.Note = "replaces the current key, which is left to expire; revoke it in Bronto if it may have leaked"
 	}
 	secret := t.key.Secret
 	if t.key.Create {
 		secret = "<key after confirmation>" // #nosec G101 -- placeholder in the plan, not a credential
 	}
 	t.file, err = prepareFileChange(fileChange{File: path}, configValidator(agent), func(b []byte) ([]byte, error) {
-		return editTelemetry(b, agent, t.endpoint, secret, false)
+		return editTelemetry(b, otelEdit{agent: agent, endpoint: t.endpoint, key: secret, content: t.content, helper: t.helper})
 	})
 	if err != nil {
 		return nil, err
 	}
 	c := &t.file.Change
-	c.After = safeEndpoint(t.endpoint) + ": logs, metrics and traces; no prompts, responses or tool content"
-	c.Note = "The key is kept in this file."
+	c.After = safeEndpoint(t.endpoint) + ": logs, metrics and traces; " + map[string]string{
+		"claude-code": "repository names; no prompts, responses or tool content",
+		"codex":       "no prompts, responses or tool output",
+	}[agent]
+	if t.content {
+		c.After = safeEndpoint(t.endpoint) + ": logs, metrics and traces, " + map[string]string{
+			"claude-code": "with prompts, responses, tool details and tool output (not raw API bodies)",
+			"codex":       "with prompts, responses and up to 2 KiB of each tool's output",
+		}[agent]
+	}
+	// A tool_result size the user set is kept, so say what it sends.
+	if n, own := codexToolResultSize(t.file.original); agent == "codex" && own {
+		c.After = safeEndpoint(t.endpoint) + ": logs, metrics and traces; no prompts or responses; " + fmt.Sprintf("up to %d bytes of each tool's output (your [otel].tool_result setting, kept)", n)
+		if t.content {
+			c.After = safeEndpoint(t.endpoint) + ": logs, metrics and traces, with prompts, responses and " + fmt.Sprintf("up to %d bytes of each tool's output (your [otel].tool_result setting)", n)
+		}
+	}
+	c.Note = map[string]string{
+		"claude-code": "The key is kept in the OS keychain, not this file; Claude Code reads it through otelHeadersHelper.",
+		"codex": "The key is kept in the OS keychain, not this file; Codex reads it through [otel].headers_helper. " +
+			"A Codex older than 0.170 that reads this file (an IDE extension or the desktop app may bundle one) sends without a key and is rejected.",
+	}[agent]
+	if !t.helper {
+		c.Note = "Codex before 0.170 can't read the key from the OS keychain, so it is kept in this file, readable only by you."
+	}
 	if c.Action == "" {
 		c.Action = "add"
 	}
+	if t.ownerOnly() && looseMode(path) {
+		if c.Action == "none" {
+			c.Action, c.Before = "replace", "readable by others"
+		}
+		c.Note += " Others can read it now, so it is made readable only by you."
+	}
+	elsewhere, attrs := false, false
 	for _, v := range findings {
+		// Settings replace, not merge, the shell's resource attributes.
+		if agent == "claude-code" && !attrs && v.Name == "OTEL_RESOURCE_ATTRIBUTES" && v.Value != "" && (v.Scope == "shell" || v.Scope == "environment") {
+			attrs = true
+			c.Note += " " + v.Source + " sets OTEL_RESOURCE_ATTRIBUTES; Claude Code will use the value in this file instead, so add any attributes you want kept here."
+		}
 		switch {
 		case (v.Class == "vendor" || v.Class == "bronto") && v.Scope == "user" && c.Action == "add":
 			c.Action, c.Before = "replace", safeEndpoint(v.Value)
 			if v.Class == "vendor" {
 				c.Note += " A collector can send to both."
 			}
-		case v.Scope == "shell" || v.Scope == "environment" || v.Scope == "project" || v.Scope == "local":
-			if !strings.Contains(c.Note, "bronto setup status") {
-				c.Note += " Telemetry is also set in " + v.Source + ", which may take precedence; see bronto setup status."
-			}
+		case !elsewhere && (v.Scope == "shell" || v.Scope == "environment"):
+			elsewhere = true
+			c.Note += " Telemetry is also set in " + v.Source + ". These settings are used instead, but headers set there may still be added to every request: remove it there."
+		case !elsewhere && (v.Scope == "project" || v.Scope == "local"):
+			elsewhere = true
+			c.Note += " Telemetry is also set in " + v.Source + "; the agent ignores exporter settings there."
 		}
 	}
 	if agent == "codex" {
@@ -156,7 +215,7 @@ func planTelemetry(cmd *cobra.Command, app *App, agent string, remove bool) (*te
 	if t.key.Note != "" {
 		key.Note += "; " + t.key.Note
 	}
-	if app.DryRun {
+	if app.DryRun && !rotate {
 		key.Note += "; whether an existing key can be reused is checked when you run it"
 	}
 	t.Changes = []fileChange{t.file.Change, key}
@@ -165,6 +224,18 @@ func planTelemetry(cmd *cobra.Command, app *App, agent string, remove bool) (*te
 
 func (t *telemetryChange) changed() bool {
 	return t.file != nil && !bytes.Equal(t.file.original, t.file.updated)
+}
+
+// ownerOnly: an older Codex keeps the key in config.toml, so the file must be
+// readable by the owner only.
+func (t *telemetryChange) ownerOnly() bool {
+	return t.agent == "codex" && !t.remove && !t.helper && runtime.GOOS != "windows"
+}
+
+// looseMode reports whether path exists and others can read or write it.
+func looseMode(path string) bool {
+	_, mode, exists, err := readPlanFile(path)
+	return err == nil && exists && mode&0o077 != 0
 }
 
 // telemetrySnapshot is the telemetry part of an agent's settings: Codex's
@@ -177,7 +248,8 @@ func telemetrySnapshot(b []byte, agent string) string {
 		return string(s)
 	}
 	var doc struct {
-		Env map[string]any `json:"env"`
+		Env    map[string]any `json:"env"`
+		Helper any            `json:"otelHeadersHelper"`
 	}
 	_ = json.Unmarshal(b, &doc)
 	for k := range doc.Env {
@@ -185,18 +257,25 @@ func telemetrySnapshot(b []byte, agent string) string {
 			delete(doc.Env, k)
 		}
 	}
-	s, _ := json.Marshal(doc.Env)
+	s, _ := json.Marshal(doc)
 	return string(s)
 }
 
 func (t *telemetryChange) apply(ctx context.Context) error {
-	if !t.changed() {
+	// A new key (renewal or rotation) may change nothing in Claude Code's
+	// file: the keychain entry changes instead.
+	if t.file == nil { // Cursor: nothing to write
+		return nil
+	}
+	path := t.file.Change.File
+	newKey := !t.remove && t.key.Create
+	if work := t.changed() || newKey || t.remove || t.ownerOnly() && looseMode(path); !work {
 		return nil
 	}
 	// The same file may just have had its MCP entry changed (Codex), so only
 	// the telemetry settings have to be as the plan showed them. Check before
 	// creating a key, and again in the bytes being written.
-	path, planned := t.file.Change.File, telemetrySnapshot(t.file.original, t.agent)
+	planned := telemetrySnapshot(t.file.original, t.agent)
 	stale := clierr.New("config_changed", "telemetry settings in "+path+" changed after the plan was shown; rerun to review a fresh plan")
 	current, _, _, err := readPlanFile(path)
 	if err != nil {
@@ -209,17 +288,80 @@ func (t *telemetryChange) apply(ctx context.Context) error {
 		if t.key, err = createOTelKey(ctx, t.api, t.key); err != nil {
 			return err
 		}
+		// Before the settings point at the helper, so it never runs without a key.
+		if t.helper {
+			if _, err := otelKeyStore(t.agent, t.key.Secret); err != nil {
+				return clierr.New("auth_key_unavailable", "could not store the telemetry key: "+err.Error()+"; the new key will expire unused")
+			}
+		}
 	}
 	fresh, err := prepareFileChange(fileChange{File: path}, configValidator(t.agent), func(old []byte) ([]byte, error) {
 		if telemetrySnapshot(old, t.agent) != planned {
 			return nil, stale
 		}
-		return editTelemetry(old, t.agent, t.endpoint, t.key.Secret, t.remove)
+		return editTelemetry(old, otelEdit{agent: t.agent, endpoint: t.endpoint, key: t.key.Secret, remove: t.remove, content: t.content, helper: t.helper})
 	})
 	if err != nil {
 		return err
 	}
 	fresh.Change = t.file.Change
-	_, err = fresh.Apply()
-	return err
+	if t.ownerOnly() {
+		fresh.writeMode = 0o600 // written that way: never readable by others, even briefly
+	}
+	if !bytes.Equal(fresh.original, fresh.updated) {
+		if _, err = fresh.Apply(); err != nil {
+			return err
+		}
+	}
+	if t.remove {
+		return otelKeyDelete(t.agent)
+	}
+	// An unchanged file that others can read is narrowed in place.
+	if t.ownerOnly() && looseMode(path) {
+		if err := os.Chmod(path, 0o600); err != nil {
+			return planFileError(path, err)
+		}
+	}
+	return nil
+}
+
+// currentContent reports whether the agent's own settings already send to
+// Bronto, and whether they send content.
+func currentContent(agent string) (configured, on bool, err error) {
+	path, err := telemetryPath(agent)
+	if err != nil {
+		return false, false, err
+	}
+	b, _, _, err := readPlanFile(path)
+	if err != nil {
+		return false, false, err
+	}
+	if agent == "codex" {
+		var doc map[string]any
+		_ = toml.Unmarshal(b, &doc)
+		ot, _ := doc["otel"].(map[string]any)
+		return classifyEndpoint(exporterEndpoint(ot["exporter"])) == "bronto", ot["log_user_prompt"] == true, nil
+	}
+	var doc struct {
+		Env map[string]string `json:"env"`
+	}
+	_ = json.Unmarshal(b, &doc)
+	return classifyEndpoint(doc.Env["OTEL_EXPORTER_OTLP_ENDPOINT"]) == "bronto", doc.Env["OTEL_LOG_USER_PROMPTS"] == "1", nil
+}
+
+const contentQuestion = "Also send prompts, responses and tool output? They can contain code and secrets. [y/N]: "
+
+// chooseContent: --content or --content=false decides; otherwise an existing
+// Bronto setup keeps its choice, and a new one is asked in a terminal (No by
+// default) and left off elsewhere.
+func chooseContent(flagSet, flag, configured, current, interactive bool, ask func() (bool, error)) (bool, error) {
+	switch {
+	case flagSet:
+		return flag, nil
+	case configured:
+		return current, nil
+	case interactive:
+		return ask()
+	}
+	return false, nil
 }

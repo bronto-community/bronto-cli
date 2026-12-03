@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -25,7 +26,7 @@ func fakeKeysAPI(t *testing.T, keys *[]map[string]any, posts *int) *httptest.Ser
 			*posts++
 			exp := time.Now().Add(30 * 24 * time.Hour).Unix()
 			*keys = append(*keys, map[string]any{"id": "k1", "name": "bronto-otel-codex-host", "api_key": "abcdefgh", "roles": []string{"IngestionApi"}, "expires_at": exp})
-			_, _ = fmt.Fprintf(w, `{"api_key":"abcdefgh.secret","expires_at":%d}`, exp)
+			_, _ = fmt.Fprintf(w, `{"api_key":"abcdefgh.secret%d","expires_at":%d}`, *posts, exp)
 		default:
 			t.Errorf("unexpected %s %s", r.Method, r.URL)
 			w.WriteHeader(http.StatusNotFound)
@@ -65,7 +66,7 @@ func TestSetupAddRerunRemove(t *testing.T) {
 	if err := os.MkdirAll(home+"/.codex", 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(codexConfig, []byte("model = 'gpt'\n"), 0o600); err != nil {
+	if err := os.WriteFile(codexConfig, []byte("model = 'gpt'\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -97,6 +98,9 @@ func TestSetupAddRerunRemove(t *testing.T) {
 			t.Fatalf("config lacks %q:\n%s", want, b)
 		}
 	}
+	if fi, _ := os.Stat(codexConfig); runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
+		t.Fatalf("config.toml holds a key but is %v", fi.Mode().Perm())
+	}
 	if strings.Contains(string(b), "<key after confirmation>") || posts != 1 {
 		t.Fatalf("key not filled in once: posts=%d\n%s", posts, b)
 	}
@@ -107,6 +111,14 @@ func TestSetupAddRerunRemove(t *testing.T) {
 	}
 	if again, _ := os.ReadFile(codexConfig); string(again) != string(b) {
 		t.Fatalf("rerun changed the file:\n%s", again)
+	}
+
+	// Rotating creates a new key even though the current one is valid.
+	if _, err := runSetupCmd(t, home, srv.URL, "setup", "codex", "--rotate-key", "--yes"); err != nil || posts != 2 {
+		t.Fatalf("rotate: posts=%d err=%v", posts, err)
+	}
+	if b, _ = os.ReadFile(codexConfig); !strings.Contains(string(b), "abcdefgh.secret2") || strings.Contains(string(b), "abcdefgh.secret1") {
+		t.Fatalf("rotate didn't swap the key:\n%s", b)
 	}
 
 	out, err = runSetupCmd(t, home, srv.URL, "setup", "status", "codex", "-o", "json")
@@ -123,29 +135,114 @@ func TestSetupAddRerunRemove(t *testing.T) {
 	}
 }
 
-// An expired key in the settings is replaced with a new one.
-func TestSetupReplacesExpiredKey(t *testing.T) {
-	keys := []map[string]any{{"id": "old", "name": "bronto-otel-claude-code-host", "api_key": "oldoldol", "roles": []string{"IngestionApi"}, "expires_at": time.Now().Add(-time.Hour).Unix()}}
-	posts := 0
-	srv := fakeKeysAPI(t, &keys, &posts)
-	home := t.TempDir()
+// writeLegacyClaude writes Claude Code settings with the key in the file, as
+// an earlier setup or a hand-made config has it.
+func writeLegacyClaude(t *testing.T, home, key string) string {
+	t.Helper()
 	settings := home + "/.claude/settings.json"
-	old, err := editTelemetry([]byte(`{"theme":"dark"}`), "claude-code", "https://ingestion.eu.bronto.io", "oldoldol.secret", false)
-	if err != nil {
-		t.Fatal(err)
-	}
 	if err := os.MkdirAll(home+"/.claude", 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(settings, old, 0o600); err != nil {
+	b := `{"theme":"dark","env":{"CLAUDE_CODE_ENABLE_TELEMETRY":"1","OTEL_EXPORTER_OTLP_ENDPOINT":"https://ingestion.eu.bronto.io","OTEL_EXPORTER_OTLP_HEADERS":"x-bronto-api-key=` + key + `,x-bronto-collection=claude-code"}}`
+	if err := os.WriteFile(settings, []byte(b), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	return settings
+}
+
+// An expired key in the settings is replaced; the new one goes to the
+// keychain and the file gets otelHeadersHelper instead of a key.
+func TestSetupReplacesExpiredKey(t *testing.T) {
+	// The API documents expires_at in seconds; staging returns milliseconds.
+	expired := time.Now().Add(-time.Hour)
+	for unit, exp := range map[string]int64{"seconds": expired.Unix(), "milliseconds": expired.UnixMilli()} {
+		t.Run(unit, func(t *testing.T) {
+			clear(fakeKeychain)
+			keys := []map[string]any{{"id": "old", "name": "bronto-otel-claude-code-host", "api_key": "oldoldol", "roles": []string{"IngestionApi"}, "expires_at": exp}}
+			posts := 0
+			srv := fakeKeysAPI(t, &keys, &posts)
+			home := t.TempDir()
+			settings := writeLegacyClaude(t, home, "oldoldol.secret")
+			if _, err := runSetupCmd(t, home, srv.URL, "setup", "claude-code", "--yes"); err != nil {
+				t.Fatal(err)
+			}
+			b, _ := os.ReadFile(settings)
+			if posts != 1 || strings.Contains(string(b), "secret") || !strings.Contains(string(b), headersHelperArgs("claude-code")) || !strings.Contains(string(b), `"theme": "dark"`) {
+				t.Fatalf("posts=%d\n%s", posts, b)
+			}
+			if fakeKeychain["claude-code"] != "abcdefgh.secret1" {
+				t.Fatalf("keychain: %q", fakeKeychain["claude-code"])
+			}
+		})
+	}
+}
+
+func TestEpochSeconds(t *testing.T) {
+	if epochSeconds(1799000000000) != 1799000000 || epochSeconds(1799000000) != 1799000000 || epochSeconds(0) != 0 {
+		t.Fatal("epochSeconds")
+	}
+}
+
+// Claude Code: a valid key in the file moves to the keychain; rotating
+// changes only the keychain; the helper prints the headers; remove clears both.
+func TestSetupClaudeKeychain(t *testing.T) {
+	clear(fakeKeychain)
+	keys := []map[string]any{{"id": "cur", "name": "bronto-otel-claude-code-host", "api_key": "curcurcu", "roles": []string{"IngestionApi"}, "expires_at": time.Now().Add(time.Hour * 24).Unix()}}
+	posts := 0
+	srv := fakeKeysAPI(t, &keys, &posts)
+	home := t.TempDir()
+	settings := writeLegacyClaude(t, home, "curcurcu.secret")
+
 	if _, err := runSetupCmd(t, home, srv.URL, "setup", "claude-code", "--yes"); err != nil {
 		t.Fatal(err)
 	}
-	b, _ := os.ReadFile(settings)
-	if posts != 1 || strings.Contains(string(b), "oldoldol") || !strings.Contains(string(b), "abcdefgh.secret") || !strings.Contains(string(b), `"theme": "dark"`) {
-		t.Fatalf("posts=%d\n%s", posts, b)
+	moved, _ := os.ReadFile(settings)
+	if posts != 0 || fakeKeychain["claude-code"] != "curcurcu.secret" || strings.Contains(string(moved), "curcurcu") {
+		t.Fatalf("migrate: posts=%d keychain=%q\n%s", posts, fakeKeychain["claude-code"], moved)
+	}
+
+	// --content changes the settings and keeps the key.
+	if _, err := runSetupCmd(t, home, srv.URL, "setup", "claude-code", "--content", "--yes"); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(settings); posts != 0 || !strings.Contains(string(b), `"OTEL_LOG_USER_PROMPTS": "1"`) {
+		t.Fatalf("content: posts=%d\n%s", posts, b)
+	}
+	// A rerun keeps content on; --content=false turns it off.
+	if _, err := runSetupCmd(t, home, srv.URL, "setup", "claude-code", "--yes"); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(settings); !strings.Contains(string(b), `"OTEL_LOG_USER_PROMPTS": "1"`) {
+		t.Fatalf("rerun turned content off:\n%s", b)
+	}
+	if _, err := runSetupCmd(t, home, srv.URL, "setup", "claude-code", "--content=false", "--yes"); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := runSetupCmd(t, home, srv.URL, "setup", "claude-code", "--rotate-key", "--yes"); err != nil {
+		t.Fatal(err)
+	}
+	if after, _ := os.ReadFile(settings); posts != 1 || fakeKeychain["claude-code"] != "abcdefgh.secret1" || string(after) != string(moved) {
+		t.Fatalf("rotate: posts=%d keychain=%q\n%s", posts, fakeKeychain["claude-code"], after)
+	}
+
+	if out, err := runSetupCmd(t, home, srv.URL, "setup", "status", "claude-code", "-o", "json"); err != nil || !strings.Contains(out, `"telemetry": "bronto"`) {
+		t.Fatalf("status: %s %v", out, err)
+	}
+
+	out, err := runSetupCmd(t, home, srv.URL, "setup", "headers", "claude-code")
+	if err != nil || strings.TrimSpace(out) != `{"x-bronto-api-key":"abcdefgh.secret1","x-bronto-collection":"claude-code"}` {
+		t.Fatalf("headers: %s %v", out, err)
+	}
+
+	if _, err := runSetupCmd(t, home, srv.URL, "setup", "remove", "claude-code", "--yes"); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(settings); strings.Contains(string(b), "otelHeadersHelper") || strings.Contains(string(b), "OTEL_") || fakeKeychain["claude-code"] != "" {
+		t.Fatalf("remove: keychain=%q\n%s", fakeKeychain["claude-code"], b)
+	}
+	if _, err := runSetupCmd(t, home, srv.URL, "setup", "headers", "claude-code"); codeOf(err) != "auth_key_unavailable" {
+		t.Fatalf("headers after remove: %v", err)
 	}
 }
 
@@ -160,5 +257,141 @@ func TestSetupCursorIsMCPOnly(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(home + "/.cursor/mcp.json"); !strings.Contains(string(b), "mcp.eu.bronto.io") {
 		t.Fatalf("no MCP entry: %s", b)
+	}
+}
+
+// Codex 0.170+: the key goes to the keychain and config.toml gets
+// [otel].headers_helper; remove takes out both.
+func TestSetupCodexHeadersHelper(t *testing.T) {
+	clear(fakeKeychain)
+	old := codexHasHeadersHelper
+	codexHasHeadersHelper = func() bool { return true }
+	t.Cleanup(func() { codexHasHeadersHelper = old })
+	var keys []map[string]any
+	posts := 0
+	srv := fakeKeysAPI(t, &keys, &posts)
+	home := t.TempDir()
+	if _, err := runSetupCmd(t, home, srv.URL, "setup", "codex", "--yes", "--content=false"); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(home + "/.codex/config.toml")
+	if posts != 1 || fakeKeychain["codex"] != "abcdefgh.secret1" || strings.Contains(string(b), "abcdefgh") || !strings.Contains(string(b), headersHelperArgs("codex")) {
+		t.Fatalf("posts=%d keychain=%q\n%s", posts, fakeKeychain["codex"], b)
+	}
+	// A rerun finds the key through the keychain and changes nothing.
+	if _, err := runSetupCmd(t, home, srv.URL, "setup", "codex", "--yes"); err != nil || posts != 1 {
+		t.Fatalf("rerun: posts=%d err=%v", posts, err)
+	}
+	if _, err := runSetupCmd(t, home, srv.URL, "setup", "remove", "codex", "--yes"); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(home + "/.codex/config.toml"); strings.Contains(string(b), "otel") || fakeKeychain["codex"] != "" {
+		t.Fatalf("remove: keychain=%q\n%s", fakeKeychain["codex"], b)
+	}
+}
+
+// An older Codex keeps the key in config.toml: written owner-only, and a
+// rerun narrows a file someone made readable again.
+func TestSetupCodexStaticKeyOwnerOnly(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no Unix modes")
+	}
+	clear(fakeKeychain)
+	var keys []map[string]any
+	posts := 0
+	srv := fakeKeysAPI(t, &keys, &posts)
+	home := t.TempDir()
+	path := home + "/.codex/config.toml"
+	if err := os.MkdirAll(home+"/.codex", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("model = 'test'\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runSetupCmd(t, home, srv.URL, "setup", "codex", "--yes", "--content=false"); err != nil {
+		t.Fatal(err)
+	}
+	if info, _ := os.Stat(path); info.Mode().Perm() != 0o600 {
+		t.Fatalf("mode %v", info.Mode())
+	}
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runSetupCmd(t, home, srv.URL, "setup", "codex", "--dry-run")
+	if err != nil || !strings.Contains(out, "readable only by you") {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if _, err := runSetupCmd(t, home, srv.URL, "setup", "codex", "--yes"); err != nil || posts != 1 {
+		t.Fatalf("posts=%d err=%v", posts, err)
+	}
+	if info, _ := os.Stat(path); info.Mode().Perm() != 0o600 {
+		t.Fatalf("rerun left mode %v", info.Mode())
+	}
+}
+
+// A dry run shows what a real run does, --content=false included.
+func TestSetupDryRunShowsContentOff(t *testing.T) {
+	clear(fakeKeychain)
+	var keys []map[string]any
+	posts := 0
+	srv := fakeKeysAPI(t, &keys, &posts)
+	home := t.TempDir()
+	if _, err := runSetupCmd(t, home, srv.URL, "setup", "claude-code", "--yes", "--content"); err != nil {
+		t.Fatal(err)
+	}
+	same, err := runSetupCmd(t, home, srv.URL, "setup", "claude-code", "--dry-run")
+	if err != nil || !strings.Contains(same, "telemetry unchanged") {
+		t.Fatalf("%v\n%s", err, same)
+	}
+	off, err := runSetupCmd(t, home, srv.URL, "setup", "claude-code", "--dry-run", "--content=false")
+	if err != nil || strings.Contains(off, "telemetry unchanged") || !strings.Contains(off, "no prompts") {
+		t.Fatalf("%v\n%s", err, off)
+	}
+}
+
+func TestSetupRemoveCursor(t *testing.T) {
+	var keys []map[string]any
+	posts := 0
+	srv := fakeKeysAPI(t, &keys, &posts)
+	if _, err := runSetupCmd(t, t.TempDir(), srv.URL, "setup", "remove", "cursor", "--yes"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The plan says what a kept tool_result size sends.
+func TestSetupCodexPlanShowsOwnToolResult(t *testing.T) {
+	var keys []map[string]any
+	posts := 0
+	srv := fakeKeysAPI(t, &keys, &posts)
+	home := t.TempDir()
+	if err := os.MkdirAll(home+"/.codex", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(home+"/.codex/config.toml", []byte("[otel]\ntool_result = { max_bytes = 4096 }\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runSetupCmd(t, home, srv.URL, "setup", "codex", "--dry-run", "--content=false")
+	if err != nil || !strings.Contains(out, "up to 4096 bytes") {
+		t.Fatalf("%v\n%s", err, out)
+	}
+}
+
+// A shell OTEL_RESOURCE_ATTRIBUTES is replaced by the settings value: the plan says so.
+func TestSetupWarnsShellResourceAttributes(t *testing.T) {
+	var keys []map[string]any
+	posts := 0
+	srv := fakeKeysAPI(t, &keys, &posts)
+	home := t.TempDir()
+	out, err := runSetupCmd(t, home, srv.URL, "setup", "claude-code", "--dry-run", "--content=false")
+	if err != nil || strings.Contains(out, "sets OTEL_RESOURCE_ATTRIBUTES") {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	old := otelInspect
+	t.Cleanup(func() { otelInspect = old })
+	otelInspect = func(string) ([]otelFinding, error) {
+		return []otelFinding{{Source: "~/.zshrc", Scope: "shell", Name: "OTEL_RESOURCE_ATTRIBUTES", Value: "team=payments", Class: "none"}}, nil
+	}
+	if out, err = runMCP(t, home, map[string]string{"BRONTO_BASE_URL": srv.URL, "BRONTO_API_KEY": "test", "BRONTO_INGEST_URL": "", "BRONTO_CONFIG_DIR": t.TempDir()}, "setup", "claude-code", "--dry-run", "--content=false"); err != nil || !strings.Contains(out, "~/.zshrc sets OTEL_RESOURCE_ATTRIBUTES") {
+		t.Fatalf("%v\n%s", err, out)
 	}
 }

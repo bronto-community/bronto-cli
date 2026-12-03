@@ -5,15 +5,149 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/bronto-community/bronto-cli/internal/clierr"
+	"github.com/bronto-community/bronto-cli/internal/secrets"
+	"github.com/spf13/cobra"
 )
 
 const otelKeyTTL = 2592000 // 30 days
 
 var timeNow = time.Now
+
+// The telemetry key is kept like the CLI's own credential: in the OS
+// keychain, or the owner-only credentials file where there is none. The agent
+// reads it through its headers helper (Claude Code's otelHeadersHelper,
+// Codex's [otel].headers_helper), which runs "bronto setup headers <agent>".
+// An agent started with CLAUDE_CONFIG_DIR or CODEX_HOME gets its own entry: it
+// runs the helper with that variable set, so the helper finds the same one.
+func otelKeyAccount(agent string) string {
+	if dir := agentHomeOverride(agent); agent != "cursor" && dir != "" {
+		if abs, err := filepath.Abs(dir); err == nil {
+			dir = abs
+		}
+		return "otel:" + agent + ":" + filepath.Clean(dir)
+	}
+	return "otel:" + agent
+}
+
+var otelKeyStore = func(agent, key string) (fallback bool, err error) {
+	return secrets.Store(otelKeyAccount(agent), key)
+}
+var otelKeyLoad = func(agent string) (string, error) {
+	key, _, err := secrets.Get(otelKeyAccount(agent))
+	return key, err
+}
+var otelKeyDelete = func(agent string) error { return secrets.Delete(otelKeyAccount(agent)) }
+
+// brontoExecutable is the running binary. The helper runs it by absolute
+// path: an agent started from the Dock or Start menu has a minimal PATH.
+var brontoExecutable = os.Executable
+
+func headersHelperArgs(agent string) string { return " setup headers " + agent }
+
+func headersHelperCommand(agent string) (string, error) {
+	exe, err := brontoExecutable()
+	if err != nil {
+		return "", clierr.New("config_io_error", "could not find the bronto executable for the headers helper: "+err.Error())
+	}
+	if runtime.GOOS == "windows" {
+		if strings.ContainsAny(exe, " &()") {
+			exe = `"` + exe + `"`
+		}
+	} else if strings.ContainsAny(exe, " \t$`\"';&()\\") {
+		exe = "'" + strings.ReplaceAll(exe, "'", `'"'"'`) + "'"
+	}
+	return exe + headersHelperArgs(agent), nil
+}
+
+func isOurHeadersHelper(s, agent string) bool {
+	return strings.HasSuffix(strings.TrimSpace(s), headersHelperArgs(agent))
+}
+
+// codexHeadersHelperSince is the first Codex with [otel].headers_helper.
+var codexHeadersHelperSince = [3]int{0, 170, 0}
+
+// codexHasHeadersHelper reports whether the installed Codex can read its key
+// through [otel].headers_helper. Unknown (no Codex on PATH, Windows, an
+// unreadable version) means no: the key then goes in config.toml.
+var codexHasHeadersHelper = func() bool {
+	if !runAgentCLIs {
+		return false
+	}
+	path, err := agentLookPath("codex")
+	if err != nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, path, "--version").Output() // #nosec G204 -- the user's own codex binary
+	if err != nil {
+		return false
+	}
+	v, ok := parseVersion(string(out))
+	return ok && !versionLess(v, codexHeadersHelperSince)
+}
+
+// parseVersion finds the first x.y.z in s, e.g. in "codex-cli 0.173.0".
+func parseVersion(s string) ([3]int, bool) {
+	for _, field := range strings.Fields(s) {
+		parts := strings.SplitN(strings.TrimPrefix(field, "v"), ".", 3)
+		if len(parts) != 3 {
+			continue
+		}
+		var v [3]int
+		ok := true
+		for i, p := range parts {
+			p, _, _ = strings.Cut(p, "-") // 0.170.0-alpha.1
+			n, err := strconv.Atoi(p)
+			if err != nil {
+				ok = false
+				break
+			}
+			v[i] = n
+		}
+		if ok {
+			return v, true
+		}
+	}
+	return [3]int{}, false
+}
+
+func versionLess(a, b [3]int) bool {
+	for i := range a {
+		if a[i] != b[i] {
+			return a[i] < b[i]
+		}
+	}
+	return false
+}
+
+// newSetupHeadersCmd prints an agent's export headers for its headers helper.
+func newSetupHeadersCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:    "headers <agent>",
+		Short:  "Print an agent's telemetry headers from the OS keychain (run by the agent's headers helper)",
+		Hidden: true,
+		Args:   cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			key, err := otelKeyLoad(args[0])
+			if err != nil || key == "" {
+				return clierr.New("auth_key_unavailable", "no stored telemetry key for "+args[0]).WithHint("Run: bronto setup " + args[0])
+			}
+			b, _ := json.Marshal(map[string]string{"x-bronto-api-key": key, "x-bronto-collection": args[0]}) // #nosec G117 -- printed for the agent only
+			_, err = fmt.Fprintln(cmd.OutOrStdout(), string(b))
+			return err
+		},
+	}
+}
 
 type otelKeyPlan struct {
 	Name, Role, Secret, Note string
@@ -73,7 +207,7 @@ func resolveOTelKey(ctx context.Context, app *App, agent, host, local string) (o
 		if name != baseName && !strings.HasPrefix(name, baseName+"-replacement-") {
 			continue
 		}
-		exp := jsonInt(row["expires_at"])
+		exp := epochSeconds(jsonInt(row["expires_at"]))
 		if exp > 0 && exp <= timeNow().Unix() {
 			continue
 		}
@@ -115,7 +249,7 @@ func createOTelKey(ctx context.Context, app *App, p otelKeyPlan) (otelKeyPlan, e
 	if p.Secret == "" {
 		return p, clierr.New("auth_key_unavailable", "key creation returned no secret; check Bronto before retrying")
 	}
-	if p.Expiry = jsonInt(row["expires_at"]); p.Expiry <= timeNow().Unix() {
+	if p.Expiry = epochSeconds(jsonInt(row["expires_at"])); p.Expiry <= timeNow().Unix() {
 		return p, clierr.New("auth_key_unavailable", "key creation returned an expired key; check Bronto before retrying")
 	}
 	return p, nil
@@ -130,4 +264,13 @@ func jsonInt(v any) int64 {
 		return int64(n)
 	}
 	return 0
+}
+
+// epochSeconds reads an expires_at that the API documents in seconds but
+// returns in milliseconds: no expiry in seconds is past 1e11 (year 5138).
+func epochSeconds(n int64) int64 {
+	if n > 1e11 {
+		return n / 1000
+	}
+	return n
 }

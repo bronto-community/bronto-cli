@@ -6,12 +6,30 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/bronto-community/bronto-cli/internal/api"
 	"github.com/bronto-community/bronto-cli/internal/config"
+	"github.com/bronto-community/bronto-cli/internal/secrets"
 )
+
+// Tests never touch the OS keychain: telemetry keys go to this map.
+var fakeKeychain = map[string]string{}
+
+func init() {
+	otelKeyStore = func(agent, key string) (bool, error) { fakeKeychain[agent] = key; return false, nil }
+	otelKeyLoad = func(agent string) (string, error) {
+		if k, ok := fakeKeychain[agent]; ok {
+			return k, nil
+		}
+		return "", secrets.ErrNotFound
+	}
+	otelKeyDelete = func(agent string) error { delete(fakeKeychain, agent); return nil }
+	// Never depends on the codex installed here; tests that need it set it.
+	codexHasHeadersHelper = func() bool { return false }
+}
 
 func TestOTelKeyLifecycle(t *testing.T) {
 	for _, tc := range []struct {
@@ -108,4 +126,24 @@ func expectedKeyName(missing bool) string {
 		return "bronto-otel-codex-host-replacement-1"
 	}
 	return "bronto-otel-codex-host"
+}
+
+func TestOTelKeyAccountFollowsClaudeConfigDir(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	if got := otelKeyAccount("claude-code"); got != "otel:claude-code" {
+		t.Fatal(got)
+	}
+	dir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", dir+"/")
+	if got := otelKeyAccount("claude-code"); got != "otel:claude-code:"+filepath.Clean(dir) {
+		t.Fatal(got)
+	}
+	t.Setenv("CODEX_HOME", "")
+	if got := otelKeyAccount("codex"); got != "otel:codex" {
+		t.Fatal(got)
+	}
+	t.Setenv("CODEX_HOME", dir)
+	if got := otelKeyAccount("codex"); got != "otel:codex:"+filepath.Clean(dir) {
+		t.Fatal(got)
+	}
 }

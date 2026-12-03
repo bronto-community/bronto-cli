@@ -27,7 +27,7 @@ type otelFinding struct {
 }
 type otelSource struct{ Path, Scope, Format string }
 
-const codexLogsWarning = "Codex logs always include the full commands it runs, file paths and patches. Codex has no setting to remove them."
+const codexLogsWarning = "Codex always logs each tool call with its full arguments, so commands, file paths and patches are sent even without --content."
 
 func classifyEndpoint(raw string) string {
 	if raw == "" {
@@ -217,6 +217,13 @@ func otelSources(home, work, override, pshome, goos, agent string) []otelSource 
 		out = append(out, otelSource{claudeSettingsPath(home, override), "user", "json"}, otelSource{filepath.Join(work, ".claude", "settings.json"), "project", "json"}, otelSource{filepath.Join(work, ".claude", "settings.local.json"), "local", "json"}, otelSource{managedSettingsPath(goos), "managed", "json"})
 	} else {
 		out = append(out, otelSource{agentConfigPath(home, override, agent), "user", "toml"})
+		// An administrator's requirements.toml (and the legacy
+		// managed_config.toml) override the user's config.
+		if goos == "windows" {
+			out = append(out, otelSource{`C:\ProgramData\OpenAI\Codex\requirements.toml`, "managed", "toml"})
+		} else {
+			out = append(out, otelSource{"/etc/codex/requirements.toml", "managed", "toml"}, otelSource{"/etc/codex/managed_config.toml", "managed", "toml"})
+		}
 	}
 	return out
 }

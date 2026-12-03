@@ -9,9 +9,10 @@ icon: "wand-sparkles"
 
 Adds the Bronto MCP server to the agent (it signs in with OAuth). For Claude Code and
 Codex it also turns on the agent's built-in OpenTelemetry export and points it at Bronto:
-the agent's own logs, metrics and traces, with a 30-day ingestion key. Prompts, responses
-and tool content are not sent. Cursor has no OpenTelemetry settings, so for Cursor only
-MCP is set up. Shows one plan, then asks before changing anything.
+the agent's own logs, metrics and traces, with a 30-day ingestion key kept in the OS
+keychain (Codex before 0.170: in its config file, readable only by you). Prompts, responses
+and tool output are sent only with --content. Cursor has no OpenTelemetry settings, so for
+Cursor only MCP is set up. Shows one plan, then asks before changing anything.
 
 ```sh
 bronto setup <agent> [flags]
@@ -24,12 +25,16 @@ bronto setup <command> [flags]
 | --- | --- |
 | [`bronto setup remove`](/cli/reference/commands/setup#bronto-setup-remove) | Remove Bronto's MCP server and telemetry settings from an agent, after showing the plan |
 | [`bronto setup status`](/cli/reference/commands/setup#bronto-setup-status) | Show each agent's Bronto MCP connection and where its telemetry goes |
+| [`bronto setup verify`](/cli/reference/commands/setup#bronto-setup-verify) | Send a test record with an agent's telemetry settings and wait until it is searchable in Bronto |
 
 #### Flags
 
 | Flag | Short | Type | Default | Description |
 | --- | --- | --- | --- | --- |
+| `--content` |  | bool |  | also send prompts and responses, and (Claude Code) tool details and output, never raw API bodies; --content=false stops it (default: ask in a terminal, keep the current choice on a rerun) |
 | `--name` |  | string |  | MCP server name (default from the MCP URL, e.g. bronto-eu) |
+| `--rotate-key` |  | bool |  | replace the agent's telemetry key with a new one, even if it's still valid |
+| `--verify` |  | bool |  | after setting up, send a test record and wait until it is searchable (see bronto setup verify) |
 | `--yes` |  | bool |  | apply the displayed plan without prompting |
 
 Also accepts the [global flags](/cli/reference/commands/global-flags).
@@ -39,6 +44,8 @@ Also accepts the [global flags](/cli/reference/commands/global-flags).
 ```sh
 bronto setup claude-code
 bronto setup codex --dry-run
+bronto setup claude-code --rotate-key
+bronto setup claude-code --content --verify
 bronto setup status
 bronto setup remove claude-code
 ```
@@ -69,3 +76,30 @@ bronto setup status [agent] [flags]
 ```
 
 Also accepts the [global flags](/cli/reference/commands/global-flags).
+
+## bronto setup verify
+
+Reads the agent's telemetry settings the way the agent does, running its headers helper
+(which reads the key from the OS keychain), sends one OTLP log record with them, then searches
+Bronto until the record appears, and says which collection and dataset it landed in. It
+doesn't run the agent, so also check bronto setup status for settings elsewhere that may take
+precedence.
+
+```sh
+bronto setup verify <agent> [flags]
+```
+
+#### Flags
+
+| Flag | Short | Type | Default | Description |
+| --- | --- | --- | --- | --- |
+| `--wait` |  | duration | `2m0s` | how long to wait for the record to be searchable |
+
+Also accepts the [global flags](/cli/reference/commands/global-flags).
+
+#### Examples
+
+```sh
+bronto setup verify claude-code
+bronto setup verify codex --wait 5m
+```

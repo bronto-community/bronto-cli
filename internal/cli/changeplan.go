@@ -111,6 +111,7 @@ type plannedFile struct {
 	original, updated []byte
 	exists            bool
 	mode              os.FileMode
+	writeMode         os.FileMode // when set, the mode the file is written with
 }
 
 // prepareFileChange performs no writes. validate parses the file's format;
@@ -196,7 +197,11 @@ func (f *plannedFile) Apply() (string, error) {
 		return backup, planFileError(f.Change.File, err)
 	}
 	defer func() { _ = os.Remove(tmp.Name()) }()
-	if err := tmp.Chmod(f.mode); err != nil {
+	writeMode := f.mode
+	if f.writeMode != 0 {
+		writeMode = f.writeMode
+	}
+	if err := tmp.Chmod(writeMode); err != nil {
 		_ = tmp.Close()
 		return backup, planFileError(f.Change.File, err)
 	}
@@ -233,4 +238,14 @@ func readLine(r io.Reader) (string, error) {
 			return string(line), err
 		}
 	}
+}
+
+// changes reports whether the plan changes anything.
+func (p changePlan) changes() bool {
+	for _, c := range p.Changes {
+		if c.Action != "none" {
+			return true
+		}
+	}
+	return false
 }

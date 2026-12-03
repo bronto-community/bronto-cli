@@ -12,24 +12,34 @@ import (
 func newSetupCmd() *cobra.Command {
 	var name string
 	var yes bool
+	var opts telemetryOptions
 	cmd := &cobra.Command{
 		Use:   "setup <agent>",
 		Short: "Connect a coding agent to Bronto: MCP and telemetry, after showing the plan",
 		Long: "Adds the Bronto MCP server to the agent (it signs in with OAuth). For Claude Code and\n" +
 			"Codex it also turns on the agent's built-in OpenTelemetry export and points it at Bronto:\n" +
-			"the agent's own logs, metrics and traces, with a 30-day ingestion key. Prompts, responses\n" +
-			"and tool content are not sent. Cursor has no OpenTelemetry settings, so for Cursor only\n" +
-			"MCP is set up. Shows one plan, then asks before changing anything.",
+			"the agent's own logs, metrics and traces, with a 30-day ingestion key kept in the OS\n" +
+			"keychain (Codex before 0.170: in its config file, readable only by you). Prompts, responses\n" +
+			"and tool output are sent only with --content. Cursor has no OpenTelemetry settings, so for\n" +
+			"Cursor only MCP is set up. Shows one plan, then asks before changing anything.",
 		Example: "  bronto setup claude-code\n" +
 			"  bronto setup codex --dry-run\n" +
+			"  bronto setup claude-code --rotate-key\n" +
+			"  bronto setup claude-code --content --verify\n" +
 			"  bronto setup status\n" +
 			"  bronto setup remove claude-code",
 		Args:      cobra.ExactArgs(1),
 		ValidArgs: mcpAgents,
-		RunE:      func(cmd *cobra.Command, args []string) error { return runSetup(cmd, args[0], name, false, yes) },
+		RunE: func(cmd *cobra.Command, args []string) error {
+			opts.contentSet = cmd.Flags().Changed("content")
+			return runSetup(cmd, args[0], name, yes, opts)
+		},
 	}
 	cmd.Flags().StringVar(&name, "name", "", "MCP server name (default from the MCP URL, e.g. bronto-eu)")
 	cmd.Flags().BoolVar(&yes, "yes", false, "apply the displayed plan without prompting")
+	cmd.Flags().BoolVar(&opts.rotate, "rotate-key", false, "replace the agent's telemetry key with a new one, even if it's still valid")
+	cmd.Flags().BoolVar(&opts.content, "content", false, "also send prompts and responses, and (Claude Code) tool details and output, never raw API bodies; --content=false stops it (default: ask in a terminal, keep the current choice on a rerun)")
+	cmd.Flags().BoolVar(&opts.verify, "verify", false, "after setting up, send a test record and wait until it is searchable (see bronto setup verify)")
 
 	var removeName string
 	var removeYes bool
@@ -39,16 +49,16 @@ func newSetupCmd() *cobra.Command {
 		Args:      cobra.ExactArgs(1),
 		ValidArgs: mcpAgents,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runSetup(cmd, args[0], removeName, true, removeYes)
+			return runSetup(cmd, args[0], removeName, removeYes, telemetryOptions{remove: true})
 		},
 	}
 	remove.Flags().StringVar(&removeName, "name", "", "MCP server name (default from the MCP URL, e.g. bronto-eu)")
 	remove.Flags().BoolVar(&removeYes, "yes", false, "apply the displayed plan without prompting")
-	cmd.AddCommand(newSetupStatusCmd(), remove)
+	cmd.AddCommand(newSetupStatusCmd(), remove, newSetupHeadersCmd(), newSetupVerifyCmd())
 	return cmd
 }
 
-func runSetup(cmd *cobra.Command, agent, name string, remove, yes bool) error {
+func runSetup(cmd *cobra.Command, agent, name string, yes bool, opts telemetryOptions) error {
 	if err := checkAgent(agent); err != nil {
 		return err
 	}
@@ -61,18 +71,39 @@ func runSetup(cmd *cobra.Command, agent, name string, remove, yes bool) error {
 		return err
 	}
 	verb := "add"
-	if remove {
+	if opts.remove {
 		verb = "remove"
 	}
 	m, err := planMCP(agent, server, url, verb)
 	if err != nil {
 		return err
 	}
-	t, err := planTelemetry(cmd, app, agent, remove)
+	if !opts.remove && agent != "cursor" {
+		configured, current, err := currentContent(agent)
+		if err != nil {
+			return err
+		}
+		interactive := !yes && !app.DryRun && app.StdoutIsTTY && stdinIsTTY()
+		opts.content, err = chooseContent(opts.contentSet, opts.content, configured, current, interactive, func() (bool, error) {
+			if _, err := fmt.Fprint(app.Stderr, contentQuestion); err != nil {
+				return false, err
+			}
+			line, err := readLine(cmd.InOrStdin())
+			return err == nil && strings.EqualFold(strings.TrimSpace(line), "y"), nil
+		})
+		if err != nil {
+			return err
+		}
+	}
+	t, err := planTelemetry(cmd, app, agent, opts)
 	if err != nil {
 		return err
 	}
-	ok, err := (changePlan{Changes: append([]fileChange{m.Change}, t.Changes...)}).Confirm(cmd, app, yes)
+	plan := changePlan{Changes: append([]fileChange{m.Change}, t.Changes...)}
+	ok, err := plan.Confirm(cmd, app, yes)
+	if err == nil && !ok && opts.verify && !app.DryRun && !plan.changes() && agent != "cursor" {
+		return verifyAfterSetup(cmd, agent) // nothing to change: still check it
+	}
 	if err != nil || !ok {
 		return err
 	}
@@ -85,15 +116,23 @@ func runSetup(cmd *cobra.Command, agent, name string, remove, yes bool) error {
 		}
 		return err
 	}
-	if remove {
+	if opts.remove {
 		return nil
 	}
-	if t.changed() {
+	if t.changed() || t.key.Create {
 		restart := "Restart Codex"
 		if agent == "claude-code" {
 			restart = "Start a new Claude Code session"
 		}
 		app.Notef("%s to send telemetry. The key expires %s; rerun bronto setup %s before then.\n", restart, time.Unix(t.key.Expiry, 0).UTC().Format("2 Jan 2006"), agent)
+		if !opts.verify {
+			app.Notef("Check it: bronto setup verify %s\n", agent)
+		}
+	}
+	if opts.verify && agent != "cursor" {
+		if err := verifyAfterSetup(cmd, agent); err != nil {
+			return err
+		}
 	}
 	if m.Change.Action != "none" {
 		mcpSignIn(cmd, app, agent, server, yes)

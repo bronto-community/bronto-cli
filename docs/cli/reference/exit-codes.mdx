@@ -138,6 +138,12 @@ Every code `bronto` emits is listed below. Scripts should match on `code`.
 | `network_error` | 1 | the host couldn't be reached (retryable) |
 | `api_server_error` | 1 | the API returned a 5xx (retryable) |
 | `api_error` | 1 | any other API error status |
+| `telemetry_not_configured` | 1 | `bronto setup verify`: the agent's settings have no telemetry export |
+| `telemetry_helper_failed` | 1 | `bronto setup verify`: the agent's headers helper failed or didn't print a JSON object |
+| `telemetry_env_conflict` | 1 | `bronto setup verify`: `OTEL_EXPORTER_OTLP_HEADERS` (or the logs variant) in the environment sets Bronto headers, which the agent adds to every request |
+| `telemetry_send_failed` | 1 | `bronto setup verify`: ingestion answered with an error other than 401 or 403 |
+| `telemetry_not_received` | 1 | `bronto setup verify`: ingestion accepted the test record, but it wasn't searchable before `--wait` |
+| `telemetry_misrouted` | 1 | `bronto setup verify`: the test record landed in a different collection than the agent's |
 | `api_unexpected_response` | 1 | the API answered with a body the command can't read |
 | `query_unknown_field` | 1 | `bronto query check --strict` found unknown fields |
 | `monitor_check_failed` | 1 | `bronto monitors check` found problems |
