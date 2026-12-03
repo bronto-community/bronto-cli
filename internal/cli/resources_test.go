@@ -1171,3 +1171,30 @@ func TestResourcesDeleteCascadeFlagOnlyWhereDeclared(t *testing.T) {
 		}
 	}
 }
+
+// --quiet drops every stderr note --cascade adds, on a dry run and on a
+// real delete; the dry-run plan still goes to stdout.
+func TestResourcesDeleteCascadeQuiet(t *testing.T) {
+	const id = "aaaaaaaa-aaaa-aaaa-aaaa-0000000000a1"
+	out, stderr, err := runResource(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Fatalf("dry run sent %s %s", r.Method, r.URL)
+	}, "", "monitors", "delete", id, "--cascade", "--dry-run", "--quiet")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "cascade=true") {
+		t.Fatalf("plan lacks the query param: %q", out)
+	}
+	if stderr != "" {
+		t.Fatalf("--quiet dry run wrote to stderr: %q", stderr)
+	}
+	_, stderr, err = runResource(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}, "", "monitors", "delete", id, "--yes", "--cascade", "--quiet")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stderr != "" {
+		t.Fatalf("--quiet delete wrote to stderr: %q", stderr)
+	}
+}

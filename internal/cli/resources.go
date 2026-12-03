@@ -1186,7 +1186,7 @@ func newResourceDeleteCmd(desc resourceDesc) *cobra.Command {
 			}
 			if isDryRunPlan(payload) {
 				if cascade {
-					_, _ = fmt.Fprintf(app.Stderr, "With --cascade this also deletes %s.\n", desc.Cascade)
+					app.Notef("With --cascade this also deletes %s.\n", desc.Cascade)
 				}
 				return printDryRunPlan(app, payload)
 			}
