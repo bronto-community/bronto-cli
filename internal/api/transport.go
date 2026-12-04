@@ -152,7 +152,7 @@ func computeRetryDelay(resp *http.Response, attempt int) time.Duration {
 func NewHTTPClient(apiKey, version string) *http.Client {
 	return &http.Client{
 		Timeout:       30 * time.Second,
-		CheckRedirect: refuseCrossHostRedirect,
+		CheckRedirect: RefuseCrossHostRedirect,
 		Transport: &Transport{
 			APIKey:     apiKey,
 			UserAgent:  UserAgent(version),
@@ -170,7 +170,7 @@ func UserAgent(version string) string {
 	return fmt.Sprintf("bronto-cli/%s (%s; %s)", version, runtime.GOOS, runtime.GOARCH)
 }
 
-// refuseCrossHostRedirect stops the client before it follows a redirect to
+// RefuseCrossHostRedirect stops a client before it follows a redirect to
 // a different host. The API key is attached per-hop inside
 // Transport.RoundTrip as the custom X-BRONTO-API-KEY header, which
 // net/http does NOT strip on cross-domain redirects (its stripping only
@@ -179,7 +179,7 @@ func UserAgent(version string) string {
 // redirects (the only kind Bronto's API issues) still follow normally,
 // unless they downgrade https to http: that would send the key in
 // cleartext. 2026-07-23 audit.
-func refuseCrossHostRedirect(req *http.Request, via []*http.Request) error {
+func RefuseCrossHostRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) == 0 {
 		return nil
 	}

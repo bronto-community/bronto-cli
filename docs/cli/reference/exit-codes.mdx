@@ -71,6 +71,7 @@ Every code `bronto` emits is listed below. Scripts should match on `code`.
 | Code | Exit | When |
 | --- | --- | --- |
 | `auth_invalid_key` | 3 | the API rejected the key (HTTP 401) |
+| `auth_key_unavailable` | 3 | `bronto setup` couldn't use or create an ingestion key: an existing key of the same name isn't ingestion-only with an expiry, or the API returned something unexpected |
 | `auth_insufficient_role` | 3 | the key lacks permission (HTTP 403), often an ingestion-only key |
 | `auth_missing_key` | 3 | no key from flag, environment, or keychain |
 | `auth_status_not_ok` | 3 | `bronto auth status` found no usable key, or the API rejected it (401 or 403). Network and server failures keep their own code |
@@ -131,6 +132,7 @@ Every code `bronto` emits is listed below. Scripts should match on `code`.
 | `config_invalid_url` | 2 | a URL setting isn't an `http` or `https` URL, or `base_url` has a query string or fragment |
 | `config_parse_error` | 2 | existing or proposed config content does not parse (TOML or JSON) |
 | `config_changed` | 2 | a file changed after its plan was prepared; rerun to review a fresh plan |
+| `config_conflict` | 2 | `bronto setup` found telemetry settings in a file that takes precedence over the one it writes, sending elsewhere; remove them there first |
 | `config_invalid_plan` | 2 | a change plan has an invalid action or targets a non-regular file |
 | `config_io_error` | 2 | a planned config file or backup could not be read or written |
 | `config_secret_in_project_file`, `config_secret_in_config_file` | 2 | a config file contains `api_key` |
@@ -143,6 +145,12 @@ Every code `bronto` emits is listed below. Scripts should match on `code`.
 | `network_error` | 1 | the host couldn't be reached (retryable) |
 | `api_server_error` | 1 | the API returned a 5xx (retryable) |
 | `api_error` | 1 | any other API error status |
+| `telemetry_not_configured` | 1 | `bronto setup verify`: the agent's settings have no telemetry export |
+| `telemetry_helper_failed` | 1 | `bronto setup verify`: the agent's headers helper failed or didn't print a JSON object |
+| `telemetry_env_conflict` | 1 | `bronto setup verify`: `OTEL_EXPORTER_OTLP_HEADERS` (or the logs variant) in the environment sets Bronto headers, which the agent adds to every request |
+| `telemetry_send_failed` | 1 | `bronto setup verify`: ingestion answered with an error other than 401 or 403 |
+| `telemetry_not_received` | 1 | `bronto setup verify`: ingestion accepted the test record, but it wasn't searchable before `--wait` |
+| `telemetry_misrouted` | 1 | `bronto setup verify`: the test record landed in a different collection than the agent's |
 | `api_unexpected_response` | 1 | the API answered with a body the command can't read |
 | `query_unknown_field` | 1 | `bronto query check --strict` found unknown fields |
 | `monitor_check_failed` | 1 | `bronto monitors check` found problems |

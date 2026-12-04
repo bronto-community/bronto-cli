@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/bronto-community/bronto-cli/internal/clierr"
 	"github.com/bronto-community/bronto-cli/internal/output"
@@ -111,6 +110,7 @@ type plannedFile struct {
 	original, updated []byte
 	exists            bool
 	mode              os.FileMode
+	writeMode         os.FileMode // when set, the mode the file is written with
 }
 
 // prepareFileChange performs no writes. validate parses the file's format;
@@ -180,8 +180,8 @@ func (f *plannedFile) Apply() (string, error) {
 	}
 	backup := ""
 	if f.exists {
-		backup = f.Change.File + ".bak-" + time.Now().UTC().Format("20060102T150405.000000000Z")
-		b, err := os.OpenFile(backup, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		b, name, err := createBackup(f.Change.File)
+		backup = name
 		if err != nil {
 			return "", planFileError(backup, err)
 		}
@@ -196,7 +196,11 @@ func (f *plannedFile) Apply() (string, error) {
 		return backup, planFileError(f.Change.File, err)
 	}
 	defer func() { _ = os.Remove(tmp.Name()) }()
-	if err := tmp.Chmod(f.mode); err != nil {
+	writeMode := f.mode
+	if f.writeMode != 0 {
+		writeMode = f.writeMode
+	}
+	if err := tmp.Chmod(writeMode); err != nil {
 		_ = tmp.Close()
 		return backup, planFileError(f.Change.File, err)
 	}
@@ -209,6 +213,23 @@ func (f *plannedFile) Apply() (string, error) {
 		return backup, planFileError(f.Change.File, err)
 	}
 	return backup, nil
+}
+
+// createBackup creates a new, exclusive backup file named after the current
+// time. Two changes to one file within one clock tick (Windows' clock is
+// coarse) would get the same name, so a taken name gets a numbered suffix.
+func createBackup(file string) (*os.File, string, error) {
+	stamp := file + ".bak-" + timeNow().UTC().Format("20060102T150405.000000000Z")
+	for i := 0; ; i++ {
+		name := stamp
+		if i > 0 {
+			name = fmt.Sprintf("%s-%d", stamp, i)
+		}
+		b, err := os.OpenFile(filepath.Clean(name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if err == nil || !errors.Is(err, os.ErrExist) || i == 99 {
+			return b, name, err
+		}
+	}
 }
 
 func planFileError(path string, err error) error {

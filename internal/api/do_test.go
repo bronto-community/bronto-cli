@@ -122,16 +122,16 @@ func TestRedirectRefusesSchemeDowngrade(t *testing.T) {
 		return &http.Request{URL: u}
 	}
 	via := []*http.Request{mk("https://api.eu.bronto.io/logs")}
-	if err := refuseCrossHostRedirect(mk("http://api.eu.bronto.io/logs"), via); err == nil ||
+	if err := RefuseCrossHostRedirect(mk("http://api.eu.bronto.io/logs"), via); err == nil ||
 		!strings.Contains(err.Error(), "cleartext") {
 		t.Fatalf("https->http redirect must be refused, got %v", err)
 	}
-	if err := refuseCrossHostRedirect(mk("https://api.eu.bronto.io/other"), via); err != nil {
+	if err := RefuseCrossHostRedirect(mk("https://api.eu.bronto.io/other"), via); err != nil {
 		t.Fatalf("same-host https redirect refused: %v", err)
 	}
 	// A plain-http base (local/dev backend) may still redirect within http.
 	httpVia := []*http.Request{mk("http://localhost:8080/logs")}
-	if err := refuseCrossHostRedirect(mk("http://localhost:8080/other"), httpVia); err != nil {
+	if err := RefuseCrossHostRedirect(mk("http://localhost:8080/other"), httpVia); err != nil {
 		t.Fatalf("http->http same-host redirect refused: %v", err)
 	}
 }
