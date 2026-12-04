@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -34,12 +35,17 @@ type trialState struct {
 	Settings string `json:"settings"` // the agent's settings file
 	Endpoint string `json:"endpoint"` // where the trial sends
 	EndsAt   int64  `json:"ends_at"`  // Unix seconds
-	// Claude Code: each setting the trial changed, as it was (null: absent).
+	// Claude Code: each setting the trial changed, as it was (null: absent),
+	// and as the trial set it.
 	Env           map[string]*string `json:"env,omitempty"`
+	Applied       map[string]*string `json:"env_applied,omitempty"`
 	Helper        *string            `json:"otel_headers_helper,omitempty"`
 	HelperChanged bool               `json:"otel_headers_helper_changed,omitempty"`
-	// Codex: the [otel] table as it was, as TOML ("" when there was none).
-	OTel string `json:"otel,omitempty"`
+	AppliedHelper *string            `json:"otel_headers_helper_applied,omitempty"`
+	// Codex: the [otel] table as it was, and as the trial set it, as TOML
+	// ("" when there was none).
+	OTel        string `json:"otel,omitempty"`
+	OTelApplied string `json:"otel_applied,omitempty"`
 }
 
 func (s trialState) ends() time.Time { return time.Unix(s.EndsAt, 0) }
@@ -141,22 +147,17 @@ func activeTrial(agent string) (trialState, bool, error) {
 }
 
 // captureTrial records the telemetry settings a trial's edit changes, from
-// the file before (old) and after (updated) it.
+// the file before (old) and after (updated) it: each as it was, and as the
+// trial set it, so ending the trial puts back only what still has the
+// trial's value.
 func captureTrial(agent string, old, updated []byte) (trialState, error) {
 	s := trialState{Agent: agent}
 	if agent == "codex" {
-		var doc map[string]any
-		if len(old) > 0 && toml.Unmarshal(old, &doc) != nil {
-			return s, clierr.New("config_parse_error", "invalid Codex TOML")
+		var err error
+		if s.OTel, err = codexOTelTOML(old); err != nil {
+			return s, err
 		}
-		if ot, ok := doc["otel"]; ok {
-			b, err := toml.Marshal(map[string]any{"otel": ot})
-			if err != nil {
-				return s, err
-			}
-			s.OTel = string(b)
-		}
-		return s, nil
+		return s, s.setApplied(agent, updated)
 	}
 	before, beforeHelper, err := claudeTelemetry(old)
 	if err != nil {
@@ -173,21 +174,117 @@ func captureTrial(agent string, old, updated []byte) (trialState, error) {
 		if hadB == hadA && b == a {
 			continue
 		}
+		s.Env[k] = nil
 		if hadB {
 			s.Env[k] = &b
-		} else {
-			s.Env[k] = nil
 		}
 	}
 	if string(beforeHelper) != string(afterHelper) {
 		s.HelperChanged = true
-		if beforeHelper != nil {
-			var h string
-			_ = json.Unmarshal(beforeHelper, &h)
-			s.Helper = &h
+		s.Helper = helperValue(beforeHelper)
+	}
+	return s, s.setApplied(agent, updated)
+}
+
+// extendTrial is an ongoing trial s rerun with --trial: settings it changes
+// for the first time are recorded as they were, and every recorded setting's
+// trial value is taken from the file now (updated).
+func extendTrial(agent string, s trialState, old, updated []byte) (trialState, error) {
+	n, err := captureTrial(agent, old, updated)
+	if err != nil {
+		return s, err
+	}
+	if agent == "claude-code" {
+		if s.Env == nil {
+			s.Env = map[string]*string{}
+		}
+		for k, v := range n.Env {
+			if _, ok := s.Env[k]; !ok {
+				s.Env[k] = v
+			}
+		}
+		if !s.HelperChanged && n.HelperChanged {
+			s.HelperChanged, s.Helper = true, n.Helper
 		}
 	}
-	return s, nil
+	return s, s.setApplied(agent, updated)
+}
+
+// setApplied records the trial's own values from the settings it wrote.
+func (s *trialState) setApplied(agent string, updated []byte) error {
+	if agent == "codex" {
+		var err error
+		s.OTelApplied, err = codexOTelTOML(updated)
+		return err
+	}
+	env, helper, err := claudeTelemetry(updated)
+	if err != nil {
+		return err
+	}
+	s.Applied = map[string]*string{}
+	for k := range s.Env {
+		s.Applied[k] = nil
+		if v, ok := env[k]; ok {
+			s.Applied[k] = &v
+		}
+	}
+	if s.HelperChanged {
+		s.AppliedHelper = helperValue(helper)
+	}
+	return nil
+}
+
+func helperValue(raw json.RawMessage) *string {
+	if raw == nil {
+		return nil
+	}
+	var h string
+	_ = json.Unmarshal(raw, &h)
+	return &h
+}
+
+func sameValue(cur *string, want *string) bool {
+	return cur == nil && want == nil || cur != nil && want != nil && *cur == *want
+}
+
+// codexOTelTOML is the [otel] table of a Codex config as TOML ("" if none).
+func codexOTelTOML(b []byte) (string, error) {
+	var doc map[string]any
+	if len(b) > 0 && toml.Unmarshal(b, &doc) != nil {
+		return "", clierr.New("config_parse_error", "invalid Codex TOML")
+	}
+	ot, ok := doc["otel"]
+	if !ok {
+		return "", nil
+	}
+	out, err := toml.Marshal(map[string]any{"otel": ot})
+	return string(out), err
+}
+
+func codexOTelTable(s string) (map[string]any, error) {
+	var doc map[string]any
+	if toml.Unmarshal([]byte(s), &doc) != nil {
+		return nil, clierr.New("config_parse_error", "the trial's saved Codex settings do not parse")
+	}
+	ot, _ := doc["otel"].(map[string]any)
+	return ot, nil
+}
+
+// usesOurHelper reports whether an agent's settings read its key through
+// bronto setup headers.
+func usesOurHelper(b []byte, agent string) bool {
+	if agent == "codex" {
+		var doc map[string]any
+		if toml.Unmarshal(b, &doc) != nil {
+			return false
+		}
+		ot, _ := doc["otel"].(map[string]any)
+		h, _ := ot["headers_helper"].(string)
+		return isOurHeadersHelper(h, agent)
+	}
+	_, raw, err := claudeTelemetry(b)
+	h := helperValue(raw)
+	return err == nil && h != nil && isOurHeadersHelper(*h, agent)
 }
 
 func mergeKeys(a, b map[string]string) map[string]bool {
@@ -234,8 +331,10 @@ func trialStillSends(agent string, b []byte, s trialState) bool {
 	return err == nil && e.ours(env["OTEL_EXPORTER_OTLP_ENDPOINT"])
 }
 
-// restoreTrial puts back the telemetry settings a trial replaced. Settings
-// that no longer send where the trial set them are returned unchanged.
+// restoreTrial puts back the telemetry settings a trial replaced, each only
+// while it still has the value the trial gave it: one changed since is kept.
+// Settings that no longer send where the trial set them are returned
+// unchanged.
 func restoreTrial(agent string, b []byte, s trialState) ([]byte, error) {
 	if !trialStillSends(agent, b, s) {
 		return b, nil
@@ -245,13 +344,28 @@ func restoreTrial(agent string, b []byte, s trialState) ([]byte, error) {
 		if toml.Unmarshal(b, &doc) != nil {
 			return nil, clierr.New("config_parse_error", "invalid Codex TOML")
 		}
-		var ot map[string]any
-		if s.OTel != "" {
-			var prev map[string]any
-			if toml.Unmarshal([]byte(s.OTel), &prev) != nil {
-				return nil, clierr.New("config_parse_error", "the trial's saved Codex settings do not parse")
+		prev, err := codexOTelTable(s.OTel)
+		if err != nil {
+			return nil, err
+		}
+		applied, err := codexOTelTable(s.OTelApplied)
+		if err != nil {
+			return nil, err
+		}
+		cur, _ := doc["otel"].(map[string]any)
+		ot := map[string]any{}
+		for k, v := range cur {
+			ot[k] = v
+		}
+		for k := range mergeAnyKeys(prev, applied) {
+			if !reflect.DeepEqual(cur[k], applied[k]) {
+				continue
 			}
-			ot, _ = prev["otel"].(map[string]any)
+			if v, ok := prev[k]; ok {
+				ot[k] = v
+			} else {
+				delete(ot, k)
+			}
 		}
 		return setCodexOTelTable(b, doc, ot)
 	}
@@ -259,15 +373,22 @@ func restoreTrial(agent string, b []byte, s trialState) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	env, _, err := claudeTelemetry(b)
+	env, rawHelper, err := claudeTelemetry(b)
 	if err != nil {
 		return nil, err
 	}
-	for k, v := range s.Env {
-		if v == nil {
+	for k, prev := range s.Env {
+		var cur *string
+		if v, ok := env[k]; ok {
+			cur = &v
+		}
+		if !sameValue(cur, s.Applied[k]) {
+			continue
+		}
+		if prev == nil {
 			delete(env, k)
 		} else {
-			env[k] = *v
+			env[k] = *prev
 		}
 	}
 	if len(env) == 0 {
@@ -275,7 +396,7 @@ func restoreTrial(agent string, b []byte, s trialState) ([]byte, error) {
 	} else {
 		doc["env"], _ = json.Marshal(env)
 	}
-	if s.HelperChanged {
+	if s.HelperChanged && sameValue(helperValue(rawHelper), s.AppliedHelper) {
 		if s.Helper == nil {
 			delete(doc, "otelHeadersHelper")
 		} else {
@@ -290,6 +411,17 @@ func restoreTrial(agent string, b []byte, s trialState) ([]byte, error) {
 		return b, nil
 	}
 	return append(out, '\n'), nil
+}
+
+func mergeAnyKeys(a, b map[string]any) map[string]bool {
+	out := map[string]bool{}
+	for k := range a {
+		out[k] = true
+	}
+	for k := range b {
+		out[k] = true
+	}
+	return out
 }
 
 // endTrial puts back the settings a trial replaced, forgets the trial and its

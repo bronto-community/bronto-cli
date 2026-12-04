@@ -209,6 +209,10 @@ func TestTrialExtendAndKeep(t *testing.T) {
 	if s := trialsFile(home)[otelKeyAccount("claude-code")]; time.Unix(s.EndsAt, 0).Sub(timeNow()) != 48*time.Hour {
 		t.Fatalf("not extended: %+v", s)
 	}
+	// The 1-hour key would stop before the 2-day trial ends: a new one.
+	if len(ttls) != 2 || ttls[1] != int64(48*time.Hour/time.Second) {
+		t.Fatalf("key ttls %v", ttls)
+	}
 	advance(49 * time.Hour)
 	if _, err := runSetupCmd(t, home, srv.URL, "setup", "headers", "claude-code"); err != nil {
 		t.Fatal(err)

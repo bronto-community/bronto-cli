@@ -100,6 +100,11 @@ func planTelemetry(cmd *cobra.Command, app *App, agent string, o telemetryOption
 			return nil, err
 		}
 		t.Changes = []fileChange{t.file.Change}
+		// The settings may be gone already while the key is still stored: its
+		// own row, so removing it is still a change to confirm.
+		if key, _ := otelKeyLoad(agent); key != "" && t.file.Change.Action == "none" {
+			t.Changes = append(t.Changes, fileChange{File: "Stored telemetry key", Action: "remove", Before: "in the OS keychain or credentials file", After: "forgotten", Note: "The API key is left to expire."})
+		}
 		if c, ok := t.trialChange(); ok {
 			t.Changes = append(t.Changes, c)
 		}
@@ -138,6 +143,26 @@ func planTelemetry(cmd *cobra.Command, app *App, agent string, o telemetryOption
 	case "collector":
 		return unchanged("A collector is configured or listening. To send to Bronto, add an OTLP/HTTP exporter to " + safeEndpoint(t.endpoint) + " with an ingestion key and the header x-bronto-collection: " + agent + ".")
 	}
+	ours := otelEdit{endpoint: t.endpoint}.ours
+	// A file that wins over the one setup writes would send there instead,
+	// with Bronto's key: setup doesn't change it, so it refuses.
+	if over := overridingDestinations(agent, findings, ours); len(over) > 0 {
+		f := over[0]
+		return nil, clierr.New("config_conflict", fmt.Sprintf("%s sets %s to %s, which takes precedence over %s", f.Source, f.Name, safeEndpoint(f.Value), path)).
+			WithHint("Remove the telemetry settings from " + f.Source + ", then rerun.")
+	}
+	// A trial ends by forgetting its key: over a setup that already reads the
+	// key through the helper, that setup would be left without one.
+	if t.trial > 0 && t.ongoing == nil {
+		old, _, _, err := readPlanFile(path)
+		if err != nil {
+			return nil, err
+		}
+		if usesOurHelper(old, agent) {
+			return nil, clierr.New("usage_invalid_flags", "telemetry already goes to Bronto with no end date, and ending a trial would leave that setup without its key").
+				WithHint("Keep it as it is, or run bronto setup remove " + agent + " first and then start the trial.")
+		}
+	}
 	host, err := otelHostname()
 	if err != nil {
 		return nil, err
@@ -158,6 +183,14 @@ func planTelemetry(cmd *cobra.Command, app *App, agent string, o telemetryOption
 		}
 		if t.key, err = resolveOTelKey(cmd.Context(), t.api, agent, host, local); err != nil {
 			return nil, err
+		}
+		// A key that expires before the trial ends would stop telemetry early,
+		// and nothing renews it during a trial.
+		if !t.key.Create && t.trial > 0 && t.key.Expiry < timeNow().Add(t.trial).Unix() {
+			if t.key, err = resolveOTelKey(cmd.Context(), t.api, agent, host, ""); err != nil {
+				return nil, err
+			}
+			t.key.Note = "the current key expires before the trial ends, so a new one is created and the old key left to expire"
 		}
 	}
 	t.key = t.key.withTrial(t.trial)
@@ -225,16 +258,19 @@ func planTelemetry(cmd *cobra.Command, app *App, agent string, o telemetryOption
 		case !elsewhere && (v.Scope == "shell" || v.Scope == "environment"):
 			elsewhere = true
 			c.Note += " Telemetry is also set in " + v.Source + ". These settings are used instead, but headers set there may still be added to every request: remove it there."
-		case !elsewhere && (v.Scope == "project" || v.Scope == "local"):
+		case !elsewhere && v.Scope == "project":
 			elsewhere = true
 			c.Note += " Telemetry is also set in " + v.Source + "; the agent ignores exporter settings there."
+		case !elsewhere && v.Scope == "local":
+			elsewhere = true
+			c.Note += " Telemetry is also set in " + v.Source + ", whose settings take precedence over these."
 		}
 	}
-	// The agent sends to another vendor now (from its settings or the shell):
-	// this plan stops that, so it is asked about on its own.
-	if state, endpoint, _ := telemetryState(agent, findings); state == "other" {
-		t.replaces = endpoint
-		c.Note += " This stops the agent's telemetry to " + endpoint + "; replacing it needs --force, or a yes when asked."
+	// The agent sends a signal to another vendor now (from its settings or the
+	// shell): this plan stops that, so it is asked about on its own.
+	if foreign := foreignDestinations(agent, findings, ours); len(foreign) > 0 {
+		t.replaces = strings.Join(foreign, ", ")
+		c.Note += " This stops the agent's telemetry to " + t.replaces + "; replacing it needs --force, or a yes when asked."
 	}
 	if agent == "codex" {
 		c.Note += " " + codexLogsWarning
@@ -311,17 +347,18 @@ func (t *telemetryChange) recordTrial() error {
 		}
 		delete(m, account)
 	default:
-		s := trialState{}
+		before, after := t.before, t.after
+		if before == nil && after == nil {
+			before, after = t.file.original, t.file.updated
+		}
+		var s trialState
 		if t.ongoing != nil {
-			s = *t.ongoing
+			s, err = extendTrial(t.agent, *t.ongoing, before, after)
 		} else {
-			before, after := t.before, t.after
-			if before == nil && after == nil {
-				before, after = t.file.original, t.file.updated
-			}
-			if s, err = captureTrial(t.agent, before, after); err != nil {
-				return err
-			}
+			s, err = captureTrial(t.agent, before, after)
+		}
+		if err != nil {
+			return err
 		}
 		s.Agent, s.Settings, s.Endpoint = t.agent, t.file.Change.File, t.endpoint
 		s.EndsAt = timeNow().Add(t.trial).Unix()
@@ -438,8 +475,9 @@ func (t *telemetryChange) apply(ctx context.Context) error {
 }
 
 // currentContent reports whether the agent's own settings already send to
-// Bronto, and whether they send content.
-func currentContent(agent string) (configured, on bool, err error) {
+// Bronto (or the configured ingestion endpoint), and whether they send content.
+func currentContent(agent, endpoint string) (configured, on bool, err error) {
+	ours := otelEdit{endpoint: endpoint}.ours
 	path, err := telemetryPath(agent)
 	if err != nil {
 		return false, false, err
@@ -452,13 +490,13 @@ func currentContent(agent string) (configured, on bool, err error) {
 		var doc map[string]any
 		_ = toml.Unmarshal(b, &doc)
 		ot, _ := doc["otel"].(map[string]any)
-		return classifyEndpoint(exporterEndpoint(ot["exporter"])) == "bronto", ot["log_user_prompt"] == true, nil
+		return ours(exporterEndpoint(ot["exporter"])), ot["log_user_prompt"] == true, nil
 	}
 	var doc struct {
 		Env map[string]string `json:"env"`
 	}
 	_ = json.Unmarshal(b, &doc)
-	return classifyEndpoint(doc.Env["OTEL_EXPORTER_OTLP_ENDPOINT"]) == "bronto", doc.Env["OTEL_LOG_USER_PROMPTS"] == "1", nil
+	return ours(doc.Env["OTEL_EXPORTER_OTLP_ENDPOINT"]), doc.Env["OTEL_LOG_USER_PROMPTS"] == "1", nil
 }
 
 const contentQuestion = "Also send prompts, responses and tool output? They can contain code and secrets. [y/N]: "

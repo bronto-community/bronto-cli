@@ -41,6 +41,13 @@ func fakeKeysAPI(t *testing.T, keys *[]map[string]any, posts *int) *httptest.Ser
 // findings read from the agent's own settings file only.
 func runSetupCmd(t *testing.T, home, baseURL string, args ...string) (string, error) {
 	t.Helper()
+	return runSetupCmdWith(t, home, baseURL, "", nil, args...)
+}
+
+// runSetupCmdWith is runSetupCmd with an ingest_url (empty: the region's)
+// and findings from other settings files added to the agent's own.
+func runSetupCmdWith(t *testing.T, home, baseURL, ingestURL string, extra []otelFinding, args ...string) (string, error) {
+	t.Helper()
 	oldInspect, oldHost := otelInspect, otelHostname
 	t.Cleanup(func() { otelInspect, otelHostname = oldInspect, oldHost })
 	otelHostname = func() (string, error) { return "host.local", nil }
@@ -50,14 +57,17 @@ func runSetupCmd(t *testing.T, home, baseURL string, args ...string) (string, er
 			return nil, err
 		}
 		b, _ := os.ReadFile(path) // #nosec G304 -- test temp dir
+		var f []otelFinding
 		if agent == "codex" {
-			return detectCodex(path, "user", b)
+			f, err = detectCodex(path, "user", b)
+		} else {
+			f, err = detectClaude(path, "user", b)
 		}
-		return detectClaude(path, "user", b)
+		return append(f, extra...), err
 	}
 	// One config dir per home: setup writes it into the headers helper, so a
 	// rerun against the same home must see the same one.
-	return runMCP(t, home, map[string]string{"BRONTO_BASE_URL": baseURL, "BRONTO_API_KEY": "test", "BRONTO_INGEST_URL": "", "BRONTO_CONFIG_DIR": filepath.Join(home, ".bronto-config")}, args...)
+	return runMCP(t, home, map[string]string{"BRONTO_BASE_URL": baseURL, "BRONTO_API_KEY": "test", "BRONTO_INGEST_URL": ingestURL, "BRONTO_APP_URL": "", "BRONTO_CONFIG_DIR": filepath.Join(home, ".bronto-config")}, args...)
 }
 
 func TestSetupAddRerunRemove(t *testing.T) {

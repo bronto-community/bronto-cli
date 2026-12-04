@@ -132,6 +132,7 @@ Every code `bronto` emits is listed below. Scripts should match on `code`.
 | `config_invalid_url` | 2 | a URL setting isn't an `http` or `https` URL, or `base_url` has a query string or fragment |
 | `config_parse_error` | 2 | existing or proposed config content does not parse (TOML or JSON) |
 | `config_changed` | 2 | a file changed after its plan was prepared; rerun to review a fresh plan |
+| `config_conflict` | 2 | `bronto setup` found telemetry settings in a file that takes precedence over the one it writes, sending elsewhere; remove them there first |
 | `config_invalid_plan` | 2 | a change plan has an invalid action or targets a non-regular file |
 | `config_io_error` | 2 | a planned config file or backup could not be read or written |
 | `config_secret_in_project_file`, `config_secret_in_config_file` | 2 | a config file contains `api_key` |

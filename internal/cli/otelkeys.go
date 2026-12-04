@@ -177,8 +177,14 @@ func newSetupHeadersCmd() *cobra.Command {
 				}
 			}
 			// A trial that has ended: put the earlier settings back and send
-			// nothing more, even if putting them back fails.
-			if s, ok, err := activeTrial(args[0]); err == nil && ok && !timeNow().Before(s.ends()) {
+			// nothing more, even if putting them back fails. Trial state that
+			// can't be read fails closed: no key without knowing a trial hasn't
+			// ended.
+			s, ok, err := activeTrial(args[0])
+			if err != nil {
+				return err
+			}
+			if ok && !timeNow().Before(s.ends()) {
 				msg, err := endTrial(args[0])
 				if err != nil {
 					msg = "The Bronto trial for " + args[0] + " has ended, but its earlier settings couldn't be put back (" + err.Error() + "): run bronto setup remove " + args[0]

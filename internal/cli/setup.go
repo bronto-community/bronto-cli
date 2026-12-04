@@ -104,7 +104,7 @@ func runSetup(cmd *cobra.Command, agent, name string, yes bool, opts telemetryOp
 		return err
 	}
 	if !opts.remove && agent != "cursor" {
-		configured, current, err := currentContent(agent)
+		configured, current, err := currentContent(agent, ingestionEndpoint(app))
 		if err != nil {
 			return err
 		}
@@ -316,6 +316,13 @@ func destinationSettings(agent string) []string {
 	return otelVariableDestinations
 }
 
+// telemetryOff: the settings that take effect switch exporting off.
+func telemetryOff(agent string, eff map[string]otelFinding) bool {
+	switched := func(name, want string) bool { f, ok := eff[name]; return ok && f.Value == want }
+	return agent == "claude-code" && !switched("CLAUDE_CODE_ENABLE_TELEMETRY", "1") ||
+		switched("OTEL_LOGS_EXPORTER", "none") && switched("OTEL_METRICS_EXPORTER", "none") && switched("OTEL_TRACES_EXPORTER", "none")
+}
+
 // telemetryState is where an agent's telemetry goes: an administrator's
 // settings if there are any, else the destination the settings that take
 // precedence name, and off when they switch exporting off.
@@ -326,10 +333,7 @@ func telemetryState(agent string, findings []otelFinding) (state, endpoint, sour
 		}
 	}
 	eff := effectiveSettings(agent, findings)
-	switched := func(name, want string) bool { f, ok := eff[name]; return ok && f.Value == want }
-	off := agent == "claude-code" && !switched("CLAUDE_CODE_ENABLE_TELEMETRY", "1") ||
-		switched("OTEL_LOGS_EXPORTER", "none") && switched("OTEL_METRICS_EXPORTER", "none") && switched("OTEL_TRACES_EXPORTER", "none")
-	if !off {
+	if !telemetryOff(agent, eff) {
 		for _, name := range destinationSettings(agent) {
 			f, ok := eff[name]
 			if !ok || f.Class == "none" {
@@ -348,4 +352,36 @@ func telemetryState(agent string, findings []otelFinding) (state, endpoint, sour
 		}
 	}
 	return "off", "", ""
+}
+
+// foreignDestinations is every destination the agent sends a signal to now
+// that isn't ours (Bronto, or the configured ingestion endpoint), each once.
+// Setup replaces all of them, so each one is a vendor it stops.
+func foreignDestinations(agent string, findings []otelFinding, ours func(string) bool) []string {
+	eff := effectiveSettings(agent, findings)
+	if telemetryOff(agent, eff) {
+		return nil
+	}
+	var out []string
+	for _, name := range destinationSettings(agent) {
+		if f, ok := eff[name]; ok && f.Class == "vendor" && !ours(f.Value) && !slices.Contains(out, safeEndpoint(f.Value)) {
+			out = append(out, safeEndpoint(f.Value))
+		}
+	}
+	return out
+}
+
+// overridingDestinations is any destination set in a file that takes
+// precedence over the one setup writes (Claude Code's
+// .claude/settings.local.json) and isn't ours. Setup doesn't change that
+// file, so the agent would send there, with Bronto's key from the helper.
+func overridingDestinations(agent string, findings []otelFinding, ours func(string) bool) []otelFinding {
+	eff := effectiveSettings(agent, findings)
+	var out []otelFinding
+	for _, name := range destinationSettings(agent) {
+		if f, ok := eff[name]; ok && scopeRank[f.Scope] > scopeRank["user"] && f.Class != "none" && !ours(f.Value) {
+			out = append(out, f)
+		}
+	}
+	return out
 }
