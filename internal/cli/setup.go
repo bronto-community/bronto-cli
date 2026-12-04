@@ -17,6 +17,7 @@ func newSetupCmd() *cobra.Command {
 	var name string
 	var yes bool
 	var opts telemetryOptions
+	var trial string
 	cmd := &cobra.Command{
 		Use:   "setup <agent>",
 		Short: "Connect a coding agent to Bronto: MCP and telemetry, after showing the plan",
@@ -30,16 +31,35 @@ func newSetupCmd() *cobra.Command {
 			"  bronto setup codex --dry-run\n" +
 			"  bronto setup claude-code --rotate-key\n" +
 			"  bronto setup claude-code --content\n" +
+			"  bronto setup codex --trial\n" +
 			"  bronto setup verify claude-code\n" +
 			"  bronto setup status\n" +
 			"  bronto setup remove claude-code",
-		Args:      cobra.ExactArgs(1),
+		Args: func(cmd *cobra.Command, args []string) error {
+			// --trial works alone, so "--trial 5m" reads 5m as an argument.
+			if len(args) == 2 && cmd.Flags().Changed("trial") {
+				if _, err := parseTrial(args[1]); err == nil {
+					return clierr.New("usage_invalid_args", "--trial takes its length after an equals sign").
+						WithHint("Write --trial=" + args[1] + ".")
+				}
+			}
+			return cobra.ExactArgs(1)(cmd, args)
+		},
 		ValidArgs: mcpAgents,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			opts.contentSet = cmd.Flags().Changed("content")
+			if cmd.Flags().Changed("trial") {
+				d, err := parseTrial(trial)
+				if err != nil {
+					return err
+				}
+				opts.trial = d
+			}
 			return runSetup(cmd, args[0], name, yes, opts)
 		},
 	}
+	cmd.Flags().StringVar(&trial, "trial", "", "send to Bronto for a limited time (30d, 12h, 5m; 30 days when given alone), then put the agent's earlier telemetry settings back")
+	cmd.Flags().Lookup("trial").NoOptDefVal = "30d"
 	cmd.Flags().StringVar(&name, "name", "", "MCP server name (default from the MCP URL, e.g. bronto-eu)")
 	cmd.Flags().BoolVar(&yes, "yes", false, "apply the displayed plan without prompting")
 	cmd.Flags().BoolVar(&opts.rotate, "rotate-key", false, "replace the agent's telemetry key with a new one, even if it's still valid")
@@ -121,6 +141,10 @@ func runSetup(cmd *cobra.Command, agent, name string, yes bool, opts telemetryOp
 		}
 		return err
 	}
+	if err := t.recordTrial(); err != nil {
+		return clierr.New("config_io_error", "the settings were written, but the trial couldn't be recorded: "+err.Error()).
+			WithHint("Run bronto setup remove " + agent + " to put the earlier settings back by hand if the trial doesn't end by itself.")
+	}
 	if opts.remove {
 		return nil
 	}
@@ -146,6 +170,7 @@ type setupState struct {
 	Telemetry         string `json:"telemetry"` // bronto, other, collector, managed, off, unsupported
 	TelemetryEndpoint string `json:"telemetry_endpoint,omitempty"`
 	TelemetrySource   string `json:"telemetry_source,omitempty"` // a file, or "environment"
+	TrialEnds         string `json:"trial_ends,omitempty"`       // RFC 3339, during a trial
 	Error             string `json:"error,omitempty"`
 }
 
@@ -197,11 +222,22 @@ func newSetupStatusCmd() *cobra.Command {
 					}
 					s.Telemetry, s.TelemetryEndpoint, s.TelemetrySource = telemetryState(agent, findings)
 				}
+				trial := ""
+				if t, ok, err := activeTrial(agent); err != nil {
+					s.Error = err.Error()
+				} else if ok {
+					s.TrialEnds = t.ends().UTC().Format(time.RFC3339)
+					trial = " (trial, ends " + formatTrialEnd(t.ends()) + ")"
+					if !timeNow().Before(t.ends()) {
+						trial = " (trial ended " + formatTrialEnd(t.ends()) + "; the earlier settings come back the next time the agent sends, or run bronto setup remove " + agent + ")"
+					}
+				}
 				states = append(states, s)
 				line := fmt.Sprintf("%-12s MCP: %s %s %s\n%-12s telemetry: %s %s", agent, strings.ReplaceAll(s.MCP, "_", " "), s.MCPName, s.MCPURL, "", s.Telemetry, s.TelemetryEndpoint)
 				if s.TelemetrySource != "" {
 					line += " (from " + s.TelemetrySource + ")"
 				}
+				line += trial
 				if s.Error != "" {
 					line += "\n             error: " + s.Error
 				}

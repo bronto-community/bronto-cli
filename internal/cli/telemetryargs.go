@@ -72,6 +72,7 @@ var flagClasses = map[string]argClass{
 	"time-range":    argValue,
 	"template":      argValue, // id or name
 	"to":            argValue, // RFC3339 time
+	"trial":         argValue, // a length: 30d, 12h
 	"values":        argValue, // a field name, like group-by
 	"window":        argValue,
 

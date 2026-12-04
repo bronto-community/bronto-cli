@@ -35,6 +35,7 @@ bronto setup <command> [flags]
 | `--force` |  | bool |  | replace telemetry the agent sends to another vendor now (never an administrator's managed settings or a collector) |
 | `--name` |  | string |  | MCP server name (default from the MCP URL, e.g. bronto-eu) |
 | `--rotate-key` |  | bool |  | replace the agent's telemetry key with a new one, even if it's still valid |
+| `--trial` |  | string |  | send to Bronto for a limited time (30d, 12h, 5m; 30 days when given alone), then put the agent's earlier telemetry settings back |
 | `--yes` |  | bool |  | apply the displayed plan without prompting |
 
 Also accepts the [global flags](/cli/reference/commands/global-flags).
@@ -46,6 +47,7 @@ bronto setup claude-code
 bronto setup codex --dry-run
 bronto setup claude-code --rotate-key
 bronto setup claude-code --content
+bronto setup codex --trial
 bronto setup verify claude-code
 bronto setup status
 bronto setup remove claude-code

@@ -176,6 +176,17 @@ func newSetupHeadersCmd() *cobra.Command {
 					return err
 				}
 			}
+			// A trial that has ended: put the earlier settings back and send
+			// nothing more, even if putting them back fails.
+			if s, ok, err := activeTrial(args[0]); err == nil && ok && !timeNow().Before(s.ends()) {
+				msg, err := endTrial(args[0])
+				if err != nil {
+					msg = "The Bronto trial for " + args[0] + " has ended, but its earlier settings couldn't be put back (" + err.Error() + "): run bronto setup remove " + args[0]
+				}
+				_, _ = fmt.Fprintln(cmd.ErrOrStderr(), msg)
+				_, err = fmt.Fprintln(cmd.OutOrStdout(), "{}")
+				return err
+			}
 			key, err := otelKeyLoad(args[0])
 			if err != nil || key == "" {
 				return clierr.New("auth_key_unavailable", "no stored telemetry key for "+args[0]).WithHint("Run: bronto setup " + args[0])
@@ -193,6 +204,19 @@ type otelKeyPlan struct {
 	Name, Role, Secret, Note string
 	Expiry                   int64
 	Create                   bool
+	TTL                      int64 // seconds; 0 is otelKeyTTL
+}
+
+// withTrial makes a key that is still to be created last as long as a trial,
+// at least an hour: the helper stops handing it out when the trial ends.
+func (p otelKeyPlan) withTrial(d time.Duration) otelKeyPlan {
+	if !p.Create || d == 0 {
+		return p
+	}
+	d = max(d, minTrialKeyTTL)
+	p.TTL = int64(d / time.Second)
+	p.Expiry = timeNow().Add(d).Unix()
+	return p
 }
 
 // resolveOTelKey only reads. A listed key is not a recoverable secret: it is
@@ -279,7 +303,11 @@ func createOTelKey(ctx context.Context, app *App, p otelKeyPlan) (otelKeyPlan, e
 	if !p.Create {
 		return p, nil
 	}
-	body, _ := json.Marshal(map[string]any{"name": p.Name, "roles": []string{p.Role}, "ttl": otelKeyTTL})
+	ttl := p.TTL
+	if ttl == 0 {
+		ttl = otelKeyTTL
+	}
+	body, _ := json.Marshal(map[string]any{"name": p.Name, "roles": []string{p.Role}, "ttl": ttl})
 	doc, err := doJSONRequest(ctx, app, http.MethodPost, "/api-keys", body)
 	if err != nil {
 		return p, err

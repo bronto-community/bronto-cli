@@ -24,7 +24,10 @@ const cursorTelemetryNote = "Cursor has no local telemetry settings; Cursor Ente
 
 // telemetryOptions: remove Bronto's settings; rotate the key even if valid;
 // content also sends prompts, tool input and output and API bodies.
-type telemetryOptions struct{ remove, rotate, content, contentSet, force bool }
+type telemetryOptions struct {
+	remove, rotate, content, contentSet, force bool
+	trial                                      time.Duration // 0: no time limit
+}
 
 // telemetryChange is a planned telemetry add or remove: show Changes, then apply.
 type telemetryChange struct {
@@ -33,8 +36,11 @@ type telemetryChange struct {
 	// this change stops: it needs --force or a yes to its own question.
 	replaces        string
 	remove, content bool
-	helper          bool         // the agent reads its key through bronto setup headers
-	file            *plannedFile // nil when there's nothing to write
+	trial           time.Duration // a trial's length; 0 makes the settings permanent
+	ongoing         *trialState   // the trial already running, if any
+	before, after   []byte        // the settings file around apply, for recording a trial
+	helper          bool          // the agent reads its key through bronto setup headers
+	file            *plannedFile  // nil when there's nothing to write
 	key             otelKeyPlan
 	api             *App // signed in; nil for a dry run or a remove
 	Changes         []fileChange
@@ -69,7 +75,7 @@ func ingestionEndpoint(app *App) string {
 // Prompts, responses and tool content stay off.
 func planTelemetry(cmd *cobra.Command, app *App, agent string, o telemetryOptions) (*telemetryChange, error) {
 	remove, rotate := o.remove, o.rotate
-	t := &telemetryChange{agent: agent, endpoint: ingestionEndpoint(app), remove: remove, content: o.content}
+	t := &telemetryChange{agent: agent, endpoint: ingestionEndpoint(app), remove: remove, content: o.content, trial: o.trial}
 	if agent == "cursor" {
 		t.Changes = []fileChange{{File: "Cursor telemetry", Action: "none", After: "not set up", Note: cursorTelemetryNote}}
 		return t, nil
@@ -78,15 +84,25 @@ func planTelemetry(cmd *cobra.Command, app *App, agent string, o telemetryOption
 	if err != nil {
 		return nil, err
 	}
+	if s, ok, err := activeTrial(agent); err != nil {
+		return nil, err
+	} else if ok {
+		t.ongoing = &s
+	}
 	if remove {
-		t.file, err = prepareFileChange(fileChange{File: path, Action: "remove", Before: "Bronto telemetry settings", After: "removed; other settings kept", Note: "The API key is left to expire."},
-			configValidator(agent), func(b []byte) ([]byte, error) {
-				return editTelemetry(b, otelEdit{agent: agent, endpoint: t.endpoint, remove: true})
-			})
+		change := fileChange{File: path, Action: "remove", Before: "Bronto telemetry settings", After: "removed; other settings kept", Note: "The API key is left to expire."}
+		if t.ongoing != nil {
+			change.After = "your telemetry settings from before the trial"
+			change.Note = "Ends the Bronto trial now; its key is forgotten and left to expire."
+		}
+		t.file, err = prepareFileChange(change, configValidator(agent), func(b []byte) ([]byte, error) { return t.removeEdit(b) })
 		if err != nil {
 			return nil, err
 		}
 		t.Changes = []fileChange{t.file.Change}
+		if c, ok := t.trialChange(); ok {
+			t.Changes = append(t.Changes, c)
+		}
 		return t, nil
 	}
 	findings, err := otelInspect(agent)
@@ -98,10 +114,15 @@ func planTelemetry(cmd *cobra.Command, app *App, agent string, o telemetryOption
 		return t, nil
 	}
 	t.helper = agent == "claude-code" || codexHasHeadersHelper()
+	// The helper is what ends a trial: an agent that can't run it never would.
+	if t.trial > 0 && !t.helper {
+		return nil, clierr.New("usage_invalid_flags", "this Codex can't run the headers helper (that needs Codex 0.170 or later), so a trial couldn't end by itself").
+			WithHint("Upgrade Codex and rerun, or set it up without --trial.")
+	}
 	// Already Bronto: a real run reuses the key if it's still valid or plans a
 	// new one. A dry run can't check the key, so it shows no change only when
 	// the settings would stay as they are with the current key.
-	if app.DryRun && !rotate && slices.ContainsFunc(findings, func(v otelFinding) bool { return v.Class == "bronto" && v.Scope == "user" }) {
+	if app.DryRun && !rotate && t.trial == 0 && t.ongoing == nil && slices.ContainsFunc(findings, func(v otelFinding) bool { return v.Class == "bronto" && v.Scope == "user" }) {
 		old, _, _, err := readPlanFile(path)
 		if err != nil {
 			return nil, err
@@ -139,6 +160,7 @@ func planTelemetry(cmd *cobra.Command, app *App, agent string, o telemetryOption
 			return nil, err
 		}
 	}
+	t.key = t.key.withTrial(t.trial)
 	if rotate {
 		t.key.Note = "replaces the current key, which is left to expire; revoke it in Bronto if it may have leaked"
 	}
@@ -230,7 +252,82 @@ func planTelemetry(cmd *cobra.Command, app *App, agent string, o telemetryOption
 		key.Note += "; whether an existing key can be reused is checked when you run it"
 	}
 	t.Changes = []fileChange{t.file.Change, key}
+	if c, ok := t.trialChange(); ok {
+		t.Changes = append(t.Changes, c)
+	}
 	return t, nil
+}
+
+// removeEdit takes Bronto's settings out, or during a trial puts back the
+// ones it replaced.
+func (t *telemetryChange) removeEdit(b []byte) ([]byte, error) {
+	if t.ongoing != nil {
+		return restoreTrial(t.agent, b, *t.ongoing)
+	}
+	return editTelemetry(b, otelEdit{agent: t.agent, endpoint: t.endpoint, remove: true})
+}
+
+func formatTrialEnd(at time.Time) string { return at.UTC().Format("2 Jan 2006 15:04 UTC") }
+
+// trialChange is the plan's row for the trial itself, so starting, extending
+// or ending one is always shown and confirmed, even when no file changes.
+func (t *telemetryChange) trialChange() (fileChange, bool) {
+	c := fileChange{File: "Bronto trial"}
+	if t.ongoing != nil {
+		c.Before = "ends " + formatTrialEnd(t.ongoing.ends())
+	}
+	switch {
+	case t.trial > 0 && t.ongoing != nil:
+		c.Action, c.After = "replace", "ends "+formatTrialEnd(timeNow().Add(t.trial))
+	case t.trial > 0:
+		c.Action, c.After = "add", "ends "+formatTrialEnd(timeNow().Add(t.trial))
+		c.Note = "Then the telemetry settings from before it come back by themselves; bronto setup remove " + t.agent + " ends it now."
+	case t.ongoing != nil && t.remove:
+		c.Action, c.After = "remove", "ended now"
+	case t.ongoing != nil:
+		c.Action, c.After = "remove", "ended; the settings stay"
+	default:
+		return c, false
+	}
+	return c, true
+}
+
+// recordTrial keeps the trial's state once its settings are written: what it
+// replaced (a trial that's extended keeps what it first replaced), and when
+// it ends. A permanent setup forgets a trial; a remove has ended it.
+func (t *telemetryChange) recordTrial() error {
+	if t.file == nil {
+		return nil
+	}
+	m, err := loadTrials()
+	if err != nil {
+		return err
+	}
+	account := otelKeyAccount(t.agent)
+	switch {
+	case t.remove || t.trial == 0:
+		if _, ok := m[account]; !ok {
+			return nil
+		}
+		delete(m, account)
+	default:
+		s := trialState{}
+		if t.ongoing != nil {
+			s = *t.ongoing
+		} else {
+			before, after := t.before, t.after
+			if before == nil && after == nil {
+				before, after = t.file.original, t.file.updated
+			}
+			if s, err = captureTrial(t.agent, before, after); err != nil {
+				return err
+			}
+		}
+		s.Agent, s.Settings, s.Endpoint = t.agent, t.file.Change.File, t.endpoint
+		s.EndsAt = timeNow().Add(t.trial).Unix()
+		m[account] = s
+	}
+	return saveTrials(m)
 }
 
 func (t *telemetryChange) changed() bool {
@@ -310,11 +407,15 @@ func (t *telemetryChange) apply(ctx context.Context) error {
 		if telemetrySnapshot(old, t.agent) != planned {
 			return nil, stale
 		}
-		return editTelemetry(old, otelEdit{agent: t.agent, endpoint: t.endpoint, key: t.key.Secret, remove: t.remove, content: t.content, helper: t.helper})
+		if t.remove {
+			return t.removeEdit(old)
+		}
+		return editTelemetry(old, otelEdit{agent: t.agent, endpoint: t.endpoint, key: t.key.Secret, content: t.content, helper: t.helper})
 	})
 	if err != nil {
 		return err
 	}
+	t.before, t.after = fresh.original, fresh.updated
 	fresh.Change = t.file.Change
 	if t.ownerOnly() {
 		fresh.writeMode = 0o600 // written that way: never readable by others, even briefly

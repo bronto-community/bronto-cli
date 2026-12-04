@@ -169,7 +169,6 @@ func editCodexTelemetry(old []byte, e otelEdit) ([]byte, error) {
 	if toml.Unmarshal(old, &doc) != nil {
 		return nil, clierr.New("config_parse_error", "invalid Codex TOML")
 	}
-	before, _ := toml.Marshal(doc)
 	ot, ok := doc["otel"].(map[string]any)
 	if doc["otel"] != nil && !ok {
 		return nil, clierr.New("config_parse_error", "otel must be a table")
@@ -235,6 +234,16 @@ func editCodexTelemetry(old []byte, e otelEdit) ([]byte, error) {
 			ot[k] = map[string]any{"otlp-http": exp}
 		}
 	}
+	return setCodexOTelTable(old, doc, ot)
+}
+
+// setCodexOTelTable sets doc's [otel] table to ot (none when empty) and writes
+// it into old in place of the [otel] tables there, keeping everything else
+// as written. It refuses a layout it can't edit exactly.
+func setCodexOTelTable(old []byte, doc, ot map[string]any) ([]byte, error) {
+	var orig map[string]any
+	_ = toml.Unmarshal(old, &orig)
+	before, _ := toml.Marshal(orig)
 	if len(ot) == 0 {
 		delete(doc, "otel")
 	} else {
