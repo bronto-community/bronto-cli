@@ -20,7 +20,7 @@ func newTestListener(t *testing.T) (*Listener, string) {
 		t.Fatal(err)
 	}
 	state, _ := NewState()
-	l, err := Listen(key, state)
+	l, err := Listen(key, state, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -234,6 +234,56 @@ func TestResourceRegistryMatchesSpec(t *testing.T) {
 	}
 }
 
+// TestResourceCascadeMatchesSpec keeps delete's --cascade flag in step with
+// the spec: a registry resource whose DELETE {idBase}/{id} operation
+// declares a cascade query parameter must set Cascade (so the flag exists),
+// and one that sets Cascade must have such a parameter.
+func TestResourceCascadeMatchesSpec(t *testing.T) {
+	_, thisFile, _, _ := runtime.Caller(0)
+	data, err := os.ReadFile(filepath.Join(filepath.Dir(thisFile), "..", "..", "api", "openapi.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		t.Fatal(err)
+	}
+	paths, _ := doc["paths"].(map[string]any)
+	for _, d := range resourceRegistry {
+		if d.NoDelete || d.AttachTo != "" {
+			continue
+		}
+		specHas := false
+		for p, item := range paths {
+			if !strings.HasPrefix(p, d.idBase()+"/{") || strings.Count(p, "/") != strings.Count(d.idBase(), "/")+1 {
+				continue
+			}
+			op, _ := item.(map[string]any)["delete"].(map[string]any)
+			params, _ := op["parameters"].([]any)
+			for _, raw := range params {
+				param, _ := raw.(map[string]any)
+				if ref, ok := param["$ref"].(string); ok && strings.HasPrefix(ref, "#/") {
+					node := any(doc)
+					for _, seg := range strings.Split(ref[2:], "/") {
+						m, _ := node.(map[string]any)
+						node = m[seg]
+					}
+					param, _ = node.(map[string]any)
+				}
+				if param["in"] == "query" && param["name"] == "cascade" {
+					specHas = true
+				}
+			}
+		}
+		if specHas && d.Cascade == "" {
+			t.Errorf("%s: DELETE declares a cascade query parameter in api/openapi.yaml; set Cascade so delete gets --cascade", d.Name)
+		}
+		if !specHas && d.Cascade != "" {
+			t.Errorf("%s: Cascade is set but DELETE %s/{id} declares no cascade query parameter in api/openapi.yaml", d.Name, d.idBase())
+		}
+	}
+}
+
 // TestParseSpecRejectsMalformed proves the spec gate can go red: each case
 // is a shape a hand-edited re-vendor has produced or could produce, and the
 // line-based scanner parseSpec replaced accepted all of them.

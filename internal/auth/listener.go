@@ -46,18 +46,20 @@ type result struct {
 }
 
 // Listen opens the callback listener on a free 127.0.0.1 port.
-func Listen(key *ecdh.PrivateKey, state string) (*Listener, error) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+func Listen(key *ecdh.PrivateKey, state string, port int) (*Listener, error) {
+	ln, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(port))
 	if err != nil {
 		return nil, err
 	}
 	return &Listener{ln: ln, key: key, state: state, result: make(chan result, 1)}, nil
 }
 
+// Port is the port the listener is bound to.
+func (l *Listener) Port() int { return l.ln.Addr().(*net.TCPAddr).Port }
+
 // RedirectURI is the callback URL to hand the web app.
 func (l *Listener) RedirectURI() string {
-	port := l.ln.Addr().(*net.TCPAddr).Port
-	return "http://127.0.0.1:" + strconv.Itoa(port) + "/callback"
+	return "http://127.0.0.1:" + strconv.Itoa(l.Port()) + "/callback"
 }
 
 // Wait serves the callback until a sign-in completes or fails, or ctx is

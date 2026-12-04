@@ -65,7 +65,7 @@ func TestFullFlowHandsOffToTheCLI(t *testing.T) {
 	// The CLI side, as bronto auth login sets it up.
 	key, _ := auth.NewKey()
 	state, _ := auth.NewState()
-	ln, err := auth.Listen(key, state)
+	ln, err := auth.Listen(key, state, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

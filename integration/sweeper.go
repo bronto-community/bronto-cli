@@ -179,7 +179,11 @@ func sweepKind(ctx context.Context, r *Runner, kind string) error {
 		// something else already removed it) must not fail the whole
 		// sweep — this is opportunistic cleanup, not the assertion under
 		// test.
-		_, _ = r.Run(ctx, "", append(slices.Clone(words), "delete", id, "--yes")...)
+		args := append(slices.Clone(words), "delete", id, "--yes")
+		if kind == "monitors" || kind == "dashboards" {
+			args = append(args, "--cascade")
+		}
+		_, _ = r.Run(ctx, "", args...)
 	}
 	return nil
 }

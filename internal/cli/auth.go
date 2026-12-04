@@ -63,16 +63,19 @@ OS keychain. Your organization's admin must turn on CLI login under the login me
 settings first. --signup starts with account creation; --no-browser prints the URL instead of
 opening a browser. The browser you open it in must be able to reach this machine's
 127.0.0.1 (for example the same machine, or with SSH port forwarding), because
-the sign-in returns to a local callback.
+the sign-in returns to a local callback. To sign in from another machine, pick a port
+with --port (1024-65535), forward it (ssh -L PORT:127.0.0.1:PORT user@this-host) and open the URL there.
 
 Without --browser it prompts for an API key (or reads one with --key-stdin), finds its
 region, and stores it in the OS keychain.`,
 		Example: `  bronto auth login --browser
   bronto auth login --signup
   bronto auth login --no-browser --region eu
+  bronto auth login --no-browser --port 8765
   op read "op://Private/Bronto/credential" | bronto auth login --key-stdin`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			browser.portSet = cmd.Flags().Changed("port")
 			if browser.wanted() {
 				if keyStdin {
 					return clierr.New("usage_invalid_flags", "--key-stdin cannot be combined with browser sign-in")

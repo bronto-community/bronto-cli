@@ -15,7 +15,8 @@ OS keychain. Your organization's admin must turn on CLI login under the login me
 settings first. --signup starts with account creation; --no-browser prints the URL instead of
 opening a browser. The browser you open it in must be able to reach this machine's
 127.0.0.1 (for example the same machine, or with SSH port forwarding), because
-the sign-in returns to a local callback.
+the sign-in returns to a local callback. To sign in from another machine, pick a port
+with --port (1024-65535), forward it (ssh -L PORT:127.0.0.1:PORT user@this-host) and open the URL there.
 
 Without --browser it prompts for an API key (or reads one with --key-stdin), finds its
 region, and stores it in the OS keychain.
@@ -36,6 +37,7 @@ bronto login [flags]
 | `--force` |  | bool |  | sign in again even if the profile already has a valid session |
 | `--key-stdin` |  | bool |  | read the API key from stdin instead of prompting |
 | `--no-browser` |  | bool |  | print the sign-in URL without opening a browser (implies --browser) |
+| `--port` |  | int |  | listen for the sign-in on this fixed port (1024-65535) instead of a random one, so an SSH tunnel can be set up in advance (implies --browser) |
 | `--signup` |  | bool |  | create a Bronto account in the web app, then sign in (implies --browser) |
 | `--wait` |  | duration | `5m0s` | how long to wait for the browser sign-in |
 
@@ -47,5 +49,6 @@ Also accepts the [global flags](/cli/reference/commands/global-flags).
 bronto auth login --browser
 bronto auth login --signup
 bronto auth login --no-browser --region eu
+bronto auth login --no-browser --port 8765
 op read "op://Private/Bronto/credential" | bronto auth login --key-stdin
 ```

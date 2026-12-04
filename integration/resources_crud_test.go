@@ -96,7 +96,7 @@ func testMonitorCRUD(t *testing.T, r *Runner, logID string) {
 	mustExitZero(t, r, "monitors", "notifications", id, "--since", "1h")
 	mustExitZero(t, r, "monitors", "mute", id)
 
-	mustExitZero(t, r, "monitors", "delete", id, "--yes")
+	mustExitZero(t, r, "monitors", "delete", id, "--yes", "--cascade")
 }
 
 func testDashboardCRUD(t *testing.T, r *Runner) {
@@ -130,7 +130,7 @@ func testDashboardCRUD(t *testing.T, r *Runner) {
 		t.Fatalf("dashboards get name after update = %q, want %q", n, name+"-updated")
 	}
 
-	mustExitZero(t, r, "dashboards", "delete", id, "--yes")
+	mustExitZero(t, r, "dashboards", "delete", id, "--yes", "--cascade")
 }
 
 // testWidgetCRUD is the live coverage #111 asked for: GET /widgets 500ed
@@ -436,7 +436,11 @@ func assertListContainsName(t *testing.T, r *Runner, kind, name string) {
 // bestEffortDelete is used from t.Cleanup: the resource may already be
 // deleted by the test body itself, in which case this 404s harmlessly.
 func bestEffortDelete(r *Runner, kind, id string) {
-	_, _ = r.Run(context.Background(), "", append(strings.Fields(kind), "delete", id, "--yes")...)
+	args := append(strings.Fields(kind), "delete", id, "--yes")
+	if kind == "monitors" || kind == "dashboards" {
+		args = append(args, "--cascade")
+	}
+	_, _ = r.Run(context.Background(), "", args...)
 }
 
 // redactSecrets returns a shallow copy of m with every key/token-like field
