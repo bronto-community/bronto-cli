@@ -398,3 +398,74 @@ func TestSetupWarnsShellResourceAttributes(t *testing.T) {
 		t.Fatalf("%v\n%s", err, out)
 	}
 }
+
+// Setup never stops another vendor's telemetry by the way: without a
+// terminal it refuses unless --force, and leaves the settings and the key
+// alone; replacing Bronto's own earlier settings needs no flag.
+func TestSetupReplacingAnotherVendorNeedsForce(t *testing.T) {
+	clear(fakeKeychain)
+	var keys []map[string]any
+	posts := 0
+	srv := fakeKeysAPI(t, &keys, &posts)
+	write := func(home, endpoint string) string {
+		t.Helper()
+		settings := filepath.Join(home, ".claude", "settings.json")
+		if err := os.MkdirAll(filepath.Dir(settings), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		body := `{"env":{"CLAUDE_CODE_ENABLE_TELEMETRY":"1","OTEL_EXPORTER_OTLP_ENDPOINT":"` + endpoint + `"}}`
+		if err := os.WriteFile(settings, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return settings
+	}
+
+	home := t.TempDir()
+	settings := write(home, "https://otel.vendor.example")
+	before, _ := os.ReadFile(settings)
+	out, err := runSetupCmd(t, home, srv.URL, "setup", "claude-code", "--yes")
+	if codeOf(err) != "usage_confirmation_required" || !strings.Contains(err.Error()+out, "otel.vendor.example") {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if after, _ := os.ReadFile(settings); string(after) != string(before) || posts != 0 {
+		t.Fatalf("refused, yet changed something: posts=%d\n%s", posts, after)
+	}
+
+	if _, err := runSetupCmd(t, home, srv.URL, "setup", "claude-code", "--yes", "--force"); err != nil {
+		t.Fatal(err)
+	}
+	if after, _ := os.ReadFile(settings); strings.Contains(string(after), "otel.vendor.example") || posts != 1 {
+		t.Fatalf("--force didn't replace it: posts=%d\n%s", posts, after)
+	}
+
+	// An earlier Bronto setup (another region) is ours to replace.
+	ours := t.TempDir()
+	write(ours, "https://ingestion.us.bronto.io")
+	if _, err := runSetupCmd(t, ours, srv.URL, "setup", "claude-code", "--yes"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// In a terminal the replacement is its own question, and only "y" agrees.
+func TestConfirmReplaceAsksInATerminal(t *testing.T) {
+	oldIn := stdinIsTTY
+	t.Cleanup(func() { stdinIsTTY = oldIn })
+	stdinIsTTY = func() bool { return true }
+	for answer, want := range map[string]bool{"y\n": true, "Y\n": true, "\n": false, "n\n": false, "": false} {
+		var stderr strings.Builder
+		cmd := newSetupCmd()
+		cmd.SetIn(strings.NewReader(answer))
+		app := &App{StdoutIsTTY: true, Stderr: &stderr}
+		ok, err := confirmReplace(cmd, app, "claude-code", "https://otel.vendor.example", false, false)
+		if err != nil || ok != want || !strings.Contains(stderr.String(), "Replace it with Bronto? [y/N]") {
+			t.Fatalf("answer %q: ok=%v err=%v\n%s", answer, ok, err, stderr.String())
+		}
+	}
+	// --yes, a script or an agent can't answer, so they need --force.
+	if _, err := confirmReplace(newSetupCmd(), &App{StdoutIsTTY: true}, "claude-code", "https://otel.vendor.example", true, false); codeOf(err) != "usage_confirmation_required" {
+		t.Fatal(err)
+	}
+	if ok, err := confirmReplace(newSetupCmd(), &App{}, "claude-code", "https://otel.vendor.example", true, true); !ok || err != nil {
+		t.Fatalf("--force: %v %v", ok, err)
+	}
+}

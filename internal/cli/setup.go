@@ -1,12 +1,15 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/bronto-community/bronto-cli/internal/clierr"
 	"github.com/spf13/cobra"
 )
 
@@ -41,6 +44,7 @@ func newSetupCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&yes, "yes", false, "apply the displayed plan without prompting")
 	cmd.Flags().BoolVar(&opts.rotate, "rotate-key", false, "replace the agent's telemetry key with a new one, even if it's still valid")
 	cmd.Flags().BoolVar(&opts.content, "content", false, "also send prompts and responses, and (Claude Code) tool details and output, never raw API bodies; --content=false stops it (default: ask in a terminal, keep the current choice on a rerun)")
+	cmd.Flags().BoolVar(&opts.force, "force", false, "replace telemetry the agent sends to another vendor now (never an administrator's managed settings or a collector)")
 
 	var removeName string
 	var removeYes bool
@@ -103,6 +107,9 @@ func runSetup(cmd *cobra.Command, agent, name string, yes bool, opts telemetryOp
 	plan := changePlan{Changes: append([]fileChange{m.Change}, t.Changes...)}
 	ok, err := plan.Confirm(cmd, app, yes)
 	if err != nil || !ok {
+		return err
+	}
+	if ok, err := confirmReplace(cmd, app, agent, t.replaces, yes, opts.force); err != nil || !ok {
 		return err
 	}
 	if err := m.apply(cmd.Context()); err != nil {
@@ -203,6 +210,31 @@ func newSetupStatusCmd() *cobra.Command {
 			return onboardingOutput(app, states, strings.Join(lines, "\n"))
 		},
 	}
+}
+
+// confirmReplace asks, on its own, before setup stops telemetry the agent
+// sends to another vendor: in a terminal a question that defaults to no,
+// and without one (--yes, a script, an agent) a refusal unless --force.
+func confirmReplace(cmd *cobra.Command, app *App, agent, replaces string, yes, force bool) (bool, error) {
+	if replaces == "" || force {
+		return true, nil
+	}
+	hint := "To keep it, send to both: point an OpenTelemetry collector at " + replaces + " and Bronto, and setup leaves the agent's settings alone. To switch to Bronto, rerun with --force."
+	if yes || !app.StdoutIsTTY || !stdinIsTTY() {
+		return false, clierr.New("usage_confirmation_required", agent+" sends telemetry to "+replaces+" now, and this would replace it").WithHint(hint)
+	}
+	if _, err := fmt.Fprintf(app.Stderr, "%s sends telemetry to %s now. Replace it with Bronto? [y/N]: ", agent, replaces); err != nil {
+		return false, err
+	}
+	line, err := readLine(cmd.InOrStdin())
+	if err != nil && !errors.Is(err, io.EOF) {
+		return false, err
+	}
+	if !strings.EqualFold(strings.TrimSpace(line), "y") {
+		app.Notef("Nothing changed. %s\n", hint)
+		return false, nil
+	}
+	return true, nil
 }
 
 // scopeRank is how an agent's settings override one another, lowest first:

@@ -32,6 +32,7 @@ bronto setup <command> [flags]
 | Flag | Short | Type | Default | Description |
 | --- | --- | --- | --- | --- |
 | `--content` |  | bool |  | also send prompts and responses, and (Claude Code) tool details and output, never raw API bodies; --content=false stops it (default: ask in a terminal, keep the current choice on a rerun) |
+| `--force` |  | bool |  | replace telemetry the agent sends to another vendor now (never an administrator's managed settings or a collector) |
 | `--name` |  | string |  | MCP server name (default from the MCP URL, e.g. bronto-eu) |
 | `--rotate-key` |  | bool |  | replace the agent's telemetry key with a new one, even if it's still valid |
 | `--yes` |  | bool |  | apply the displayed plan without prompting |

@@ -24,11 +24,14 @@ const cursorTelemetryNote = "Cursor has no local telemetry settings; Cursor Ente
 
 // telemetryOptions: remove Bronto's settings; rotate the key even if valid;
 // content also sends prompts, tool input and output and API bodies.
-type telemetryOptions struct{ remove, rotate, content, contentSet bool }
+type telemetryOptions struct{ remove, rotate, content, contentSet, force bool }
 
 // telemetryChange is a planned telemetry add or remove: show Changes, then apply.
 type telemetryChange struct {
 	agent, endpoint string
+	// replaces is the other vendor's endpoint the agent sends to now, which
+	// this change stops: it needs --force or a yes to its own question.
+	replaces        string
 	remove, content bool
 	helper          bool         // the agent reads its key through bronto setup headers
 	file            *plannedFile // nil when there's nothing to write
@@ -204,6 +207,12 @@ func planTelemetry(cmd *cobra.Command, app *App, agent string, o telemetryOption
 			elsewhere = true
 			c.Note += " Telemetry is also set in " + v.Source + "; the agent ignores exporter settings there."
 		}
+	}
+	// The agent sends to another vendor now (from its settings or the shell):
+	// this plan stops that, so it is asked about on its own.
+	if state, endpoint, _ := telemetryState(agent, findings); state == "other" {
+		t.replaces = endpoint
+		c.Note += " This stops the agent's telemetry to " + endpoint + "; replacing it needs --force, or a yes when asked."
 	}
 	if agent == "codex" {
 		c.Note += " " + codexLogsWarning
