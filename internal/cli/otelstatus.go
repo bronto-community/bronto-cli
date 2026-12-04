@@ -152,7 +152,7 @@ func detectClaude(path, scope string, b []byte) ([]otelFinding, error) {
 	}
 	return out, nil
 }
-func detectCodex(path string, b []byte) ([]otelFinding, error) {
+func detectCodex(path, scope string, b []byte) ([]otelFinding, error) {
 	var doc map[string]any
 	if err := toml.Unmarshal(b, &doc); err != nil {
 		return nil, clierr.New("config_parse_error", path+": invalid TOML")
@@ -162,7 +162,7 @@ func detectCodex(path string, b []byte) ([]otelFinding, error) {
 	walk = func(name string, v any) {
 		if m, ok := v.(map[string]any); ok {
 			if strings.Contains(name, "headers") {
-				out = append(out, finding(path, "user", name, "redacted"))
+				out = append(out, finding(path, scope, name, "redacted"))
 				return
 			}
 			var keys []string
@@ -175,12 +175,12 @@ func detectCodex(path string, b []byte) ([]otelFinding, error) {
 			}
 			return
 		}
-		out = append(out, finding(path, "user", name, fmt.Sprint(v)))
+		out = append(out, finding(path, scope, name, fmt.Sprint(v)))
 	}
 	if v, ok := doc["otel"]; ok {
 		walk("otel", v)
 		if ot, ok := v.(map[string]any); ok && ot["exporter"] != nil && ot["exporter"] != "none" {
-			out = append(out, otelFinding{path, "user", "tool-details", codexLogsWarning, "warning"})
+			out = append(out, otelFinding{path, scope, "tool-details", codexLogsWarning, "warning"})
 		}
 	}
 	return out, nil
@@ -197,13 +197,13 @@ func managedSettingsPath(goos string) string {
 		return "/etc/claude-code/managed-settings.json"
 	}
 }
-func otelSources(home, work, override, pshome, goos, agent string) []otelSource {
+func otelSources(home, work, override, goos, agent string) []otelSource {
 	var out []otelSource
 	for _, p := range []string{".zshrc", ".zprofile", ".bashrc", ".bash_profile", ".profile", ".config/fish/config.fish"} {
 		out = append(out, otelSource{filepath.Join(home, filepath.FromSlash(p)), "shell", "shell"})
 	}
 	if goos == "windows" {
-		for _, dir := range []string{filepath.Join(home, "Documents", "PowerShell"), filepath.Join(home, "Documents", "WindowsPowerShell"), pshome} {
+		for _, dir := range []string{filepath.Join(home, "Documents", "PowerShell"), filepath.Join(home, "Documents", "WindowsPowerShell")} {
 			if dir != "" {
 				for _, p := range []string{"profile.ps1", "Microsoft.PowerShell_profile.ps1"} {
 					out = append(out, otelSource{filepath.Join(dir, p), "shell", "shell"})
@@ -227,9 +227,9 @@ func otelSources(home, work, override, pshome, goos, agent string) []otelSource 
 	}
 	return out
 }
-func inspectOTel(home, work, override, pshome, goos, agent string, env map[string]string, read func(string) ([]byte, error), probe func(string) bool) []otelFinding {
+func inspectOTel(home, work, override, goos, agent string, env map[string]string, read func(string) ([]byte, error), probe func(string) bool) []otelFinding {
 	out := detectOTelEnv("environment", "environment", env)
-	sources := otelSources(home, work, override, pshome, goos, agent)
+	sources := otelSources(home, work, override, goos, agent)
 	if goos == "windows" {
 		sources = append(sources, windowsProfileSources(env)...)
 	}
@@ -249,7 +249,7 @@ func inspectOTel(home, work, override, pshome, goos, agent string, env map[strin
 		case "json":
 			f, err = detectClaude(s.Path, s.Scope, b)
 		case "toml":
-			f, err = detectCodex(s.Path, b)
+			f, err = detectCodex(s.Path, s.Scope, b)
 		}
 		if err != nil {
 			out = append(out, otelFinding{s.Path, s.Scope, "parse error", err.Error(), "error"})
@@ -292,7 +292,7 @@ func currentOTel(agent string) ([]otelFinding, error) {
 		k, v, _ := strings.Cut(e, "=")
 		env[k] = v
 	}
-	out := inspectOTel(home, work, agentHomeOverride(agent), "", runtime.GOOS, agent, env, os.ReadFile, collectorListening)
+	out := inspectOTel(home, work, agentHomeOverride(agent), runtime.GOOS, agent, env, os.ReadFile, collectorListening)
 	return append(out, persistedOTelEnv()...), nil
 }
 

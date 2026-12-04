@@ -41,7 +41,7 @@ func TestOTelDetectors(t *testing.T) {
 			t.Fatal(string(b))
 		}
 	}
-	f, err := detectCodex("config", []byte("[otel]\nlog_user_prompt = true\n[otel.exporter.otlp-http]\nendpoint='https://vendor'\n[otel.exporter.otlp-http.headers]\nAuthorization='secret'\n"))
+	f, err := detectCodex("config", "user", []byte("[otel]\nlog_user_prompt = true\n[otel.exporter.otlp-http]\nendpoint='https://vendor'\n[otel.exporter.otlp-http.headers]\nAuthorization='secret'\n"))
 	if err != nil || len(f) != 4 || f[3].Value != codexLogsWarning {
 		t.Fatalf("%+v", f)
 	}
@@ -52,7 +52,7 @@ func TestOTelDetectors(t *testing.T) {
 }
 func TestOTelPaths(t *testing.T) {
 	for _, goos := range []string{"darwin", "linux", "windows"} {
-		p := otelSources("/home/test", "/work", "", "", goos, "claude-code")
+		p := otelSources("/home/test", "/work", "", goos, "claude-code")
 		managed := false
 		shell := 0
 		for _, s := range p {
@@ -69,14 +69,43 @@ func TestOTelPaths(t *testing.T) {
 	}
 }
 func TestOTelReadAndProbe(t *testing.T) {
-	f := inspectOTel("h", "w", "", "", "linux", "codex", nil, func(string) ([]byte, error) { return nil, nil }, func(addr string) bool { return addr == "127.0.0.1:4318" })
+	f := inspectOTel("h", "w", "", "linux", "codex", nil, func(string) ([]byte, error) { return nil, nil }, func(addr string) bool { return addr == "127.0.0.1:4318" })
 	if len(f) != 2 || f[0].Value != "not listening" || f[1].Value != "listening" {
 		t.Fatalf("%+v", f)
 	}
 }
 
+// An administrator's Codex telemetry is managed: setup must leave it alone and
+// status must say so, not report it as the user's own settings.
+func TestCodexManagedTelemetryKeepsItsScope(t *testing.T) {
+	managed := []byte("[otel.exporter.otlp-http]\nendpoint='https://otel.example.com'\n")
+	for _, path := range []string{"/etc/codex/requirements.toml", "/etc/codex/managed_config.toml"} {
+		f := inspectOTel("home", "work", "", "linux", "codex", nil, func(p string) ([]byte, error) {
+			if p == path {
+				return managed, nil
+			}
+			return nil, os.ErrNotExist
+		}, func(string) bool { return false })
+		if got := otelAddPolicy(f); got != "managed" {
+			t.Fatalf("%s: policy %q, findings %+v", path, got, f)
+		}
+		if state, _, _ := telemetryState("codex", f); state != "managed" {
+			t.Fatalf("%s: state %q", path, state)
+		}
+	}
+	user := inspectOTel("home", "work", "", "linux", "codex", nil, func(p string) ([]byte, error) {
+		if strings.HasSuffix(p, "/.codex/config.toml") {
+			return managed, nil
+		}
+		return nil, os.ErrNotExist
+	}, func(string) bool { return false })
+	if got := otelAddPolicy(user); got != "configure" {
+		t.Fatalf("user config: policy %q", got)
+	}
+}
+
 func TestStatusReadAndParseErrorsContinue(t *testing.T) {
-	f := inspectOTel("home", "work", "", "", "linux", "claude-code", nil, func(path string) ([]byte, error) {
+	f := inspectOTel("home", "work", "", "linux", "claude-code", nil, func(path string) ([]byte, error) {
 		if strings.HasSuffix(path, ".zshrc") {
 			return nil, os.ErrPermission
 		}
@@ -136,9 +165,60 @@ func TestWindowsAdditionalProfiles(t *testing.T) {
 
 // Detection reads the settings file setup writes, $CLAUDE_CONFIG_DIR included.
 func TestOTelSourcesFollowClaudeConfigDir(t *testing.T) {
-	for _, s := range otelSources("/home/test", "/work", "/custom", "", "linux", "claude-code") {
+	for _, s := range otelSources("/home/test", "/work", "/custom", "linux", "claude-code") {
 		if s.Scope == "user" && s.Path != filepath.Join("/custom", "settings.json") {
 			t.Fatalf("user settings read from %s", s.Path)
 		}
+	}
+}
+
+// status reports where the agent actually sends telemetry: the settings that
+// take precedence, not whichever file mentions Bronto.
+func TestTelemetryStateFollowsPrecedence(t *testing.T) {
+	const bronto = "https://ingestion.eu.bronto.io"
+	const vendor = "https://otel.vendor.example"
+	shell := detectShell(".zshrc", []byte("export CLAUDE_CODE_ENABLE_TELEMETRY=1\nexport OTEL_EXPORTER_OTLP_ENDPOINT="+bronto+"\n"))
+	claude := func(scope, endpoint string, extra ...string) []otelFinding {
+		t.Helper()
+		env := `"CLAUDE_CODE_ENABLE_TELEMETRY":"1","OTEL_EXPORTER_OTLP_ENDPOINT":"` + endpoint + `"`
+		for _, e := range extra {
+			env += "," + e
+		}
+		f, err := detectClaude(scope+".json", scope, []byte(`{"env":{`+env+`}}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	cat := func(parts ...[]otelFinding) []otelFinding {
+		var out []otelFinding
+		for _, p := range parts {
+			out = append(out, p...)
+		}
+		return out
+	}
+	cases := []struct {
+		name, want string
+		findings   []otelFinding
+	}{
+		{"user settings override the shell", "other", cat(shell, claude("user", vendor))},
+		{"the shell alone", "bronto", shell},
+		{"a project's exporter settings are ignored", "bronto", cat(claude("user", bronto), claude("project", vendor))},
+		{"local overrides user", "other", cat(claude("user", bronto), claude("local", vendor))},
+		{"a per-signal logs endpoint beats the general one", "other", claude("user", bronto, `"OTEL_EXPORTER_OTLP_LOGS_ENDPOINT":"`+vendor+`"`)},
+		{"telemetry switched off", "off", cat(claude("user", bronto), claude("local", bronto, `"CLAUDE_CODE_ENABLE_TELEMETRY":"0"`))},
+		{"every exporter none", "off", claude("user", bronto, `"OTEL_LOGS_EXPORTER":"none"`, `"OTEL_METRICS_EXPORTER":"none"`, `"OTEL_TRACES_EXPORTER":"none"`)},
+	}
+	for _, c := range cases {
+		if got, _, _ := telemetryState("claude-code", c.findings); got != c.want {
+			t.Errorf("%s: got %s, want %s", c.name, got, c.want)
+		}
+	}
+	codex, err := detectCodex("config.toml", "user", []byte("[otel.exporter.otlp-http]\nendpoint='"+vendor+"/v1/logs'\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _, _ := telemetryState("codex", cat(shell, codex)); got != "other" {
+		t.Errorf("codex config over a Bronto shell export: got %s", got)
 	}
 }

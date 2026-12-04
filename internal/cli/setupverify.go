@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bronto-community/bronto-cli/internal/api"
 	"github.com/bronto-community/bronto-cli/internal/bronto"
 	"github.com/bronto-community/bronto-cli/internal/clierr"
 	"github.com/bronto-community/bronto-cli/internal/timerange"
@@ -62,6 +63,12 @@ func newSetupVerifyCmd() *cobra.Command {
 			app, err := NewApp(cmd)
 			if err != nil {
 				return err
+			}
+			// Verifying is sending: there is no plan to show, and the headers
+			// helper would already read the key.
+			if app.DryRun {
+				return clierr.New("usage_invalid_flags", "setup verify does not support --dry-run").
+					WithHint("Rerun without --dry-run to send a test record and search for it.")
 			}
 			return runVerify(cmd.Context(), app, args[0], timeout)
 		},
@@ -293,7 +300,8 @@ func sendVerifyRecord(ctx context.Context, e agentExportSettings, id string) (in
 		req.Header.Set(k, v)
 	}
 	req.Header.Set("Content-Type", "application/x-protobuf")
-	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+	// The key is a custom header, which net/http keeps on a redirect to another host.
+	resp, err := (&http.Client{Timeout: 30 * time.Second, CheckRedirect: api.RefuseCrossHostRedirect}).Do(req)
 	if err != nil {
 		return 0, clierr.New("network_error", "couldn't reach "+safeEndpoint(e.url)+": "+err.Error())
 	}

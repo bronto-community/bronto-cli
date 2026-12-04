@@ -37,6 +37,18 @@ type otelEdit struct {
 	remove, content, helper bool
 }
 
+// ours is whether an exporter endpoint is one setup writes: a Bronto
+// ingestion host, or the configured ingestion endpoint (a custom ingest_url)
+// and its per-signal paths.
+func (e otelEdit) ours(raw string) bool {
+	if classifyEndpoint(raw) == "bronto" {
+		return true
+	}
+	base := strings.TrimRight(e.endpoint, "/")
+	raw = strings.TrimRight(raw, "/")
+	return base != "" && (raw == base || strings.HasPrefix(raw, base+"/"))
+}
+
 // editTelemetry sends all signals, and prompts, responses and tool content
 // only with content. It never writes files, and keeps unrelated JSON fields /
 // TOML tables and unknown OTel settings.
@@ -55,12 +67,12 @@ func editTelemetry(old []byte, e otelEdit) ([]byte, error) {
 		}
 	}
 	if e.remove {
-		owned := classifyEndpoint(env["OTEL_EXPORTER_OTLP_ENDPOINT"]) == "bronto"
+		owned := e.ours(env["OTEL_EXPORTER_OTLP_ENDPOINT"])
 		other := false
 		for _, signal := range otelSignals {
 			k := "OTEL_EXPORTER_OTLP_" + signal + "_ENDPOINT"
 			if v := env[k]; v != "" {
-				if classifyEndpoint(v) == "bronto" {
+				if e.ours(v) {
 					delete(env, k)
 					delete(env, "OTEL_EXPORTER_OTLP_"+signal+"_HEADERS")
 					delete(env, "OTEL_EXPORTER_OTLP_"+signal+"_PROTOCOL")
@@ -169,7 +181,7 @@ func editCodexTelemetry(old []byte, e otelEdit) ([]byte, error) {
 	if e.remove {
 		removed := false
 		for _, k := range otelExporters {
-			if classifyEndpoint(exporterEndpoint(ot[k])) == "bronto" {
+			if e.ours(exporterEndpoint(ot[k])) {
 				delete(ot, k)
 				removed = true
 			}
@@ -210,7 +222,9 @@ func editCodexTelemetry(old []byte, e otelEdit) ([]byte, error) {
 			}
 			ot["headers_helper"] = helper
 			headers = nil // the helper supplies them, key included
-		} else if ourHelper() {
+		} else {
+			// Any helper's headers would override the key written below, ours
+			// or another vendor's.
 			delete(ot, "headers_helper")
 		}
 		for i, k := range otelExporters {

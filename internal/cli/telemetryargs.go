@@ -76,6 +76,7 @@ var flagClasses = map[string]argClass{
 	"window":        argValue,
 
 	"bucket":     argName, // S3 bucket name
+	"config-dir": argName, // local path
 	"download":   argName, // local path
 	"exclude":    argName, // regex
 	"filename":   argName, // local path

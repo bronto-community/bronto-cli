@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -50,11 +51,13 @@ func runSetupCmd(t *testing.T, home, baseURL string, args ...string) (string, er
 		}
 		b, _ := os.ReadFile(path) // #nosec G304 -- test temp dir
 		if agent == "codex" {
-			return detectCodex(path, b)
+			return detectCodex(path, "user", b)
 		}
 		return detectClaude(path, "user", b)
 	}
-	return runMCP(t, home, map[string]string{"BRONTO_BASE_URL": baseURL, "BRONTO_API_KEY": "test", "BRONTO_INGEST_URL": "", "BRONTO_CONFIG_DIR": t.TempDir()}, args...)
+	// One config dir per home: setup writes it into the headers helper, so a
+	// rerun against the same home must see the same one.
+	return runMCP(t, home, map[string]string{"BRONTO_BASE_URL": baseURL, "BRONTO_API_KEY": "test", "BRONTO_INGEST_URL": "", "BRONTO_CONFIG_DIR": filepath.Join(home, ".bronto-config")}, args...)
 }
 
 func TestSetupAddRerunRemove(t *testing.T) {

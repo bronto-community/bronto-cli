@@ -102,6 +102,14 @@ func TestSetupVerify(t *testing.T) {
 			}
 		}
 	})
+	t.Run("dry run sends nothing", func(t *testing.T) {
+		srv, got := fakeIngestSearch(t, "codex", "codex_cli_rs", true)
+		home := t.TempDir()
+		writeCodexOTel(t, home, srv.URL, "good")
+		if out, err := runSetupCmd(t, home, srv.URL, "setup", "verify", "codex", "--dry-run"); codeOf(err) != "usage_invalid_flags" || len(*got) != 0 {
+			t.Fatalf("%v, %d records sent\n%s", err, len(*got), out)
+		}
+	})
 	t.Run("misrouted", func(t *testing.T) {
 		srv, _ := fakeIngestSearch(t, "default", "codex_cli_rs", true)
 		home := t.TempDir()
@@ -244,5 +252,28 @@ func TestVerifyEnvHeaderConflict(t *testing.T) {
 	env = map[string]string{"OTEL_EXPORTER_OTLP_HEADERS": "authorization=Bearer x"}
 	if err := envHeaderConflict(func(k string) string { return env[k] }); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The telemetry key is a custom header, which net/http keeps when it follows a
+// redirect to another host: verify must not carry it there.
+func TestVerifyRecordRefusesCrossHostRedirect(t *testing.T) {
+	leaked := false
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("x-bronto-api-key") != "" {
+			leaked = true
+		}
+	}))
+	defer other.Close()
+	ingest := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL+"/v1/logs", http.StatusTemporaryRedirect)
+	}))
+	defer ingest.Close()
+	_, err := sendVerifyRecord(t.Context(), agentExportSettings{
+		url:     ingest.URL + "/v1/logs",
+		headers: map[string]string{"x-bronto-api-key": "secret"},
+	}, "id")
+	if err == nil || leaked {
+		t.Fatalf("err %v, key sent to the other host: %v", err, leaked)
 	}
 }

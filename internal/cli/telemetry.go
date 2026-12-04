@@ -77,7 +77,9 @@ func planTelemetry(cmd *cobra.Command, app *App, agent string, o telemetryOption
 	}
 	if remove {
 		t.file, err = prepareFileChange(fileChange{File: path, Action: "remove", Before: "Bronto telemetry settings", After: "removed; other settings kept", Note: "The API key is left to expire."},
-			configValidator(agent), func(b []byte) ([]byte, error) { return editTelemetry(b, otelEdit{agent: agent, remove: true}) })
+			configValidator(agent), func(b []byte) ([]byte, error) {
+				return editTelemetry(b, otelEdit{agent: agent, endpoint: t.endpoint, remove: true})
+			})
 		if err != nil {
 			return nil, err
 		}

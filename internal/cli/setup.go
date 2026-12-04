@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -187,7 +188,7 @@ func newSetupStatusCmd() *cobra.Command {
 					if err != nil {
 						s.Error = err.Error()
 					}
-					s.Telemetry, s.TelemetryEndpoint, s.TelemetrySource = telemetryState(findings)
+					s.Telemetry, s.TelemetryEndpoint, s.TelemetrySource = telemetryState(agent, findings)
 				}
 				states = append(states, s)
 				line := fmt.Sprintf("%-12s MCP: %s %s %s\n%-12s telemetry: %s %s", agent, strings.ReplaceAll(s.MCP, "_", " "), s.MCPName, s.MCPURL, "", s.Telemetry, s.TelemetryEndpoint)
@@ -204,19 +205,78 @@ func newSetupStatusCmd() *cobra.Command {
 	}
 }
 
-// telemetryState is where an agent's telemetry goes, most authoritative first.
-func telemetryState(findings []otelFinding) (state, endpoint, source string) {
-	for _, want := range []string{"managed", "bronto", "vendor", "collector"} {
-		for _, f := range findings {
-			if want == "managed" && f.Scope == "managed" {
-				return "managed", "", f.Source
+// scopeRank is how an agent's settings override one another, lowest first:
+// the shell it starts from, then its settings files (project over user, a
+// local file over both), then an administrator's.
+var scopeRank = map[string]int{"shell": 0, "environment": 1, "user": 2, "project": 3, "local": 4, "managed": 5}
+
+// effectiveSettings keeps, for each setting, the finding the agent uses.
+// Claude Code ignores exporter settings in a project's .claude/settings.json,
+// so a repository can't redirect your telemetry.
+func effectiveSettings(agent string, findings []otelFinding) map[string]otelFinding {
+	out := map[string]otelFinding{}
+	for _, f := range findings {
+		r, ok := scopeRank[f.Scope]
+		if !ok || f.Class == "warning" || f.Class == "error" || agent == "claude-code" && f.Scope == "project" {
+			continue
+		}
+		if cur, seen := out[f.Name]; !seen || r >= scopeRank[cur.Scope] {
+			out[f.Name] = f
+		}
+	}
+	return out
+}
+
+// The settings that name where telemetry goes, logs first. Claude Code reads
+// OTEL_* variables; Codex its [otel] tables, which win over any OTEL_* export.
+var (
+	otelVariableDestinations = []string{
+		"OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", "OTEL_EXPORTER_OTLP_ENDPOINT",
+		"OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+	}
+	codexTableDestinations = []string{
+		"otel.exporter.otlp-http.endpoint", "otel.exporter.otlp-grpc.endpoint",
+		"otel.metrics_exporter.otlp-http.endpoint", "otel.metrics_exporter.otlp-grpc.endpoint",
+		"otel.trace_exporter.otlp-http.endpoint", "otel.trace_exporter.otlp-grpc.endpoint",
+	}
+)
+
+func destinationSettings(agent string) []string {
+	if agent == "codex" {
+		return append(slices.Clone(codexTableDestinations), otelVariableDestinations...)
+	}
+	return otelVariableDestinations
+}
+
+// telemetryState is where an agent's telemetry goes: an administrator's
+// settings if there are any, else the destination the settings that take
+// precedence name, and off when they switch exporting off.
+func telemetryState(agent string, findings []otelFinding) (state, endpoint, source string) {
+	for _, f := range findings {
+		if f.Scope == "managed" {
+			return "managed", "", f.Source
+		}
+	}
+	eff := effectiveSettings(agent, findings)
+	switched := func(name, want string) bool { f, ok := eff[name]; return ok && f.Value == want }
+	off := agent == "claude-code" && !switched("CLAUDE_CODE_ENABLE_TELEMETRY", "1") ||
+		switched("OTEL_LOGS_EXPORTER", "none") && switched("OTEL_METRICS_EXPORTER", "none") && switched("OTEL_TRACES_EXPORTER", "none")
+	if !off {
+		for _, name := range destinationSettings(agent) {
+			f, ok := eff[name]
+			if !ok || f.Class == "none" {
+				continue
 			}
-			if f.Class == want {
-				if want == "vendor" {
-					want = "other"
-				}
-				return want, safeEndpoint(f.Value), f.Source
+			state = map[string]string{"bronto": "bronto", "collector": "collector"}[f.Class]
+			if state == "" {
+				state = "other"
 			}
+			return state, safeEndpoint(f.Value), f.Source
+		}
+	}
+	for _, f := range findings {
+		if f.Scope == "listener" && f.Class == "collector" {
+			return "collector", "", f.Source
 		}
 	}
 	return "off", "", ""

@@ -51,23 +51,56 @@ var brontoExecutable = os.Executable
 
 func headersHelperArgs(agent string) string { return " setup headers " + agent }
 
+// configDirFlag tells the helper where the credentials file is when setup ran
+// with BRONTO_CONFIG_DIR: the agent that runs the helper doesn't inherit it.
+const configDirFlag = " --config-dir "
+
+// helperGOOS is the platform whose shell runs the helper; a var for tests.
+var helperGOOS = runtime.GOOS
+
+// quoteHelperWord quotes one word of the helper command for the shell the
+// agent runs it with: always, so no character in a path is read as syntax.
+func quoteHelperWord(s, what string) (string, error) {
+	if helperGOOS == "windows" {
+		// cmd.exe drops ^ and expands %NAME% even inside double quotes.
+		if strings.ContainsAny(s, "^%\"") {
+			return "", clierr.New("config_io_error", "the "+what+" path contains ^, % or \", which the Windows headers helper cannot use safely").
+				WithHint("Move it to a path without these characters and rerun setup.")
+		}
+		return `"` + s + `"`, nil
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'"'"'`) + "'", nil
+}
+
 func headersHelperCommand(agent string) (string, error) {
 	exe, err := brontoExecutable()
 	if err != nil {
 		return "", clierr.New("config_io_error", "could not find the bronto executable for the headers helper: "+err.Error())
 	}
-	if runtime.GOOS == "windows" {
-		if strings.ContainsAny(exe, " &()") {
-			exe = `"` + exe + `"`
-		}
-	} else if strings.ContainsAny(exe, " \t$`\"';&()\\") {
-		exe = "'" + strings.ReplaceAll(exe, "'", `'"'"'`) + "'"
+	cmd, err := quoteHelperWord(exe, "bronto executable")
+	if err != nil {
+		return "", err
 	}
-	return exe + headersHelperArgs(agent), nil
+	cmd += headersHelperArgs(agent)
+	if dir := os.Getenv("BRONTO_CONFIG_DIR"); dir != "" {
+		if abs, err := filepath.Abs(dir); err == nil {
+			dir = abs
+		}
+		q, err := quoteHelperWord(dir, "BRONTO_CONFIG_DIR")
+		if err != nil {
+			return "", err
+		}
+		cmd += configDirFlag + q
+	}
+	return cmd, nil
 }
 
 func isOurHeadersHelper(s, agent string) bool {
-	return strings.HasSuffix(strings.TrimSpace(s), headersHelperArgs(agent))
+	s = strings.TrimSpace(s)
+	if before, _, ok := strings.Cut(s, configDirFlag); ok {
+		s = before
+	}
+	return strings.HasSuffix(s, headersHelperArgs(agent))
 }
 
 // codexHeadersHelperSince is the first Codex with [otel].headers_helper.
@@ -130,12 +163,19 @@ func versionLess(a, b [3]int) bool {
 
 // newSetupHeadersCmd prints an agent's export headers for its headers helper.
 func newSetupHeadersCmd() *cobra.Command {
-	return &cobra.Command{
+	var configDir string
+	cmd := &cobra.Command{
 		Use:    "headers <agent>",
 		Short:  "Print an agent's telemetry headers from the OS keychain (run by the agent's headers helper)",
 		Hidden: true,
 		Args:   cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if configDir != "" {
+				// The credentials file setup used; the keychain doesn't need it.
+				if err := os.Setenv("BRONTO_CONFIG_DIR", configDir); err != nil {
+					return err
+				}
+			}
 			key, err := otelKeyLoad(args[0])
 			if err != nil || key == "" {
 				return clierr.New("auth_key_unavailable", "no stored telemetry key for "+args[0]).WithHint("Run: bronto setup " + args[0])
@@ -145,6 +185,8 @@ func newSetupHeadersCmd() *cobra.Command {
 			return err
 		},
 	}
+	cmd.Flags().StringVar(&configDir, "config-dir", "", "the directory setup stored the key's fallback credentials file under (BRONTO_CONFIG_DIR)")
+	return cmd
 }
 
 type otelKeyPlan struct {

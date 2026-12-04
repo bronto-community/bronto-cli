@@ -93,6 +93,44 @@ func TestCodexHeadersHelper(t *testing.T) {
 	}
 }
 
+// Setup pointed at a custom ingest_url writes exporters for that host, which
+// isn't a Bronto hostname: remove must still take them out (an older Codex
+// would otherwise keep exporting with the key in the file), and only them.
+func TestRemoveTakesOutCustomEndpointExporters(t *testing.T) {
+	clear(fakeKeychain)
+	fakeKeychain["claude-code"] = "test-secret"
+	const custom = "https://otel.internal.example/ingest"
+	for _, agent := range []string{"claude-code", "codex"} {
+		add := addEdit(agent, "test-secret", false)
+		add.endpoint = custom
+		next, err := editTelemetry(nil, add)
+		if err != nil || !strings.Contains(string(next), custom) {
+			t.Fatalf("%s: %s %v", agent, next, err)
+		}
+		removed, err := editTelemetry(next, otelEdit{agent: agent, endpoint: custom, remove: true})
+		if err != nil || strings.Contains(string(removed), custom) || strings.Contains(string(removed), "test-secret") {
+			t.Fatalf("%s: %s %v", agent, removed, err)
+		}
+		// A lookalike host is someone else's.
+		other := addEdit(agent, "test-secret", false)
+		other.endpoint = custom + "-other"
+		kept, _ := editTelemetry(nil, other)
+		if again, _ := editTelemetry(kept, otelEdit{agent: agent, endpoint: custom, remove: true}); !strings.Contains(string(again), custom+"-other") {
+			t.Fatalf("%s removed another endpoint: %s", agent, again)
+		}
+	}
+}
+
+// With the key in the file, any headers helper left in place would override
+// it (Codex runs the helper when it supports one), so another vendor's goes too.
+func TestCodexStaticHeadersDropAnotherHelper(t *testing.T) {
+	old := []byte("[otel]\nheaders_helper = '/opt/vendor/print-headers'\n")
+	next, err := editTelemetry(old, addEdit("codex", "test-secret", false))
+	if err != nil || strings.Contains(string(next), "headers_helper") || !strings.Contains(string(next), "test-secret") {
+		t.Fatalf("%s %v", next, err)
+	}
+}
+
 func TestTelemetryPreservesOtherVendor(t *testing.T) {
 	for _, agent := range []string{"claude-code", "codex"} {
 		old := []byte(`{"env":{"OTEL_EXPORTER_OTLP_ENDPOINT":"https://vendor","OTEL_EXPORTER_OTLP_HEADERS":"secret"}}`)
@@ -208,7 +246,7 @@ func TestCodexContentSwitches(t *testing.T) {
 }
 
 func TestCodexManagedConfigIsASource(t *testing.T) {
-	for _, s := range otelSources("/home/u", "/work", "", "", "linux", "codex") {
+	for _, s := range otelSources("/home/u", "/work", "", "linux", "codex") {
 		if s.Scope == "managed" && s.Path == "/etc/codex/requirements.toml" {
 			return
 		}
