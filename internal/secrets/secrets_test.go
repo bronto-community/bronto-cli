@@ -1,10 +1,13 @@
 package secrets
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sync"
@@ -315,4 +318,100 @@ func TestLockProfileProceedsUnlockedAfterTheWait(t *testing.T) {
 	if _, err := LockProfile(ctx, "p"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want context.Canceled", err)
 	}
+}
+
+// A holder's worst case under the profile lock (all its network calls, plus
+// a wait for the credentials file) must stay well below how long waiters
+// wait, or a waiter proceeds unlocked while the holder is still refreshing.
+func TestProfileLockOutwaitsAHolder(t *testing.T) {
+	if hold := LockedNetworkBudget + credentialsLockWait; hold+5*time.Second > ProfileLockWait {
+		t.Fatalf("holder may hold %v, waiters wait %v: want at least 5s of headroom", hold, ProfileLockWait)
+	}
+	if lockWait != ProfileLockWait {
+		t.Fatalf("lockWait = %v, want ProfileLockWait", lockWait)
+	}
+}
+
+// Another process holding LockProfile for the same profile, under the same
+// BRONTO_CONFIG_DIR, blocks this one until it lets go; another profile's
+// lock is independent.
+func TestLockProfileAcrossProcesses(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("BRONTO_CONFIG_DIR", dir)
+	cmd := exec.Command(os.Args[0], "-test.run=^TestHelperHoldProfileLock$") // #nosec G204 -- the test binary itself
+	cmd.Env = append(os.Environ(), "SECRETS_HELPER_PROFILE=p")
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	release, err := cmd.StdinPipe() // the helper holds the lock until stdin closes
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = release.Close(); _ = cmd.Wait() })
+	sc := bufio.NewScanner(out)
+	for sc.Scan() && sc.Text() != "LOCKED" {
+	}
+	if sc.Err() != nil || sc.Text() != "LOCKED" {
+		t.Fatalf("helper never took the lock (last line %q, err %v)", sc.Text(), sc.Err())
+	}
+	go func() { _, _ = io.Copy(io.Discard, out) }()
+
+	old := lockWait
+	t.Cleanup(func() { lockWait = old })
+	lockWait = 300 * time.Millisecond
+
+	start := time.Now()
+	unlock, err := LockProfile(context.Background(), "p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock()
+	if elapsed := time.Since(start); elapsed < lockWait {
+		t.Fatalf("took the lock in %v while the helper held it; want a wait of %v", elapsed, lockWait)
+	}
+
+	lockWait = 10 * time.Second
+	start = time.Now()
+	unlock, err = LockProfile(context.Background(), "other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock()
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("another profile's lock waited %v for the helper", elapsed)
+	}
+
+	_ = release.Close()
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("helper: %v", err)
+	}
+	start = time.Now()
+	unlock, err = LockProfile(context.Background(), "p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock()
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("waited %v after the helper exited", elapsed)
+	}
+}
+
+// TestHelperHoldProfileLock is the child side of TestLockProfileAcrossProcesses.
+func TestHelperHoldProfileLock(t *testing.T) {
+	profile := os.Getenv("SECRETS_HELPER_PROFILE")
+	if profile == "" {
+		t.Skip("helper process only")
+	}
+	unlock, err := LockProfile(context.Background(), profile)
+	if err != nil {
+		os.Exit(2)
+	}
+	_, _ = os.Stdout.WriteString("LOCKED\n")
+	_, _ = io.Copy(io.Discard, os.Stdin) // hold until the parent closes stdin
+	unlock()
+	os.Exit(0)
 }

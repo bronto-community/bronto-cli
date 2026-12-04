@@ -1,12 +1,18 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/zalando/go-keyring"
 
 	"github.com/bronto-community/bronto-cli/internal/auth"
 	"github.com/bronto-community/bronto-cli/internal/secrets"
@@ -152,7 +158,8 @@ func TestCompletionAppBoundsAHeldSessionLock(t *testing.T) {
 	})
 	storeSession(t, expiredSession())
 
-	// Another goroutine holds the lock (the lock is per goroutine in-process).
+	// Another goroutine holds the lock: in-process, filelock serializes
+	// goroutines with a per-path semaphore, so it blocks this one too.
 	locked, release := make(chan struct{}), make(chan struct{})
 	held := make(chan struct{})
 	go func() {
@@ -184,5 +191,101 @@ func TestCompletionAppBoundsAHeldSessionLock(t *testing.T) {
 	}
 	if ok || app != nil {
 		t.Fatal("expected no App while the lock is held")
+	}
+}
+
+// A Cognito call that hangs under the profile lock is cut off at
+// lockedNetworkTimeout, so the lock is let go before other processes stop
+// waiting for it and refresh with the same refresh token.
+func TestRefreshUnderTheLockIsBounded(t *testing.T) {
+	browserLoginEnv(t)
+	stubVar(t, &lockedNetworkTimeout, 100*time.Millisecond)
+	stubVar(t, &newRefresher, func(auth.Endpoints) auth.Refresher {
+		return refresherFunc2(func(ctx context.Context, _, _ string) (*auth.Tokens, error) {
+			<-ctx.Done() // a Cognito that never answers
+			return nil, ctx.Err()
+		})
+	})
+	storeSession(t, expiredSession())
+
+	start := time.Now()
+	if _, err := staleSource(expiredSession()).Token(context.Background()); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want the locked-section deadline", err)
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("Token held the lock for %v", elapsed)
+	}
+}
+
+func TestLockedNetworkTimeoutIsBelowTheLockWait(t *testing.T) {
+	if lockedNetworkTimeout != secrets.LockedNetworkBudget || lockedNetworkTimeout >= secrets.ProfileLockWait {
+		t.Fatalf("lockedNetworkTimeout %v, budget %v, lock wait %v", lockedNetworkTimeout,
+			secrets.LockedNetworkBudget, secrets.ProfileLockWait)
+	}
+}
+
+// unsavableStore makes writes fail while reads still work: no keychain, and
+// a credentials file that can't be parsed, so the read-modify-write aborts.
+func unsavableStore(t *testing.T) {
+	t.Helper()
+	keyring.MockInitWithError(errors.New("no keychain"))
+	path := filepath.Join(os.Getenv("BRONTO_CONFIG_DIR"), "bronto", "credentials")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("not = [toml"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A refresh that can't be written back still serves this run: Cognito may
+// have rotated the refresh token, so dropping the refreshed session would
+// leave the run with a dead one.
+func TestTokenKeepsARefreshThatCouldNotBeSaved(t *testing.T) {
+	browserLoginEnv(t)
+	fresh := aliceTok("fresh")
+	stubVar(t, &newRefresher, func(auth.Endpoints) auth.Refresher {
+		return refresherFunc(func(_, _ string) (*auth.Tokens, error) {
+			return &auth.Tokens{IDToken: fresh, RefreshToken: "rt-rotated", ExpiresAt: time.Now().Add(time.Hour)}, nil
+		})
+	})
+	unsavableStore(t)
+
+	var warn bytes.Buffer
+	src := staleSource(expiredSession())
+	src.warn = &warn
+	tok, err := src.Token(context.Background())
+	if err != nil || tok != fresh {
+		t.Fatalf("token %q, err %v; want the refreshed token", tok, err)
+	}
+	if src.s.RefreshToken != "rt-rotated" {
+		t.Fatalf("refresh token %q, want the rotated one", src.s.RefreshToken)
+	}
+	if !strings.Contains(warn.String(), "could not save the refreshed session") {
+		t.Fatalf("warning %q", warn.String())
+	}
+}
+
+func TestLoadSessionKeepsARefreshThatCouldNotBeSaved(t *testing.T) {
+	browserLoginEnv(t)
+	fresh := aliceTok("fresh")
+	stubVar(t, &newRefresher, func(auth.Endpoints) auth.Refresher {
+		return refresherFunc(func(_, _ string) (*auth.Tokens, error) {
+			return &auth.Tokens{IDToken: fresh, RefreshToken: "rt-rotated", ExpiresAt: time.Now().Add(time.Hour)}, nil
+		})
+	})
+	enc, err := secrets.EncodeSession(expiredSession())
+	if err != nil {
+		t.Fatal(err)
+	}
+	unsavableStore(t)
+
+	var warn bytes.Buffer
+	s, err := loadSession(context.Background(), "default", enc, &warn)
+	if err != nil || s.IDToken != fresh || s.RefreshToken != "rt-rotated" {
+		t.Fatalf("session %+v, err %v; want the refreshed session", s, err)
+	}
+	if !strings.Contains(warn.String(), "could not save the refreshed session") {
+		t.Fatalf("warning %q", warn.String())
 	}
 }

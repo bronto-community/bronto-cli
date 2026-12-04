@@ -28,8 +28,10 @@ which stores it in the OS keychain and makes the profile the default.
   so it keeps working until you run `bronto auth logout` or your organization turns CLI
   login off.
 - Commands running at the same time share one refresh: if several start with an expired
-  session, one refreshes it and the others wait for it, for up to 10 seconds. Signing in
-  or out also waits for a refresh in progress, so it never undoes your change.
+  session, one refreshes it and the others wait for it. Signing in or out also waits for
+  a refresh in progress, so the refresh doesn't write over your change. Each of them waits
+  up to 15 seconds for another `bronto` command; if that one is still busy, it goes ahead
+  anyway.
 - An admin must turn on CLI login first, on the **CLI** card under
   **Settings > Authentication > Login Methods**. Until then, the web app says CLI login is
   turned off for your organization.

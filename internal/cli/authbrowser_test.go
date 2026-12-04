@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -763,7 +764,7 @@ func TestLoadSessionRetriesWithAReplacedStoredSession(t *testing.T) {
 	cur := old
 	cur.RefreshToken = "rt-new"
 	storeSession(t, cur)
-	s, err := loadSession(context.Background(), "default", oldEnc)
+	s, err := loadSession(context.Background(), "default", oldEnc, io.Discard)
 	if err != nil || s.IDToken != aliceTok("fresh") || calls != 1 { // the newer stored refresh token is used up front
 		t.Fatalf("session %v, err %v, calls %d", s, err, calls)
 	}
@@ -781,7 +782,7 @@ func TestLoadSessionDoesNotRetryAnUnchangedStore(t *testing.T) {
 	s := expiredSession()
 	enc, _ := secrets.EncodeSession(s)
 	storeSession(t, s)
-	_, err := loadSession(context.Background(), "default", enc)
+	_, err := loadSession(context.Background(), "default", enc, io.Discard)
 	requireAuthExpired(t, err, "revoked")
 	_ = err
 	if r.calls != 1 {
@@ -893,7 +894,7 @@ func TestLoadSessionDoesNotStoreOverAChangeDuringRefresh(t *testing.T) {
 	s := expiredSession()
 	enc, _ := secrets.EncodeSession(s)
 	storeSession(t, s)
-	_, err := loadSession(context.Background(), "default", enc)
+	_, err := loadSession(context.Background(), "default", enc, io.Discard)
 	requireAuthExpired(t, err, "credentials changed")
 	if got, _, _ := secrets.Get("default"); got != "an-api-key" {
 		t.Fatalf("overwritten: %q", got)
@@ -909,7 +910,7 @@ func TestLoadSessionDoesNotStoreOverAChangeDuringRefresh(t *testing.T) {
 			return &auth.Tokens{IDToken: "mine", ExpiresAt: exp}, nil
 		})
 	})
-	_, err = loadSession(context.Background(), "default", enc)
+	_, err = loadSession(context.Background(), "default", enc, io.Discard)
 	requireAuthExpired(t, err, "credentials changed")
 	if got := storedSession(t, "default"); got.ClientID != "client-2" {
 		t.Fatalf("overwritten: %+v", got)
@@ -947,7 +948,7 @@ func TestRefreshThatChangesTheOrgIsStillTheSameLogin(t *testing.T) {
 	s := expiredSession()
 	enc, _ := secrets.EncodeSession(s)
 	storeSession(t, s)
-	got, err := loadSession(context.Background(), "default", enc)
+	got, err := loadSession(context.Background(), "default", enc, io.Discard)
 	if err != nil || got.OrgID != "org-2" {
 		t.Fatalf("session %+v, err %v", got, err)
 	}

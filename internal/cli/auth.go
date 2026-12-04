@@ -490,7 +490,7 @@ func newAuthLogoutCmd() *cobra.Command {
 					warn("could not read the stored session (%v), so it was not revoked", err)
 				} else if e, err := auth.EndpointsFor(s.Region, ""); err != nil {
 					warn("could not resolve the session's region (%v), so it was not revoked", err)
-				} else if err := newRevoker(e).Revoke(cmd.Context(), s.ClientID, s.RefreshToken); err != nil {
+				} else if err := revokeLocked(cmd.Context(), newRevoker(e), s); err != nil {
 					warn("could not revoke the session (%v)", err)
 				}
 			}
@@ -551,4 +551,15 @@ func maskSecret(v string) string {
 		return "…"
 	}
 	return string(r[:8]) + "…"
+}
+
+// revokeLocked revokes s's refresh token within lockedNetworkTimeout: the
+// caller holds the profile lock, which must be let go before other
+// processes stop waiting for it.
+func revokeLocked(ctx context.Context, r interface {
+	Revoke(ctx context.Context, clientID, refreshToken string) error
+}, s *secrets.Session) error {
+	ctx, cancel := context.WithTimeout(ctx, lockedNetworkTimeout)
+	defer cancel()
+	return r.Revoke(ctx, s.ClientID, s.RefreshToken)
 }
