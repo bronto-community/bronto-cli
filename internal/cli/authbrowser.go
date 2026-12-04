@@ -39,6 +39,21 @@ var timeNow = time.Now
 // Seam for tests.
 var lockedNetworkTimeout = secrets.LockedNetworkBudget
 
+// lockedTimeoutError types the expiry of lockedNetworkTimeout as "timeout"
+// (retryable, exit 5), like a request that hits the HTTP client's timeout.
+// The budget is shorter than that timeout, so without this a slow Cognito
+// would surface as a bare context.DeadlineExceeded. A cancelled or expired
+// caller ctx passes through unchanged. action says what the call was for,
+// e.g. "refresh".
+func lockedTimeoutError(ctx context.Context, action string, err error) error {
+	if err == nil || ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	return clierr.New("timeout", fmt.Sprintf("could not reach Cognito to %s the session: request timed out after %v",
+		action, lockedNetworkTimeout)).WithRetryable().
+		WithHint("Check your network connection, then retry.")
+}
+
 type browserLoginOpts struct {
 	browser   bool
 	signup    bool
@@ -166,8 +181,9 @@ func sessionFresh(s *secrets.Session) bool {
 //  1. re-reads the stored credential (errCredentialsChanged when a logout or
 //     a new login replaced it);
 //  2. adopts the stored session as is when it is the same login and fresh;
-//  3. otherwise refreshes with the stored refresh token when it is newer
-//     than ours;
+//  3. otherwise refreshes with the stored refresh token when the stored
+//     session is not older than ours (ours may be newer when an earlier
+//     refresh in this process could not be written back);
 //  4. writes the refreshed session back.
 //
 // If the refresh token is rejected it retries once with a newer stored one
@@ -181,7 +197,8 @@ func sessionFresh(s *secrets.Session) bool {
 // token, so ours is dead) and warn that the next run may have to sign in.
 //
 // The Cognito calls share one lockedNetworkTimeout deadline, so the lock is
-// never held for longer than other processes wait for it.
+// never held for longer than other processes wait for it; running out of it
+// fails as "timeout".
 func refreshLocked(ctx context.Context, profile string, ours *secrets.Session) (s *secrets.Session, discarded bool, err error) {
 	unlock, err := secrets.LockProfile(ctx, profile)
 	if err != nil {
@@ -200,7 +217,10 @@ func refreshLocked(ctx context.Context, profile string, ours *secrets.Session) (
 		if sessionFresh(stored) {
 			return stored, false, nil
 		}
-		if stored.ExpiresAt.After(cur.ExpiresAt) || stored.RefreshToken != cur.RefreshToken {
+		// Adopt the stored session only when it is not older than ours: a
+		// refresh whose write-back failed leaves ours newer, with a rotated
+		// refresh token, and the stored one may be dead.
+		if !stored.ExpiresAt.Before(cur.ExpiresAt) {
 			cur = *stored
 		}
 	}
@@ -213,18 +233,18 @@ func refreshLocked(ctx context.Context, profile string, ours *secrets.Session) (
 	if err != nil {
 		var ce *clierr.Error
 		if !errors.As(err, &ce) || ce.Code != "auth_expired" {
-			return nil, false, err
+			return nil, false, lockedTimeoutError(ctx, "refresh", err)
 		}
 		latest, lchanged, lerr := storedLogin(profile, ours)
 		if lchanged {
 			return nil, false, errCredentialsChanged()
 		}
-		if lerr != nil || latest.RefreshToken == cur.RefreshToken {
+		if lerr != nil || latest.RefreshToken == cur.RefreshToken || latest.ExpiresAt.Before(cur.ExpiresAt) {
 			return nil, false, err
 		}
 		cur = *latest
 		if refreshed, err = auth.EnsureFresh(nctx, &cur, newRefresher(e), timeNow()); err != nil {
-			return nil, false, err
+			return nil, false, lockedTimeoutError(ctx, "refresh", err)
 		}
 	}
 	if refreshed {

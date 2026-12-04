@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/zalando/go-keyring"
 
 	"github.com/bronto-community/bronto-cli/internal/auth"
+	"github.com/bronto-community/bronto-cli/internal/clierr"
 	"github.com/bronto-community/bronto-cli/internal/secrets"
 )
 
@@ -209,11 +211,93 @@ func TestRefreshUnderTheLockIsBounded(t *testing.T) {
 	storeSession(t, expiredSession())
 
 	start := time.Now()
-	if _, err := staleSource(expiredSession()).Token(context.Background()); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("err = %v, want the locked-section deadline", err)
-	}
+	_, err := staleSource(expiredSession()).Token(context.Background())
 	if elapsed := time.Since(start); elapsed > 5*time.Second {
 		t.Fatalf("Token held the lock for %v", elapsed)
+	}
+	assertLockedTimeout(t, err)
+}
+
+// assertLockedTimeout checks that running out of lockedNetworkTimeout fails
+// like an HTTP timeout: "timeout", retryable, exit 5.
+func assertLockedTimeout(t *testing.T, err error) {
+	t.Helper()
+	var ce *clierr.Error
+	if !errors.As(err, &ce) || ce.Code != "timeout" || !ce.Retryable || clierr.ExitCode(err) != 5 {
+		t.Fatalf("err = %#v (exit %d), want a retryable timeout with exit 5", err, clierr.ExitCode(err))
+	}
+}
+
+func TestRevokeUnderTheLockIsBounded(t *testing.T) {
+	stubVar(t, &lockedNetworkTimeout, 100*time.Millisecond)
+	r := revokerFunc(func(ctx context.Context) error {
+		<-ctx.Done() // a Cognito that never answers
+		return ctx.Err()
+	})
+	s := expiredSession()
+	assertLockedTimeout(t, revokeLocked(context.Background(), r, &s))
+}
+
+// The caller's own cancellation is not the locked budget: it passes through.
+func TestRevokeUnderTheLockKeepsCallerCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	r := revokerFunc(func(ctx context.Context) error { return ctx.Err() })
+	s := expiredSession()
+	if err := revokeLocked(ctx, r, &s); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+}
+
+type revokerFunc func(ctx context.Context) error
+
+func (f revokerFunc) Revoke(ctx context.Context, _, _ string) error { return f(ctx) }
+
+// A refresh that rotated the refresh token but could not be written back
+// leaves this process with a newer session than the stored one. The next
+// refresh must use the in-memory token, not adopt the older stored session
+// whose refresh token Cognito has already rotated away.
+func TestRefreshAfterAnUnsavedRotationKeepsTheNewerSession(t *testing.T) {
+	browserLoginEnv(t)
+	var mu sync.Mutex
+	var used []string
+	stubVar(t, &newRefresher, func(auth.Endpoints) auth.Refresher {
+		return refresherFunc(func(_, rt string) (*auth.Tokens, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			used = append(used, rt)
+			next := map[string]string{"rt-secret": "rt-rotated", "rt-rotated": "rt-rotated-2"}[rt]
+			if (len(used) > 1 && rt == "rt-secret") || next == "" {
+				return nil, clierr.New("auth_expired", "the session has expired or was revoked")
+			}
+			exp := timeNow().Add(time.Hour)
+			return &auth.Tokens{IDToken: aliceTok(next), RefreshToken: next, ExpiresAt: exp}, nil
+		})
+	})
+
+	// First refresh: rotates, but the write-back fails.
+	unsavableStore(t)
+	src := staleSource(expiredSession())
+	src.warn = io.Discard
+	if _, err := src.Token(context.Background()); err != nil || src.s.RefreshToken != "rt-rotated" {
+		t.Fatalf("first refresh: rt %q, err %v", src.s.RefreshToken, err)
+	}
+
+	// The store is readable again and still holds the older session.
+	keyring.MockInit()
+	storeSession(t, expiredSession())
+
+	// Second refresh, once the in-memory session is near expiry.
+	later := time.Now().Add(2 * time.Hour)
+	stubVar(t, &timeNow, func() time.Time { return later })
+	if _, err := src.Token(context.Background()); err != nil {
+		t.Fatalf("second refresh: %v (refresh tokens used: %v)", err, used)
+	}
+	if want := []string{"rt-secret", "rt-rotated"}; strings.Join(used, ",") != strings.Join(want, ",") {
+		t.Fatalf("refresh tokens used %v, want %v", used, want)
+	}
+	if src.s.RefreshToken != "rt-rotated-2" {
+		t.Fatalf("refresh token %q, want rt-rotated-2", src.s.RefreshToken)
 	}
 }
 

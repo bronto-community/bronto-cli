@@ -562,7 +562,7 @@ func maskSecret(v string) string {
 func revokeLocked(ctx context.Context, r interface {
 	Revoke(ctx context.Context, clientID, refreshToken string) error
 }, s *secrets.Session) error {
-	ctx, cancel := context.WithTimeout(ctx, lockedNetworkTimeout)
+	nctx, cancel := context.WithTimeout(ctx, lockedNetworkTimeout)
 	defer cancel()
-	return r.Revoke(ctx, s.ClientID, s.RefreshToken)
+	return lockedTimeoutError(ctx, "revoke", r.Revoke(nctx, s.ClientID, s.RefreshToken))
 }
