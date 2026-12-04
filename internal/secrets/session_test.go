@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -48,7 +49,7 @@ func TestSessionRoundTripKeychainAndFile(t *testing.T) {
 			if *s != want {
 				t.Fatalf("got %+v", *s)
 			}
-			if !keychainWorks {
+			if !keychainWorks && runtime.GOOS != "windows" { // no unix modes on Windows
 				info, err := os.Stat(filepath.Join(dir, "bronto", "credentials"))
 				if err != nil || info.Mode().Perm() != 0o600 {
 					t.Fatalf("credentials file: %v %v", info.Mode(), err)

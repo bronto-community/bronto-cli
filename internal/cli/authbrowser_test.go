@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -296,7 +297,7 @@ func TestBrowserLoginForceAndUnrefreshableSessionSignInAgain(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := browserLoginEnv(t)
 			storeSession(t, secrets.Session{Region: "eu", Pool: "social", ClientID: "client-1",
-				RefreshToken: "rt-secret", IDToken: "old", ExpiresAt: time.Now().Add(tc.expiresAt)})
+				RefreshToken: "rt-secret", IDToken: aliceTok("old"), ExpiresAt: time.Now().Add(tc.expiresAt)})
 			if !tc.force {
 				// The stored session's refresh is rejected; the hand-off's works.
 				first := true
@@ -322,7 +323,7 @@ func TestBrowserLoginForceAndUnrefreshableSessionSignInAgain(t *testing.T) {
 			if l := jsonLines(t, stdout); l[len(l)-1]["status"] != "logged_in" {
 				t.Fatalf("stdout %q", stdout)
 			}
-			if s := storedSession(t, "default"); s.IDToken == "old" {
+			if s := storedSession(t, "default"); s.IDToken == aliceTok("old") {
 				t.Fatal("session not replaced")
 			}
 		})
@@ -894,8 +895,8 @@ func TestLoadSessionRetriesWithAReplacedStoredSession(t *testing.T) {
 	cur := old
 	cur.RefreshToken = "rt-new"
 	storeSession(t, cur)
-	s, err := loadSession(context.Background(), "default", oldEnc)
-	if err != nil || s.IDToken != aliceTok("fresh") || calls != 2 {
+	s, err := loadSession(context.Background(), "default", oldEnc, io.Discard)
+	if err != nil || s.IDToken != aliceTok("fresh") || calls != 1 { // the newer stored refresh token is used up front
 		t.Fatalf("session %v, err %v, calls %d", s, err, calls)
 	}
 	if got := storedSession(t, "default"); got.IDToken != aliceTok("fresh") {
@@ -912,7 +913,7 @@ func TestLoadSessionDoesNotRetryAnUnchangedStore(t *testing.T) {
 	s := expiredSession()
 	enc, _ := secrets.EncodeSession(s)
 	storeSession(t, s)
-	_, err := loadSession(context.Background(), "default", enc)
+	_, err := loadSession(context.Background(), "default", enc, io.Discard)
 	requireAuthExpired(t, err, "revoked")
 	_ = err
 	if r.calls != 1 {
@@ -1024,7 +1025,7 @@ func TestLoadSessionDoesNotStoreOverAChangeDuringRefresh(t *testing.T) {
 	s := expiredSession()
 	enc, _ := secrets.EncodeSession(s)
 	storeSession(t, s)
-	_, err := loadSession(context.Background(), "default", enc)
+	_, err := loadSession(context.Background(), "default", enc, io.Discard)
 	requireAuthExpired(t, err, "credentials changed")
 	if got, _, _ := secrets.Get("default"); got != "an-api-key" {
 		t.Fatalf("overwritten: %q", got)
@@ -1040,7 +1041,7 @@ func TestLoadSessionDoesNotStoreOverAChangeDuringRefresh(t *testing.T) {
 			return &auth.Tokens{IDToken: "mine", ExpiresAt: exp}, nil
 		})
 	})
-	_, err = loadSession(context.Background(), "default", enc)
+	_, err = loadSession(context.Background(), "default", enc, io.Discard)
 	requireAuthExpired(t, err, "credentials changed")
 	if got := storedSession(t, "default"); got.ClientID != "client-2" {
 		t.Fatalf("overwritten: %+v", got)
@@ -1078,7 +1079,7 @@ func TestRefreshThatChangesTheOrgIsStillTheSameLogin(t *testing.T) {
 	s := expiredSession()
 	enc, _ := secrets.EncodeSession(s)
 	storeSession(t, s)
-	got, err := loadSession(context.Background(), "default", enc)
+	got, err := loadSession(context.Background(), "default", enc, io.Discard)
 	if err != nil || got.OrgID != "org-2" {
 		t.Fatalf("session %+v, err %v", got, err)
 	}

@@ -4,14 +4,19 @@
 package secrets
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
+	"time"
 
 	toml "github.com/pelletier/go-toml/v2"
 	"github.com/zalando/go-keyring"
 
 	"github.com/bronto-community/bronto-cli/internal/clierr"
+	"github.com/bronto-community/bronto-cli/internal/filelock"
 )
 
 const service = "bronto-cli"
@@ -86,7 +91,9 @@ func Delete(profile string) error {
 	return nil
 }
 
-func credentialsPath() (string, error) {
+// configBase is the bronto directory under BRONTO_CONFIG_DIR or the OS user
+// config directory.
+func configBase() (string, error) {
 	dir := os.Getenv("BRONTO_CONFIG_DIR")
 	if dir == "" {
 		d, err := os.UserConfigDir()
@@ -95,7 +102,86 @@ func credentialsPath() (string, error) {
 		}
 		dir = d
 	}
-	return filepath.Join(dir, "bronto", "credentials"), nil
+	return filepath.Join(dir, "bronto"), nil
+}
+
+func credentialsPath() (string, error) {
+	base, err := configBase()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(base, "credentials"), nil
+}
+
+// Lock timing. A waiter that gives up proceeds unlocked, which reopens the
+// race the lock closes (two processes refreshing with the same rotating
+// refresh token), so a waiter must outwait any live holder:
+//
+//   - LockedNetworkBudget bounds all network work done under the profile
+//     lock, in total: the session refresh (at most two Cognito calls share
+//     it) or logout's revoke. Callers enforce it with a context deadline.
+//   - Under the profile lock a holder also does a few keychain reads, one
+//     write, and may wait up to credentialsLockWait for the credentials file.
+//   - ProfileLockWait, the waiter's patience, is the budget plus 7 s of
+//     headroom for that local work: 8 s + 2 s + keychain I/O stays well
+//     below 15 s.
+//
+// A holder that dies releases the lock with its process, so the wait only
+// runs out on a holder stuck outside the network (a hung keychain prompt).
+const (
+	LockedNetworkBudget = 8 * time.Second
+	ProfileLockWait     = 15 * time.Second
+	// credentialsLockWait is short: the credentials lock covers only a
+	// local read-modify-write of one small file.
+	credentialsLockWait = 2 * time.Second
+)
+
+// lockWait is how long the profile lock waits before the caller proceeds
+// unlocked. A variable so tests can shorten it.
+var lockWait = ProfileLockWait
+
+// lockPath is the lock file for name under <config>/bronto/locks. Lock files
+// are never deleted.
+func lockPath(name string) (string, error) {
+	base, err := configBase()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(base, "locks", name+".lock"), nil
+}
+
+// lockFile takes the lock named name. It waits up to wait, then returns a
+// no-op unlock so the caller proceeds unlocked (its re-read guards stay as
+// the fallback), as it does when the lock can't be set up at all. Only a
+// cancelled ctx is an error.
+func lockFile(ctx context.Context, name string, wait time.Duration) (func(), error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	path, err := lockPath(name)
+	if err != nil {
+		return func() {}, nil //nolint:nilerr // no config dir: fail open, like an uncreatable lock file
+	}
+	unlock, err := filelock.Lock(ctx, path, wait)
+	if err != nil {
+		if cerr := ctx.Err(); cerr != nil {
+			return nil, cerr
+		}
+		return func() {}, nil // timeout (a nested lock in the same goroutine also lands here after the wait): proceed unlocked
+	}
+	return unlock, nil
+}
+
+// LockProfile serializes session refresh, login and logout for profile
+// across processes. Hold it around the read-modify-write of the profile's
+// credential and call unlock when done. Lock order: the profile lock, then
+// the credentials-file lock that Store, Delete and friends take themselves.
+// It never fails except for a cancelled ctx: after ProfileLockWait, or when
+// the lock file can't be created, it returns a no-op unlock. Holders must
+// keep their network calls within LockedNetworkBudget.
+func LockProfile(ctx context.Context, profile string) (unlock func(), err error) {
+	sum := sha256.Sum256([]byte(account(profile)))
+	return lockFile(ctx, hex.EncodeToString(sum[:])[:16], lockWait)
 }
 
 // readFileMap loads the fallback credentials file. A missing file is not an
@@ -162,7 +248,23 @@ func writeCredentials(path string, b []byte) error {
 
 // mutateFileMap loads the fallback credentials map, applies fn, and writes
 // it back atomically. fn returning an error aborts without writing.
+//
+// The credentials file is shared by every profile, so the read-modify-write
+// holds the global credentials lock: the innermost lock, taken after any
+// profile lock.
+//
+// The lock deliberately ignores the caller's cancellation (Store and Delete
+// take no ctx, and this uses context.Background()): a store that runs
+// right after a refresh must still land, or the just-rotated refresh token
+// is lost and the next run fails with auth_expired. Instead the wait is
+// short (credentialsLockWait), since holders only rewrite one small file,
+// and it fails open like the profile lock.
 func mutateFileMap(fn func(m map[string]string) error) error {
+	unlock, err := lockFile(context.Background(), "credentials", credentialsLockWait)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	m, path, err := readFileMap()
 	if err != nil {
 		return err

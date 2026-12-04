@@ -231,7 +231,7 @@ func newApp(cmd *cobra.Command, opts appOptions) (*App, error) {
 			WithHint("Example: bronto monitors get <id> --jq .id -r")
 	}
 	if havePending {
-		s, serr := loadSession(cmd.Context(), profileOrDefault(cfg.Profile()), pendingSession)
+		s, serr := loadSession(cmd.Context(), profileOrDefault(cfg.Profile()), pendingSession, cmd.ErrOrStderr())
 		switch {
 		case serr == nil:
 			session = s
@@ -251,7 +251,7 @@ func newApp(cmd *cobra.Command, opts appOptions) (*App, error) {
 	// keychain injection above MUST happen before this line.
 	httpClient := api.NewHTTPClient(cfg.APIKey(), version.Version)
 	if tr, ok := httpClient.Transport.(*api.Transport); ok && session != nil {
-		tr.BearerSource = &sessionTokens{profile: profileOrDefault(cfg.Profile()), s: session}
+		tr.BearerSource = &sessionTokens{profile: profileOrDefault(cfg.Profile()), warn: cmd.ErrOrStderr(), s: session}
 	}
 	if debug, _ := cmd.Flags().GetBool("debug"); debug {
 		if tr, ok := httpClient.Transport.(*api.Transport); ok {

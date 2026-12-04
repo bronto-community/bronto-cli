@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"sync"
 	"time"
@@ -31,6 +32,27 @@ var newRevoker = func(e auth.Endpoints) interface {
 
 // timeNow is the clock for session expiry. Seam for tests.
 var timeNow = time.Now
+
+// lockedNetworkTimeout bounds, in total, the Cognito calls made while the
+// profile lock is held (refresh and its retry, or logout's revoke), so a
+// holder always lets go before a waiter's secrets.ProfileLockWait runs out.
+// Seam for tests.
+var lockedNetworkTimeout = secrets.LockedNetworkBudget
+
+// lockedTimeoutError types the expiry of lockedNetworkTimeout as "timeout"
+// (retryable, exit 5), like a request that hits the HTTP client's timeout.
+// The budget is shorter than that timeout, so without this a slow Cognito
+// would surface as a bare context.DeadlineExceeded. A cancelled or expired
+// caller ctx passes through unchanged. action says what the call was for,
+// e.g. "refresh".
+func lockedTimeoutError(ctx context.Context, action string, err error) error {
+	if err == nil || ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	return clierr.New("timeout", fmt.Sprintf("could not reach Cognito to %s the session: request timed out after %v",
+		action, lockedNetworkTimeout)).WithRetryable().
+		WithHint("Check your network connection, then retry.")
+}
 
 type browserLoginOpts struct {
 	browser   bool
@@ -61,6 +83,7 @@ func (o browserLoginOpts) wanted() bool { return o.browser || o.signup || o.noBr
 // the ID token (an hour) refreshes it instead of failing with a 401.
 type sessionTokens struct {
 	profile string
+	warn    io.Writer // where a failed write-back of a refreshed session is reported
 
 	mu sync.Mutex // one refresh at a time; concurrent requests wait for it
 	s  *secrets.Session
@@ -123,13 +146,14 @@ func storedLogin(profile string, ours *secrets.Session) (stored *secrets.Session
 	return s, false, nil
 }
 
-// storeRefreshed writes a refreshed session back, unless the profile now
-// holds something else, in which case it reports stored=false and writes
-// nothing. The read-check-write window is not locked, so a logout landing
-// between the check and the write can still be undone; 'auth logout' now
-// revokes the refresh token, which closes that in practice: the written-back
-// session can no longer refresh.
-func storeRefreshed(profile string, s *secrets.Session) (stored bool, err error) {
+// storeRefreshedLocked writes a refreshed session back, unless the profile
+// now holds something else, in which case it reports stored=false and writes
+// nothing. The caller holds the profile lock (secrets.LockProfile), which
+// 'auth logout' and 'auth login' also take, so the check and the write can't
+// interleave with them. When the lock timed out the check is still the
+// fallback, and 'auth logout' revokes the refresh token, so a session written
+// back in that window can no longer refresh.
+func storeRefreshedLocked(profile string, s *secrets.Session) (stored bool, err error) {
 	// An unreadable store (a keychain error) keeps the previous behavior: write.
 	if _, changed, _ := storedLogin(profile, s); changed {
 		return false, nil
@@ -144,85 +168,154 @@ func storeRefreshed(profile string, s *secrets.Session) (stored bool, err error)
 	return true, nil
 }
 
+// sessionFresh reports whether s has an ID token that outlives RefreshMargin.
+func sessionFresh(s *secrets.Session) bool {
+	return s.IDToken != "" && timeNow().Add(auth.RefreshMargin).Before(s.ExpiresAt)
+}
+
+// refreshLocked returns a usable session for the login ours belongs to,
+// refreshing it under the profile lock so that parallel bronto processes
+// refresh once, not once each (Cognito may rotate the refresh token, and the
+// loser of a race would hold a dead one). Under the lock it:
+//
+//  1. re-reads the stored credential (errCredentialsChanged when a logout or
+//     a new login replaced it);
+//  2. adopts the stored session as is when it is the same login and fresh;
+//  3. otherwise refreshes with the stored refresh token when the stored
+//     session is not older than ours (ours may be newer when an earlier
+//     refresh in this process could not be written back);
+//  4. writes the refreshed session back.
+//
+// If the refresh token is rejected it retries once with a newer stored one
+// (the unlocked case, after the lock timed out). ours is not modified.
+//
+// discarded is true when the profile changed during the refresh: the
+// refreshed session is returned for this run's use but was not written back.
+//
+// When the refresh succeeded but writing it back failed, both s and err are
+// non-nil: the caller should use s (Cognito may have rotated the refresh
+// token, so ours is dead) and warn that the next run may have to sign in.
+//
+// The Cognito calls share one lockedNetworkTimeout deadline, so the lock is
+// never held for longer than other processes wait for it; running out of it
+// fails as "timeout".
+func refreshLocked(ctx context.Context, profile string, ours *secrets.Session) (s *secrets.Session, discarded bool, err error) {
+	unlock, err := secrets.LockProfile(ctx, profile)
+	if err != nil {
+		return nil, false, err
+	}
+	defer unlock()
+	nctx, cancel := context.WithTimeout(ctx, lockedNetworkTimeout)
+	defer cancel()
+
+	cur := *ours
+	stored, changed, err := storedLogin(profile, ours)
+	if changed {
+		return nil, false, errCredentialsChanged()
+	}
+	if err == nil {
+		if sessionFresh(stored) {
+			return stored, false, nil
+		}
+		// Adopt the stored session only when it is not older than ours: a
+		// refresh whose write-back failed leaves ours newer, with a rotated
+		// refresh token, and the stored one may be dead.
+		if !stored.ExpiresAt.Before(cur.ExpiresAt) {
+			cur = *stored
+		}
+	}
+	// Refreshing only needs the Cognito region, so app_url is irrelevant.
+	e, err := auth.EndpointsFor(cur.Region, "")
+	if err != nil {
+		return nil, false, err
+	}
+	refreshed, err := auth.EnsureFresh(nctx, &cur, newRefresher(e), timeNow())
+	if err != nil {
+		var ce *clierr.Error
+		if !errors.As(err, &ce) || ce.Code != "auth_expired" {
+			return nil, false, lockedTimeoutError(ctx, "refresh", err)
+		}
+		latest, lchanged, lerr := storedLogin(profile, ours)
+		if lchanged {
+			return nil, false, errCredentialsChanged()
+		}
+		if lerr != nil || latest.RefreshToken == cur.RefreshToken || latest.ExpiresAt.Before(cur.ExpiresAt) {
+			return nil, false, err
+		}
+		cur = *latest
+		if refreshed, err = auth.EnsureFresh(nctx, &cur, newRefresher(e), timeNow()); err != nil {
+			return nil, false, lockedTimeoutError(ctx, "refresh", err)
+		}
+	}
+	if refreshed {
+		// Not stored when the profile changed during the refresh.
+		ok, err := storeRefreshedLocked(profile, &cur)
+		if err != nil {
+			return &cur, false, err // still usable for this run
+		}
+		return &cur, !ok, nil
+	}
+	return &cur, false, nil
+}
+
 func (t *sessionTokens) Token(ctx context.Context) (string, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.s.IDToken != "" && timeNow().Add(auth.RefreshMargin).Before(t.s.ExpiresAt) {
+	if sessionFresh(t.s) {
 		return t.s.IDToken, nil
 	}
-	// A logout or a new login must stop this run, not be overwritten by it.
-	// Another bronto process may also have refreshed the same login meanwhile
-	// (and Cognito may have rotated the refresh token): take the stored copy
-	// when it is fresher than ours.
-	stored, changed, err := storedLogin(t.profile, t.s)
-	if changed {
-		return "", errCredentialsChanged()
-	}
-	if err == nil && stored.ExpiresAt.After(t.s.ExpiresAt) {
-		t.s = stored
-	}
-	e, err := auth.EndpointsFor(t.s.Region, "")
-	if err != nil {
+	// A logout or a new login must stop this run, not be overwritten by it;
+	// another process may have refreshed the same login meanwhile.
+	// Not stored when the profile changed during the refresh: this run still
+	// gets its token, but must not overwrite the other login.
+	ns, _, err := refreshLocked(ctx, t.profile, t.s)
+	if err != nil && ns == nil {
 		return "", err
 	}
-	refreshed, err := auth.EnsureFresh(ctx, t.s, newRefresher(e), timeNow())
 	if err != nil {
-		return "", err
+		warnUnsavedSession(t.warn, err)
 	}
-	if refreshed {
-		// Not stored when the profile changed during the refresh: this run
-		// still gets its token, but must not overwrite the other login.
-		if _, err := storeRefreshed(t.profile, t.s); err != nil {
-			return "", err
-		}
-	}
+	*t.s = *ns
 	return t.s.IDToken, nil
 }
 
-// loadSession parses a stored session and refreshes it when its ID token
-// is near expiry, storing the refreshed session back.
-func loadSession(ctx context.Context, profile, stored string) (*secrets.Session, error) {
-	return loadSessionRetry(ctx, profile, stored, true)
+// warnUnsavedSession tells the user that a refreshed session could not be
+// written back. This run keeps using it; the stored one may no longer
+// refresh (Cognito may have rotated its refresh token). It prints even with
+// --quiet: the next run failing with auth_expired would otherwise be a
+// surprise.
+func warnUnsavedSession(w io.Writer, err error) {
+	if w == nil {
+		return
+	}
+	_, _ = fmt.Fprintf(w, "Warning: could not save the refreshed session (%v); this command keeps working, "+
+		"but the next one may need 'bronto auth login --browser'.\n", err)
 }
 
-func loadSessionRetry(ctx context.Context, profile, stored string, retry bool) (*secrets.Session, error) {
+// loadSession parses a stored session and refreshes it when its ID token
+// is near expiry, storing the refreshed session back. A fresh session takes
+// no lock.
+// A refreshed session that could not be saved is still returned, with a
+// warning on warn.
+func loadSession(ctx context.Context, profile, stored string, warn io.Writer) (*secrets.Session, error) {
 	s, err := secrets.ParseSession(stored)
 	if err != nil {
 		return nil, err
 	}
-	// Refreshing only needs the Cognito region, so app_url is irrelevant.
-	e, err := auth.EndpointsFor(s.Region, "")
-	if err != nil {
+	if sessionFresh(s) {
+		return s, nil
+	}
+	ns, discarded, err := refreshLocked(ctx, profile, s)
+	if err != nil && ns == nil {
 		return nil, err
 	}
-	refreshed, err := auth.EnsureFresh(ctx, s, newRefresher(e), timeNow())
 	if err != nil {
-		// A parallel bronto run may have refreshed first, and Cognito may
-		// have rotated the refresh token: retry once with the stored copy
-		// when it changed and is still the same login.
-		var ce *clierr.Error
-		if !retry || !errors.As(err, &ce) || ce.Code != "auth_expired" {
-			return nil, err
-		}
-		latest, _, gerr := secrets.Get(profile)
-		if gerr != nil || latest == stored || !secrets.IsSession(latest) {
-			return nil, err
-		}
-		if ls, perr := secrets.ParseSession(latest); perr != nil || !sameLogin(ls, s) {
-			return nil, err
-		}
-		return loadSessionRetry(ctx, profile, latest, false)
+		warnUnsavedSession(warn, err)
 	}
-	if refreshed {
-		ok, err := storeRefreshed(profile, s)
-		if err != nil {
-			return nil, err
-		}
-		if !ok {
-			return nil, errCredentialsChanged()
-		}
+	if discarded {
+		return nil, errCredentialsChanged()
 	}
-	return s, nil
+	return ns, nil
 }
 
 func runBrowserLogin(cmd *cobra.Command, o browserLoginOpts) error {
@@ -349,7 +442,7 @@ func runBrowserLogin(cmd *cobra.Command, o browserLoginOpts) error {
 	if err != nil {
 		return err
 	}
-	fallback, err := secrets.Store(profile, enc)
+	fallback, err := storeLocked(cmd.Context(), profile, enc)
 	if err != nil {
 		return err
 	}
@@ -364,6 +457,17 @@ func runBrowserLogin(cmd *cobra.Command, o browserLoginOpts) error {
 		return err
 	}
 	return reportLogin(app, machine, "logged_in", profile, &s, fallback)
+}
+
+// storeLocked stores a credential for profile under the profile lock, so a
+// concurrent session refresh can't write its older session over it.
+func storeLocked(ctx context.Context, profile, value string) (fallback bool, err error) {
+	unlock, err := secrets.LockProfile(ctx, profile)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+	return secrets.Store(profile, value)
 }
 
 // loginRegion picks the region to sign in to: --region, else the

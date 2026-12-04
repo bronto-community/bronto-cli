@@ -107,7 +107,7 @@ func runAuthLogin(cmd *cobra.Command, keyStdin bool) error {
 	}
 
 	profile := profileOrDefault(app.Config.Profile())
-	fallback, err := secrets.Store(profile, key)
+	fallback, err := storeLocked(cmd.Context(), profile, key)
 	if err != nil {
 		return err
 	}
@@ -475,6 +475,13 @@ func newAuthLogoutCmd() *cobra.Command {
 				return err
 			}
 			profile := profileOrDefault(app.Config.Profile())
+			// Hold the profile lock from the read to the delete: a refresh
+			// in another process then waits, and finds the profile gone.
+			unlock, err := secrets.LockProfile(cmd.Context(), profile)
+			if err != nil {
+				return err
+			}
+			defer unlock()
 			if stored, _, err := secrets.Get(profile); err == nil && secrets.IsSession(stored) {
 				// A failed revoke leaves the refresh token valid on the
 				// server, so every path that skips or fails it warns on
@@ -486,7 +493,7 @@ func newAuthLogoutCmd() *cobra.Command {
 					warn("could not read the stored session (%v), so it was not revoked", err)
 				} else if e, err := auth.EndpointsFor(s.Region, ""); err != nil {
 					warn("could not resolve the session's region (%v), so it was not revoked", err)
-				} else if err := newRevoker(e).Revoke(cmd.Context(), s.ClientID, s.RefreshToken); err != nil {
+				} else if err := revokeLocked(cmd.Context(), newRevoker(e), s); err != nil {
 					warn("could not revoke the session (%v)", err)
 				}
 			}
@@ -547,4 +554,15 @@ func maskSecret(v string) string {
 		return "…"
 	}
 	return string(r[:8]) + "…"
+}
+
+// revokeLocked revokes s's refresh token within lockedNetworkTimeout: the
+// caller holds the profile lock, which must be let go before other
+// processes stop waiting for it.
+func revokeLocked(ctx context.Context, r interface {
+	Revoke(ctx context.Context, clientID, refreshToken string) error
+}, s *secrets.Session) error {
+	nctx, cancel := context.WithTimeout(ctx, lockedNetworkTimeout)
+	defer cancel()
+	return lockedTimeoutError(ctx, "revoke", r.Revoke(nctx, s.ClientID, s.RefreshToken))
 }
