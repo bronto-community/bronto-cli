@@ -519,7 +519,7 @@ func TestBrowserLoginNoBrowserPrintsSSHForward(t *testing.T) {
 	// (Without a TTY the URL goes out as a JSON line on stdout.)
 	stdout, stderr, err := runCLI(t, "auth", "login", "--no-browser", "--port", fmt.Sprint(port), "--region", "eu", "--wait", "300ms", "--quiet")
 	_ = wantCLIErr(t, err, "timeout", 5)
-	if strings.Contains(stderr, "ssh -L") || !strings.Contains(stdout, "/cli/authorize?") {
+	if strings.Contains(stderr, want) || !strings.Contains(stdout, "/cli/authorize?") {
 		t.Fatalf("quiet stdout = %q, stderr = %q", stdout, stderr)
 	}
 }
