@@ -79,18 +79,23 @@ func TestOTelReadAndProbe(t *testing.T) {
 // status must say so, not report it as the user's own settings.
 func TestCodexManagedTelemetryKeepsItsScope(t *testing.T) {
 	managed := []byte("[otel.exporter.otlp-http]\nendpoint='https://otel.example.com'\n")
-	for _, path := range []string{"/etc/codex/requirements.toml", "/etc/codex/managed_config.toml"} {
-		f := inspectOTel("home", "work", "", "linux", "codex", nil, func(p string) ([]byte, error) {
-			if p == path {
+	for _, c := range []struct{ goos, path string }{
+		{"linux", "/etc/codex/requirements.toml"},
+		{"linux", "/etc/codex/managed_config.toml"},
+		{"darwin", "/etc/codex/requirements.toml"},
+		{"windows", `C:\ProgramData\OpenAI\Codex\requirements.toml`},
+	} {
+		f := inspectOTel("home", "work", "", c.goos, "codex", nil, func(p string) ([]byte, error) {
+			if p == c.path {
 				return managed, nil
 			}
 			return nil, os.ErrNotExist
 		}, func(string) bool { return false })
 		if got := otelAddPolicy(f); got != "managed" {
-			t.Fatalf("%s: policy %q, findings %+v", path, got, f)
+			t.Fatalf("%s %s: policy %q, findings %+v", c.goos, c.path, got, f)
 		}
 		if state, _, _ := telemetryState("codex", f); state != "managed" {
-			t.Fatalf("%s: state %q", path, state)
+			t.Fatalf("%s %s: state %q", c.goos, c.path, state)
 		}
 	}
 	user := inspectOTel("home", "work", "", "linux", "codex", nil, func(p string) ([]byte, error) {
