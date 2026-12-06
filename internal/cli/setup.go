@@ -18,6 +18,7 @@ func newSetupCmd() *cobra.Command {
 	var yes bool
 	var opts telemetryOptions
 	var trial string
+	var config []string
 	cmd := &cobra.Command{
 		Use:   "setup <agent>",
 		Short: "Connect a coding agent to Bronto: MCP and telemetry, after showing the plan",
@@ -31,6 +32,7 @@ func newSetupCmd() *cobra.Command {
 			"  bronto setup codex --dry-run\n" +
 			"  bronto setup claude-code --rotate-key\n" +
 			"  bronto setup claude-code --content\n" +
+			"  bronto setup codex --content --config tool_result.max_bytes=8192\n" +
 			"  bronto setup codex --trial\n" +
 			"  bronto setup verify claude-code\n" +
 			"  bronto setup status\n" +
@@ -55,6 +57,10 @@ func newSetupCmd() *cobra.Command {
 				}
 				opts.trial = d
 			}
+			var err error
+			if opts.config, err = parseConfigSettings(args[0], config); err != nil {
+				return err
+			}
 			return runSetup(cmd, args[0], name, yes, opts)
 		},
 	}
@@ -64,6 +70,7 @@ func newSetupCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&yes, "yes", false, "apply the displayed plan without prompting")
 	cmd.Flags().BoolVar(&opts.rotate, "rotate-key", false, "replace the agent's telemetry key with a new one, even if it's still valid")
 	cmd.Flags().BoolVar(&opts.content, "content", false, "also send prompts and responses, and (Claude Code) tool details and output, never raw API bodies; --content=false stops it (default: ask in a terminal, keep the current choice on a rerun)")
+	cmd.Flags().StringArrayVar(&config, "config", nil, "set one of the agent's telemetry settings after setup's defaults, as key=value (Claude Code: an OTEL_* or CLAUDE_CODE_OTEL_* variable; Codex: a key in [otel], dotted when nested); repeatable; key= puts back the default; never the endpoints, headers or raw API bodies")
 	cmd.Flags().BoolVar(&opts.force, "force", false, "replace telemetry the agent sends to another vendor now (never an administrator's managed settings or a collector)")
 
 	var removeName string
@@ -119,6 +126,9 @@ func runSetup(cmd *cobra.Command, agent, name string, yes bool, opts telemetryOp
 		if err != nil {
 			return err
 		}
+		// A rerun without --content keeps the content settings there,
+		// --config ones included; --content resets them to its defaults.
+		opts.keepContent = configured && !opts.contentSet
 	}
 	t, err := planTelemetry(cmd, app, agent, opts)
 	if err != nil {

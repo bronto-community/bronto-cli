@@ -371,8 +371,9 @@ func TestSetupRemoveCursor(t *testing.T) {
 	}
 }
 
-// The plan says what a kept tool_result size sends.
-func TestSetupCodexPlanShowsOwnToolResult(t *testing.T) {
+// --content=false replaces a size set earlier; --config sets one, and the
+// plan says what it sends.
+func TestSetupCodexPlanShowsToolResultSize(t *testing.T) {
 	var keys []map[string]any
 	posts := 0
 	srv := fakeKeysAPI(t, &keys, &posts)
@@ -384,7 +385,11 @@ func TestSetupCodexPlanShowsOwnToolResult(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, err := runSetupCmd(t, home, srv.URL, "setup", "codex", "--dry-run", "--content=false")
-	if err != nil || !strings.Contains(out, "up to 4096 bytes") {
+	if err != nil || !strings.Contains(out, "no prompts, responses or tool output") {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	out, err = runSetupCmd(t, home, srv.URL, "setup", "codex", "--dry-run", "--content=false", "--config", "tool_result.max_bytes=4096")
+	if err != nil || !strings.Contains(out, "with up to 4096 bytes of each tool's output; no prompts or responses; --config: tool_result.max_bytes=4096") {
 		t.Fatalf("%v\n%s", err, out)
 	}
 }

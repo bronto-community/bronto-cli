@@ -31,6 +31,7 @@ bronto setup <command> [flags]
 
 | Flag | Short | Type | Default | Description |
 | --- | --- | --- | --- | --- |
+| `--config` |  | stringArray |  | set one of the agent's telemetry settings after setup's defaults, as key=value (Claude Code: an OTEL\_\* or CLAUDE\_CODE\_OTEL\_\* variable; Codex: a key in \[otel\], dotted when nested); repeatable; key= puts back the default; never the endpoints, headers or raw API bodies |
 | `--content` |  | bool |  | also send prompts and responses, and (Claude Code) tool details and output, never raw API bodies; --content=false stops it (default: ask in a terminal, keep the current choice on a rerun) |
 | `--force` |  | bool |  | replace telemetry the agent sends to another vendor now (never an administrator's managed settings or a collector) |
 | `--name` |  | string |  | MCP server name (default from the MCP URL, e.g. bronto-eu) |
@@ -47,6 +48,7 @@ bronto setup claude-code
 bronto setup codex --dry-run
 bronto setup claude-code --rotate-key
 bronto setup claude-code --content
+bronto setup codex --content --config tool_result.max_bytes=8192
 bronto setup codex --trial
 bronto setup verify claude-code
 bronto setup status

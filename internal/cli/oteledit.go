@@ -32,9 +32,13 @@ var otelSignals = []string{"LOGS", "TRACES", "METRICS"}
 // otelEdit is one telemetry edit. helper: the agent reads its key through
 // bronto setup headers (always for Claude Code; Codex 0.170+), so the key
 // isn't written to the file.
+// keepContent: content settings already there stay as they are (a rerun
+// without --content); otherwise they are set to content's defaults. config:
+// --config settings, written last.
 type otelEdit struct {
-	agent, endpoint, key    string
-	remove, content, helper bool
+	agent, endpoint, key                 string
+	remove, content, keepContent, helper bool
+	config                               []configSetting
 }
 
 // ours is whether an exporter endpoint is one setup writes: a Bronto
@@ -131,11 +135,17 @@ func editTelemetry(old []byte, e otelEdit) ([]byte, error) {
 			delete(env, "OTEL_EXPORTER_OTLP_"+s+"_HEADERS")
 		}
 		for _, k := range contentVariables {
-			env[k] = map[bool]string{false: "0", true: "1"}[e.content]
+			if _, ok := env[k]; !ok || !e.keepContent {
+				env[k] = map[bool]string{false: "0", true: "1"}[e.content]
+			}
 		}
+		// Claude Code sends traces only with this on; a "0" set by hand is kept.
+		if env["CLAUDE_CODE_ENHANCED_TELEMETRY_BETA"] != "0" {
+			env["CLAUDE_CODE_ENHANCED_TELEMETRY_BETA"] = "1"
+		}
+		applyClaudeConfig(env, e.config)
 		env[rawBodiesVariable] = ""
-		// Claude Code sends traces only with this on.
-		env["CLAUDE_CODE_ENHANCED_TELEMETRY_BETA"] = "1"
+		setClaudeNamespace(env, true) // --config may have set the attributes
 		// The repository (vcs.* from its origin remote) on metrics and events, for
 		// per-repo views. Identity, not content; a "false" set by hand is kept.
 		if env[repositoryVariable] != "false" {
@@ -200,19 +210,26 @@ func editCodexTelemetry(old []byte, e otelEdit) ([]byte, error) {
 			}
 		}
 	} else {
-		ot["log_user_prompt"] = e.content
-		ot["log_agent_responses"] = e.content
 		// Codex logs the first max_bytes (default 2 KiB) of every tool's output;
-		// 0 sends none. A size the user set themselves is kept.
+		// 0 sends none. Off is off: without content, none, whatever was set.
 		// Guardian rationales are content too (off by default; opt-in).
-		if !e.content && ot["log_guardian_assessments"] == true {
+		for _, k := range []string{"log_user_prompt", "log_agent_responses"} {
+			if _, ok := ot[k]; !ok || !e.keepContent {
+				ot[k] = e.content
+			}
+		}
+		switch {
+		case e.keepContent:
+			if !e.content && ot["tool_result"] == nil {
+				ot["tool_result"] = map[string]any{"max_bytes": int64(0)}
+			}
+		case e.content:
+			delete(ot, "tool_result")
+		default:
+			ot["tool_result"] = map[string]any{"max_bytes": int64(0)}
 			delete(ot, "log_guardian_assessments")
 		}
-		if !e.content && ot["tool_result"] == nil {
-			ot["tool_result"] = map[string]any{"max_bytes": int64(0)}
-		} else if e.content && isNoToolOutput(ot["tool_result"]) {
-			delete(ot, "tool_result")
-		}
+		applyCodexConfig(ot, e.config)
 		headers := map[string]any{"x-bronto-api-key": e.key, "x-bronto-collection": "codex"}
 		if e.helper {
 			helper, err := headersHelperCommand("codex")
@@ -360,17 +377,4 @@ func setClaudeNamespace(env map[string]string, set bool) {
 func isNoToolOutput(v any) bool {
 	m, _ := v.(map[string]any)
 	return len(m) == 1 && m["max_bytes"] == int64(0)
-}
-
-// codexToolResultSize is a [otel].tool_result size the user set themselves
-// (setup's own 0 doesn't count).
-func codexToolResultSize(b []byte) (int64, bool) {
-	var doc map[string]any
-	if toml.Unmarshal(b, &doc) != nil {
-		return 0, false
-	}
-	ot, _ := doc["otel"].(map[string]any)
-	m, _ := ot["tool_result"].(map[string]any)
-	n, ok := m["max_bytes"].(int64)
-	return n, ok && n > 0
 }

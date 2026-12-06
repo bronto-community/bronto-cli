@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -58,8 +59,9 @@ func TestTelemetryEditors(t *testing.T) {
 			if agent == "claude-code" && (strings.Contains(string(removed), "OTEL_") || strings.Contains(string(removed), "otelHeadersHelper")) {
 				t.Fatalf("remove left Bronto settings: %s", removed)
 			}
-			if agent == "codex" && !strings.Contains(string(removed), "max_bytes = 100") {
-				t.Fatalf("remove touched tool_result, which setup never writes: %s", removed)
+			// Off is off: the size is set to none, and remove takes that out.
+			if agent == "codex" && (!strings.Contains(string(next), "max_bytes = 0") || strings.Contains(string(removed), "tool_result")) {
+				t.Fatalf("tool output not off, or left after remove: %s\n%s", next, removed)
 			}
 		})
 	}
@@ -225,7 +227,8 @@ func TestSetClaudeNamespace(t *testing.T) {
 }
 
 // Without content Codex sends no tool output and no guardian rationales;
-// with it, Codex's default preview is back. A size the user set stays.
+// with it, Codex's default preview is back. Choosing replaces a size set
+// earlier; a rerun that doesn't choose keeps it.
 func TestCodexContentSwitches(t *testing.T) {
 	off, err := editTelemetry([]byte("[otel]\nlog_guardian_assessments = true\n"), addEdit("codex", "k", false))
 	if err != nil || !strings.Contains(string(off), "max_bytes = 0") || strings.Contains(string(off), "log_guardian_assessments") {
@@ -239,10 +242,85 @@ func TestCodexContentSwitches(t *testing.T) {
 	if err != nil || strings.Contains(string(removed), "otel") {
 		t.Fatalf("%s %v", removed, err)
 	}
-	own := []byte("[otel]\ntool_result = { max_bytes = 100 }\n")
-	if kept, _ := editTelemetry(own, addEdit("codex", "k", false)); !strings.Contains(string(kept), "max_bytes = 100") {
-		t.Fatalf("user's size replaced: %s", kept)
+	own := []byte("[otel]\nlog_user_prompt = true\nlog_agent_responses = false\ntool_result = { max_bytes = 100 }\n")
+	if got, _ := editTelemetry(own, addEdit("codex", "k", false)); !strings.Contains(string(got), "max_bytes = 0") || strings.Contains(string(got), "= true") {
+		t.Fatalf("off isn't off: %s", got)
 	}
+	if got, _ := editTelemetry(own, addEdit("codex", "k", true)); strings.Contains(string(got), "tool_result") || strings.Contains(string(got), "= false") {
+		t.Fatalf("on isn't the defaults: %s", got)
+	}
+	keep := addEdit("codex", "k", true)
+	keep.keepContent = true
+	if got, _ := editTelemetry(own, keep); !strings.Contains(string(got), "max_bytes = 100") || !strings.Contains(string(got), "log_agent_responses = false") {
+		t.Fatalf("rerun changed content settings: %s", got)
+	}
+}
+
+// --config settings are written after the defaults, and kept by a rerun that
+// doesn't choose content; key= puts back the default.
+func TestConfigSettings(t *testing.T) {
+	cfg, err := parseConfigSettings("codex", []string{"tool_result.max_bytes=8192", "log_agent_responses=false", "environment=dev"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := addEdit("codex", "k", true)
+	e.config = cfg
+	got, err := editTelemetry(nil, e)
+	if err != nil || !strings.Contains(string(got), "max_bytes = 8192") || !strings.Contains(string(got), "log_agent_responses = false") || !strings.Contains(string(got), "environment = 'dev'") {
+		t.Fatalf("%s %v", got, err)
+	}
+	keep := addEdit("codex", "k", true)
+	keep.keepContent = true
+	if again, _ := editTelemetry(got, keep); !bytes.Equal(again, got) {
+		t.Fatalf("rerun lost settings: %s", again)
+	}
+	if d := describeContent("codex", got); d != ", with prompts and up to 8192 bytes of each tool's output; no responses" {
+		t.Fatal(d)
+	}
+
+	cfg, err = parseConfigSettings("claude-code", []string{"CLAUDE_CODE_OTEL_CONTENT_MAX_LENGTH=200000", "OTEL_LOG_TOOL_CONTENT=0", "OTEL_RESOURCE_ATTRIBUTES=team=a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := addEdit("claude-code", "k", true)
+	c.config = cfg
+	got, err = editTelemetry(nil, c)
+	env := readEnvBytes(t, got)
+	if err != nil || env["CLAUDE_CODE_OTEL_CONTENT_MAX_LENGTH"] != "200000" || env["OTEL_LOG_TOOL_CONTENT"] != "0" || env["OTEL_RESOURCE_ATTRIBUTES"] != "team=a,service.namespace=claude-code" {
+		t.Fatalf("%v %v", env, err)
+	}
+	if d := describeContent("claude-code", got); d != ", with prompts, responses and tool details; no tool output" {
+		t.Fatal(d)
+	}
+	cfg, _ = parseConfigSettings("claude-code", []string{"OTEL_LOG_TOOL_CONTENT="})
+	c.config, c.keepContent = cfg, true
+	if got, _ = editTelemetry(got, c); readEnvBytes(t, got)["OTEL_LOG_TOOL_CONTENT"] != "" {
+		t.Fatalf("key= didn't remove it: %s", got)
+	}
+
+	// Never where it goes, the key, or raw bodies.
+	for agent, keys := range map[string][]string{
+		"claude-code": {"OTEL_EXPORTER_OTLP_ENDPOINT=x", "OTEL_EXPORTER_OTLP_HEADERS=x", "OTEL_LOGS_EXPORTER=none", "OTEL_LOG_RAW_API_BODIES=1", "ANTHROPIC_BASE_URL=x", "nokey"},
+		"codex":       {"exporter.otlp-http.endpoint=x", "headers_helper=x", "trace_exporter=none", "Bad.Key=1", "=1"},
+		"cursor":      {"x=1"},
+	} {
+		for _, k := range keys {
+			if _, err := parseConfigSettings(agent, []string{k}); codeOf(err) != "usage_invalid_flags" {
+				t.Errorf("%s %s: %v", agent, k, err)
+			}
+		}
+	}
+}
+
+func readEnvBytes(t *testing.T, b []byte) map[string]string {
+	t.Helper()
+	var doc struct {
+		Env map[string]string `json:"env"`
+	}
+	if err := json.Unmarshal(b, &doc); err != nil {
+		t.Fatal(err)
+	}
+	return doc.Env
 }
 
 func TestCodexManagedConfigIsASource(t *testing.T) {

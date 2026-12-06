@@ -183,6 +183,32 @@ func TestTrialKeepsFieldsChangedDuringIt(t *testing.T) {
 	})
 }
 
+// A --config setting outlives a rerun that doesn't choose content; --content
+// puts the content settings back to their defaults.
+func TestSetupConfigKeptOnRerun(t *testing.T) {
+	clear(fakeKeychain)
+	var ttls []int64
+	srv := trialKeysAPI(t, &ttls)
+	home := t.TempDir()
+	path := filepath.Join(home, ".claude", "settings.json")
+	if _, err := runSetupCmd(t, home, srv.URL, "setup", "claude-code", "--yes", "--content", "--config", "OTEL_LOG_TOOL_CONTENT=0", "--config", "CLAUDE_CODE_OTEL_CONTENT_MAX_LENGTH=1000"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runSetupCmd(t, home, srv.URL, "setup", "claude-code", "--yes", "--rotate-key"); err != nil {
+		t.Fatal(err)
+	}
+	env := readJSONEnv(t, path)
+	if env["OTEL_LOG_TOOL_CONTENT"] != "0" || env["OTEL_LOG_USER_PROMPTS"] != "1" || env["CLAUDE_CODE_OTEL_CONTENT_MAX_LENGTH"] != "1000" {
+		t.Fatalf("rerun lost settings: %v", env)
+	}
+	if _, err := runSetupCmd(t, home, srv.URL, "setup", "claude-code", "--yes", "--content"); err != nil {
+		t.Fatal(err)
+	}
+	if env = readJSONEnv(t, path); env["OTEL_LOG_TOOL_CONTENT"] != "1" || env["CLAUDE_CODE_OTEL_CONTENT_MAX_LENGTH"] != "1000" {
+		t.Fatalf("--content didn't reset content, or dropped a non-content setting: %v", env)
+	}
+}
+
 func readJSONEnv(t *testing.T, path string) map[string]string {
 	t.Helper()
 	b, _ := os.ReadFile(path) // #nosec G304 -- test temp dir

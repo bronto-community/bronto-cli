@@ -103,9 +103,10 @@ var flagClasses = map[string]argClass{
 
 	"eq": argPairs, "ne": argPairs, "gt": argPairs, "ge": argPairs,
 	"lt": argPairs, "le": argPairs, "match": argPairs, "nmatch": argPairs,
-	"field": argPairs,
-	"param": argPairs, // values are query expressions
-	"tag":   argPairs,
+	"field":  argPairs,
+	"param":  argPairs, // values are query expressions
+	"tag":    argPairs,
+	"config": argPairs, // setup's telemetry settings
 
 	"base-url":   argURL,
 	"ingest-url": argURL,
