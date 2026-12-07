@@ -78,7 +78,7 @@ jobs:
             echo "git diff $BASE_SHA...$HEAD_SHA failed" >&2
             exit 1
           fi
-          if printf '%s\n' "$changed" | grep -Eq "$DOCS_PATHS"; then
+          if grep -Eq "$DOCS_PATHS" <<< "$changed"; then
             echo "docs=true" >> "$GITHUB_OUTPUT"
           else
             echo "docs=false" >> "$GITHUB_OUTPUT"
