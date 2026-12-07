@@ -262,8 +262,8 @@ jobs:
           if [ -z "$EXISTING" ]; then
             gh issue create --repo "$GITHUB_REPOSITORY" --label spec-sync \
               --title "$TITLE" --body-file /tmp/issue-body.md
-          elif gh issue view "$EXISTING" --repo "$GITHUB_REPOSITORY" --json body --jq .body \
-              | grep -q "spec-sync:v3:sha256=${UPSTREAM_SHA}"; then
+          elif grep -q "spec-sync:v3:sha256=${UPSTREAM_SHA}" \
+              <<< "$(gh issue view "$EXISTING" --repo "$GITHUB_REPOSITORY" --json body --jq .body)"; then
             echo "::notice::Open issue #${EXISTING} already reports sha ${SHORT_SHA}; nothing to do."
           else
             gh issue edit "$EXISTING" --repo "$GITHUB_REPOSITORY" \
