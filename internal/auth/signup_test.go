@@ -104,8 +104,8 @@ func TestPasswordPoolsAreComplete(t *testing.T) {
 			t.Fatalf("%s: %v", region, err)
 		}
 		want := map[string]string{"eu": "eu-west-1", "us": "us-east-1"}[region]
-		if p.AWSRegion() != want || p.ClientID == "" {
-			t.Errorf("%s: pool %+v in %s", region, p, p.AWSRegion())
+		if p.Region() != want || p.ClientID == "" {
+			t.Errorf("%s: pool %+v in %s", region, p, p.Region())
 		}
 	}
 }

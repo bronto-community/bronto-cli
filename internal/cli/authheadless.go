@@ -44,7 +44,7 @@ var (
 	// signupPollInterval is how often the wait retries the sign-in. Seam for tests.
 	signupPollInterval = 3 * time.Second
 	// signupProvisionInterval is the gentler retry while the organization is
-	// being created: every failed sign-in counts towards Cognito's lockout.
+	// set up.
 	signupProvisionInterval = 10 * time.Second
 	// signupKeyCheckWait bounds the retries of the new key's first check: a
 	// brand-new key can be refused for a moment.
@@ -200,10 +200,8 @@ func runHeadlessSignup(cmd *cobra.Command, b browserLoginOpts, o headlessSignupO
 	switch {
 	case err == nil:
 		app.Notef("Account created for %s.\n", termsafe.Text(u.Email))
-	// Bronto's PreSignUp trigger refuses an address that has an account with
-	// a generic message (it never says which emails exist), so Cognito's own
-	// UsernameExistsException is rarely seen. Its other refusals (an email
-	// domain it doesn't accept) say why, and pass through.
+	// An email that has an account is refused with a generic message; other
+	// refusals pass through as they are.
 	case auth.IsTriggerError(err, "PreSignUp") && !isGenericSignupRefusal(err):
 		_ = secrets.Delete(pwAccount)
 		return clierr.New("auth_signup_failed", auth.TriggerMessage(err, "PreSignUp"))
@@ -288,8 +286,8 @@ func signupWait(ctx context.Context, app *App, cg signupCognito, pool auth.Passw
 			return "", signupTimeout(wait)
 		case auth.IsCognitoError(err, "UserNotConfirmedException"):
 		case auth.IsTriggerError(err, "PreTokenGeneration"), isTimeoutErr(err):
-			// The first sign-in after verification creates the organization;
-			// it fails, or outlasts a request, until that is done.
+			// The organization is set up after verification; sign-in fails
+			// until it's ready.
 			if !provisioning {
 				provisioning = true
 				app.Notef("Email verified. Setting up your organization (this can take a few minutes)...\n")
@@ -315,9 +313,8 @@ func signupWait(ctx context.Context, app *App, cg signupCognito, pool auth.Passw
 // e164 is the phone number format Cognito accepts.
 var e164 = regexp.MustCompile(`^\+[1-9][0-9]{6,14}$`)
 
-// isGenericSignupRefusal reports the PreSignUp trigger's catch-all message,
-// which it sends for an email that has an account (and for a few other
-// refusals it doesn't explain).
+// isGenericSignupRefusal reports the refusal sent for an email that has an
+// account.
 func isGenericSignupRefusal(err error) bool {
 	return strings.Contains(auth.TriggerMessage(err, "PreSignUp"), "issue provisioning your account")
 }
@@ -351,8 +348,7 @@ func signupError(err error) error {
 }
 
 // signupCreateKey creates the profile's API key with the new user's ID
-// token. The API accepts unknown role names silently, so they are spelled
-// out: all three, as a key made by the account's owner in the web app.
+// token, with the roles a key made by the account's owner in the web app has.
 func signupCreateKey(ctx context.Context, baseURL, idToken string) (string, error) {
 	host, _ := os.Hostname()
 	if host == "" {

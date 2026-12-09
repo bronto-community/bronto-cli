@@ -24,8 +24,8 @@ type NewUser struct {
 }
 
 // NewPoolCognito returns a client for a password pool's Cognito endpoint.
-// Its timeout is long: the first sign-in after verification also creates
-// the organization, which can take well over 30 seconds.
+// Its timeout is long: the first sign-in after verification can take well
+// over 30 seconds.
 func NewPoolCognito(p PasswordPool) *Cognito {
 	return &Cognito{Endpoint: p.Endpoint(), HTTP: &http.Client{Timeout: 90 * time.Second}}
 }
@@ -108,9 +108,7 @@ func signinChallengeError(err error) error {
 	return err
 }
 
-// IsTriggerError reports a rejection by one of Bronto's Cognito Lambda
-// triggers ("PreSignUp", "PreTokenGeneration"), which Cognito reports as a
-// UserLambdaValidationException naming the trigger in its message.
+// IsTriggerError reports a refusal by one of Bronto's sign-up checks.
 func IsTriggerError(err error, trigger string) bool {
 	var e *CognitoError
 	return errors.As(err, &e) && e.Type == "UserLambdaValidationException" && strings.Contains(e.Message, trigger)

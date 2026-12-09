@@ -94,15 +94,15 @@ func PasswordPoolFor(region, pool, client string) (PasswordPool, error) {
 	return p, nil
 }
 
-// AWSRegion is the AWS region the pool is in, the part of its id before "_".
-func (p PasswordPool) AWSRegion() string {
+// Region is the region the pool is in.
+func (p PasswordPool) Region() string {
 	r, _, _ := strings.Cut(p.ID, "_")
 	return r
 }
 
 // Endpoint is the Cognito Identity Provider API for the pool.
 func (p PasswordPool) Endpoint() string {
-	return "https://cognito-idp." + p.AWSRegion() + ".amazonaws.com/"
+	return "https://cognito-idp." + p.Region() + ".amazonaws.com/"
 }
 
 // CognitoEndpoint is the Cognito Identity Provider API for the region.

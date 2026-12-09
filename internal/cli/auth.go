@@ -67,8 +67,8 @@ opening a browser. The browser you open it in must be able to reach this machine
 the sign-in returns to a local callback. To sign in from another machine, pick a port
 with --port (1024-65535), forward it (ssh -L PORT:127.0.0.1:PORT user@this-host) and open the URL there.
 
-With --signup --headless there's no browser at all, for agents in containers, cloud
-sandboxes or over SSH: the bronto CLI creates the account itself (email, name, organization,
+With --signup --headless there's no browser at all, for agents in containers or
+cloud sandboxes: the bronto CLI creates the account itself (email, name, organization,
 region), you click the verification link in the email on any device, and it stores a new
 API key for the organization as the profile. The account's password is generated and never
 shown; set one for the web app with "Forgot password". Prefer --signup when a browser can
