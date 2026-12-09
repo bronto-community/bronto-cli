@@ -234,23 +234,11 @@ func runHeadlessSignup(cmd *cobra.Command, b browserLoginOpts, o headlessSignupO
 		return err
 	}
 
-	// Checked again: another run may have stored credentials for this
-	// profile while this one waited, and the key it creates would be unused.
-	if _, _, err := secrets.Get(profile); err == nil && !b.force {
-		return clierr.New("usage_profile_in_use",
-			fmt.Sprintf("profile %q got stored credentials while this sign-up waited", profile)).
-			WithHint("Another sign-in for this profile finished first; no API key was created by this one.")
-	}
 	baseURL := "https://api." + region + ".bronto.io"
 	if _, ok := app.Config.Get("base_url"); ok {
 		baseURL = app.Config.BaseURL()
 	}
-	key, err := signupCreateKey(ctx, baseURL, token)
-	if err != nil {
-		return err
-	}
-	// Stored before it's checked: the key's value exists nowhere else.
-	fallback, err := storeLocked(ctx, profile, key)
+	key, fallback, err := signupStoreKey(ctx, profile, b.force, baseURL, token)
 	if err != nil {
 		return err
 	}
@@ -388,6 +376,37 @@ func signupCreateKey(ctx context.Context, baseURL, idToken string) (string, erro
 			WithHint("Create a key in the web app and run 'bronto auth login --key-stdin'.")
 	}
 	return out.APIKey, nil
+}
+
+// signupStoreKey creates the profile's API key and stores it, holding the
+// profile's lock from the check to the store: another run may have stored
+// credentials for the profile while this one waited, and none can in
+// between. The key is stored before it's checked, as its value exists
+// nowhere else.
+func signupStoreKey(ctx context.Context, profile string, force bool, baseURL, token string) (key string, fallback bool, err error) {
+	unlock, err := secrets.LockProfile(ctx, profile)
+	if err != nil {
+		return "", false, err
+	}
+	defer unlock()
+	if _, _, err := secrets.Get(profile); err == nil && !force {
+		return "", false, clierr.New("usage_profile_in_use",
+			fmt.Sprintf("profile %q got stored credentials while this sign-up waited", profile)).
+			WithHint("Another sign-in for this profile finished first; no API key was created by this one.")
+	}
+	// Bounded like every network call made under the lock, so a waiting
+	// process always gets it.
+	nctx, cancel := context.WithTimeout(ctx, lockedNetworkTimeout)
+	defer cancel()
+	if key, err = signupCreateKey(nctx, baseURL, token); err != nil {
+		if ctx.Err() == nil && nctx.Err() != nil {
+			return "", false, clierr.New("timeout", "creating the API key timed out").WithRetryable().
+				WithHint("Run the same command again to finish the sign-up.")
+		}
+		return "", false, err
+	}
+	fallback, err = secrets.Store(profile, key)
+	return key, fallback, err
 }
 
 // signupCheckKey is the 'auth login' key check, retried for a few seconds

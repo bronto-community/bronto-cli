@@ -96,6 +96,10 @@ func PasswordPoolFor(region, pool, client string) (PasswordPool, error) {
 	if _, _, ok := strings.Cut(p.ID, "_"); !ok {
 		return PasswordPool{}, clierr.New("config_invalid_user_pool", fmt.Sprintf("user pool id %q is not <aws-region>_<id>", p.ID))
 	}
+	if !strings.HasPrefix(p.Region(), region+"-") {
+		return PasswordPool{}, clierr.New("config_invalid_user_pool",
+			fmt.Sprintf("user pool %q is not in region %q", p.ID, region))
+	}
 	return p, nil
 }
 

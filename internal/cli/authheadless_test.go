@@ -283,6 +283,35 @@ func TestHeadlessSignupProfileTakenWhileWaiting(t *testing.T) {
 	}
 }
 
+// The key is created under the profile's lock: while another process holds
+// it, no key is created, and the sign-up only goes ahead once it's free.
+func TestHeadlessSignupCreatesTheKeyUnderTheProfileLock(t *testing.T) {
+	keys := headlessEnv(t, &fakePool{})
+	unlock, err := secrets.LockProfile(context.Background(), "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := runCLI(t, headlessArgs...)
+		done <- err
+	}()
+	time.Sleep(300 * time.Millisecond)
+	keys.mu.Lock()
+	early := len(keys.created)
+	keys.mu.Unlock()
+	unlock()
+	if err := <-done; err != nil {
+		t.Fatalf("signup: %v", err)
+	}
+	if early != 0 {
+		t.Fatal("created a key while another process held the profile's lock")
+	}
+	if len(keys.created) != 1 {
+		t.Fatalf("keys created = %d", len(keys.created))
+	}
+}
+
 func TestHeadlessSignupUsage(t *testing.T) {
 	headlessEnv(t, &fakePool{})
 	for _, tc := range []struct {

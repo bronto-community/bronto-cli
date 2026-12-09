@@ -87,6 +87,9 @@ func TestPasswordPoolFor(t *testing.T) {
 		{"eu", "eu-west-1_Abc", "", "config_invalid_user_pool"},
 		{"eu", "", "client-1", "config_invalid_user_pool"},
 		{"eu", "", "", "auth_headless_unavailable"}, // the built-in pool is emptied below
+		{"eu", "us-east-1_Abc", "c", "config_invalid_user_pool"},
+		{"us", "eu-west-1_Abc", "c", "config_invalid_user_pool"},
+		{"eu", "europe-1_Abc", "c", "config_invalid_user_pool"}, // a prefix, not a substring
 	} {
 		saved := passwordPools["eu"]
 		passwordPools["eu"] = PasswordPool{}
