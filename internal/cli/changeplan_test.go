@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bronto-community/bronto-cli/internal/clierr"
 	"github.com/spf13/cobra"
@@ -164,6 +165,39 @@ func TestPlannedFileWrite(t *testing.T) {
 				t.Fatal(f.Change)
 			}
 		})
+	}
+}
+
+// Two changes to one file in the same clock tick, which Windows' coarse clock
+// makes common, each keep their own backup.
+func TestPlannedFileBackupsInOneClockTick(t *testing.T) {
+	old := timeNow
+	frozen := time.Date(2026, 12, 3, 16, 55, 23, 0, time.UTC)
+	timeNow = func() time.Time { return frozen }
+	t.Cleanup(func() { timeNow = old })
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte(`{"v":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var backups []string
+	for _, next := range []string{`{"v":2}`, `{"v":3}`} {
+		f, err := prepareFileChange(fileChange{File: path, Action: "replace"}, jsonConfig, func([]byte) ([]byte, error) { return []byte(next), nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		backup, err := f.Apply()
+		if err != nil {
+			t.Fatal(err)
+		}
+		backups = append(backups, backup)
+	}
+	if backups[0] == backups[1] {
+		t.Fatalf("same backup twice: %q", backups[0])
+	}
+	for i, want := range []string{`{"v":1}`, `{"v":2}`} {
+		if b, err := os.ReadFile(backups[i]); err != nil || string(b) != want {
+			t.Fatalf("backup %d: %s %v", i, b, err)
+		}
 	}
 }
 

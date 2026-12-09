@@ -1,10 +1,49 @@
 ---
 title: "Connect coding agents"
-description: "Add the Bronto MCP server to Claude Code, Codex or Cursor with the bronto CLI."
+description: "Connect Claude Code, Codex or Cursor to Bronto with the bronto CLI: the MCP server and the agent's own telemetry."
 icon: "plug"
 ---
 
-`bronto mcp` adds the Bronto MCP server to a coding agent, so the agent can search your logs, traces and metrics. The CLI needs no sign-in and no API key for this: it only writes the server's URL into the agent's config. The agent then signs in to Bronto itself, in the browser, with OAuth.
+`bronto setup` connects a coding agent to Bronto in one step:
+
+- **MCP** (Claude Code, Codex, Cursor): adds the Bronto MCP server, so the agent can search your logs, traces and metrics. The agent signs in to Bronto itself, in the browser, with OAuth.
+- **Telemetry** (Claude Code, Codex): turns on the agent's built-in OpenTelemetry export and points it at Bronto, with a 30-day, ingestion-only [API key](https://docs.bronto.io/Account-Management/API-Keys). What's sent is the agent's own logs, metrics and traces, in its own format. Prompts, responses and tool content are sent only with `--content`.
+
+```sh
+bronto setup claude-code              # show the plan for both, ask, then apply
+bronto setup claude-code --dry-run    # the plan only
+bronto setup status                   # each agent's MCP connection and where its telemetry goes
+bronto setup verify claude-code       # send a test record and wait until it's searchable
+bronto setup remove claude-code       # undo both
+```
+
+Telemetry creates an API key, so `bronto setup` needs you [signed in](/cli/getting-started/authentication); `--dry-run` doesn't. Cursor has no OpenTelemetry settings, so for Cursor only MCP is set up.
+
+## Telemetry
+
+| Agent | Settings file | Notes |
+| --- | --- | --- |
+| Claude Code | `~/.claude/settings.json`, or `$CLAUDE_CONFIG_DIR/settings.json` | Takes effect in a new session. Logs land in `claude-code/claude-code` |
+| Codex | `~/.codex/config.toml`, or `$CODEX_HOME/config.toml` | Restart Codex. Logs land in a dataset named after the Codex client, for example `codex_cli_rs`, or `codex_exec` for `codex exec` |
+
+- **The key** is named `bronto-otel-<agent>-<host>` and kept in the OS keychain, like the CLI's own credential, never in the agent's settings. Where there is no keychain (a headless machine, for example) it goes in the CLI's credentials file, readable only by you; when `BRONTO_CONFIG_DIR` moves that file, the helper is told where, since the agent doesn't inherit the variable. The settings get a headers helper that runs `bronto` to read it: [`otelHeadersHelper`](https://code.claude.com/docs/en/monitoring-usage) for Claude Code, `[otel].headers_helper` for Codex 0.170 and later. Rerun `bronto setup <agent>` if you move the bronto CLI. An older Codex can't read a key that way, so its key is in `config.toml`, made readable only by you. Run `bronto setup <agent>` again before the key expires: a valid key is reused, and an expired one is replaced. `bronto setup <agent> --rotate-key` replaces it now, for example after a leak; the old key is left to expire, so revoke it in Bronto.
+- **Existing telemetry:** when the agent sends to another vendor now, from its settings or your shell, the plan names it and replacing it is a separate question in a terminal (No by default). With `--yes`, or without a terminal, `setup` refuses with `usage_confirmation_required` unless you pass `--force`. To keep that vendor, point an OpenTelemetry collector at both instead. An earlier Bronto setup is replaced without asking. When an administrator manages the settings (Claude Code managed settings; Codex `requirements.toml` or `managed_config.toml` in `/etc/codex`), or a collector is configured or listening on this machine, nothing changes, and the plan says how to send to Bronto instead.
+- **Settings elsewhere:** the agent's own settings take precedence over the same variables exported in your shell, and Claude Code ignores exporter settings in a project's `.claude/settings.json`. A project's `.claude/settings.local.json` takes precedence over your user settings, so when it names another destination `setup` refuses with `config_conflict` (`--force` included): the agent would send there with Bronto's key. Remove the setting there, then rerun. `setup` also writes each signal's endpoint, so a per-signal endpoint in your shell can't send a signal, with Bronto's key, somewhere else. Headers set in your shell (`OTEL_EXPORTER_OTLP_HEADERS`) are still added to every request, so the plan names any telemetry it finds there.
+- **Check it:** `bronto setup verify <agent>` reads the settings as the agent does, running its headers helper, sends one test log record with them, and waits up to `--wait` (2 minutes) until it is searchable. It reports each step and the collection and dataset the record landed in (it expects the `x-bronto-collection` header's collection when the header is set), and fails with a code from [exit codes](/cli/reference/exit-codes) at the step that broke. It sends a real record, so it doesn't take `--dry-run`. It checks logs only: Bronto doesn't sort metrics and traces into collections. It doesn't run the agent.
+- **Collection:** Bronto puts OTLP logs in the collection named by the `x-bronto-collection` header, or else by the `service.namespace` resource attribute, and the dataset named by `service.name`. Both agents' headers name their collection (`claude-code`, `codex`). For Claude Code `setup` adds `service.namespace=claude-code` to `OTEL_RESOURCE_ATTRIBUTES` in its settings and keeps any other attributes there. That value replaces one exported in your shell, and the plan says when it does: copy any attributes you want kept into the settings. `codex exec` flushes its telemetry when it exits normally; after an error exit it skips that flush, so the run's last telemetry may be missing. Codex has no setting for resource attributes; `bronto setup verify codex` shows where its logs land.
+- **Content:** without `--content`, prompts and responses aren't sent. Claude Code still sends your account email, organization and session ids. Codex always logs each tool call with its full arguments, so commands, file paths and patches are sent either way; `setup` sets `[otel].tool_result = { max_bytes = 0 }` so tool output isn't, replacing any size set before, and turns off `log_guardian_assessments`.
+  - `bronto setup <agent> --content` adds prompts and responses (Claude Code `OTEL_LOG_USER_PROMPTS` and `OTEL_LOG_ASSISTANT_RESPONSES`; Codex `log_user_prompt`, `log_agent_responses` and its default 2 KiB of tool output) and, for Claude Code, tool details and tool output (`OTEL_LOG_TOOL_DETAILS`, `OTEL_LOG_TOOL_CONTENT`).
+  - Raw API request and response bodies (`OTEL_LOG_RAW_API_BODIES`) carry the whole conversation on every request and stay off: `setup` sets it empty, which also overrides a value exported in your shell or a `file:<dir>` setting (that mode still sends an event per request).
+  - Without the flag, `bronto setup` asks in a terminal (No by default) and leaves content off in a script. A rerun without the flag keeps the content settings as they are; `--content` and `--content=false` set them all back to the defaults for on and off.
+- **Your own settings:** `--config key=value`, repeatable, sets one of the agent's telemetry settings after the defaults: for Claude Code an `OTEL_*` or `CLAUDE_CODE_OTEL_*` variable, for Codex a key in `[otel]`, dotted when nested. For example, `bronto setup codex --content --config tool_result.max_bytes=8192` sends more of each tool's output, and `bronto setup claude-code --content --config OTEL_LOG_TOOL_CONTENT=0` sends prompts and responses but not tool output. The plan lists them. A rerun keeps them, except that `--content` or `--content=false` resets the content settings; `key=` puts back the default. Endpoints, exporters, headers and the headers helper can't be set this way, since they decide where Bronto's key goes, and neither can `OTEL_LOG_RAW_API_BODIES`.
+- **Repository:** for Claude Code, `setup` also sets `OTEL_METRICS_INCLUDE_REPOSITORY=true`, so metrics and events carry the session's repository (`vcs.repository.url.full`, `vcs.owner.name`, `vcs.repository.name`, from the git `origin` remote) for per-repository cost and usage. It's the repository's identity, not its content. Set it to `false` in the settings to turn it off; `setup` keeps your `false`.
+- **Trial:** `bronto setup <agent> --trial` sends to Bronto for 30 days, or for the length you give (`--trial=12h`, `--trial=5m`, up to `90d`), and then puts the agent's earlier telemetry settings back by themselves. Nothing runs in the background: the first time the agent runs its headers helper after the end, the helper restores the settings, forgets the key and sends nothing more. Claude Code runs it about every half hour; Codex when it starts. `bronto setup remove <agent>` ends a trial now, and `--trial` again starts one. Rerunning with `--trial` extends it, with a new key if the current one would expire first; rerunning without it keeps the Bronto settings with no end date (the key still needs renewing every 30 days). Settings changed by hand during the trial are left as they are: ending it puts back only settings that still have the values the trial gave them. A trial over a setup that already reads its key through the headers helper is refused, since ending it would leave that setup without its key: run `bronto setup remove <agent>` first. If the trial's record can't be read, the helper fails instead of handing out the key. `bronto setup status` shows when the trial ends. A trial needs the headers helper, so it isn't available for Codex before 0.170.
+- **`remove`** takes out only the settings `setup` wrote (exporters for Bronto, or for your configured `ingest_url`), and the keychain entry (even when the settings are already gone), and leaves the key to expire.
+- **`status`** reports where telemetry goes from the settings that take effect: an administrator's, then the agent's own (local over user; Claude Code ignores a project's), then your shell's. Settings that switch telemetry off count too.
+
+## MCP only
+
+`bronto mcp` does just the MCP part. It needs no sign-in and no API key: it only writes the server's URL into the agent's config.
 
 ```sh
 bronto mcp add claude-code
@@ -55,5 +94,30 @@ BRONTO_MCP_URL=http://localhost:8080/mcp bronto mcp add codex --name bronto-loca
 ```
 
 The URL must be `https`, or `http` for `localhost`, with no query string. Project config can't set it.
+
+## Troubleshooting
+
+**Codex sends nothing from its conversations, even after a restart.** Codex 0.173 runs conversations in a background app-server daemon that keeps running when you close Codex, and the daemon reads its telemetry settings only when it starts. Typical signs:
+
+- `bronto setup verify codex` passes.
+- Logs from the Codex window arrive (service `codex_cli_rs`), but there are no `codex.user_prompt` or `codex.api_request` events.
+- `codex exec` runs do arrive: they use their own embedded server.
+
+Quit Codex, stop the daemon and start Codex again:
+
+```sh
+cat ~/.codex/app-server-daemon/daemon.pid   # its pid and processStartTime; under $CODEX_HOME if you set it
+kill <pid>
+```
+
+Codex starts a new daemon when it next runs, and its events then arrive from service `codex-app-server`.
+
+**Settings changes don't show up in a running Claude Code session.** Claude Code reads its settings when a session starts. Start a new session.
+
+**Sessions have no repository.** Claude Code takes the repository from the `origin` remote of the directory the session started in. Outside a git repository, or in one with no `origin`, its events have no `vcs.*` attributes. Start the session inside the repository. Codex doesn't report a repository.
+
+**The data isn't where you're looking.** `bronto setup verify <agent>` sends a test record with the agent's own key and searches for it with your profile, so a pass means both are in the same organization. If you don't see that record in the web app, the browser is signed in to another organization.
+
+**The headers helper fails when an agent runs it as a tool.** `bronto setup headers <agent>`, run as a command inside an agent's sandbox (a Codex shell command, for example), can fail with `auth_key_unavailable`: the sandbox can't read the keychain or the credentials file. The agent runs its own helper outside the sandbox, so test the helper from your own terminal instead.
 
 Learn more about [Bronto](https://docs.bronto.io).

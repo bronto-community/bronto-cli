@@ -72,10 +72,12 @@ var flagClasses = map[string]argClass{
 	"time-range":    argValue,
 	"template":      argValue, // id or name
 	"to":            argValue, // RFC3339 time
+	"trial":         argValue, // a length: 30d, 12h
 	"values":        argValue, // a field name, like group-by
 	"window":        argValue,
 
 	"bucket":     argName, // S3 bucket name
+	"config-dir": argName, // local path
 	"download":   argName, // local path
 	"exclude":    argName, // regex
 	"filename":   argName, // local path
@@ -101,9 +103,10 @@ var flagClasses = map[string]argClass{
 
 	"eq": argPairs, "ne": argPairs, "gt": argPairs, "ge": argPairs,
 	"lt": argPairs, "le": argPairs, "match": argPairs, "nmatch": argPairs,
-	"field": argPairs,
-	"param": argPairs, // values are query expressions
-	"tag":   argPairs,
+	"field":  argPairs,
+	"param":  argPairs, // values are query expressions
+	"tag":    argPairs,
+	"config": argPairs, // setup's telemetry settings
 
 	"base-url":   argURL,
 	"ingest-url": argURL,
