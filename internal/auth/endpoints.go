@@ -38,15 +38,22 @@ func EndpointsFor(region, appURL string) (Endpoints, error) {
 }
 
 // AuthorizeURL is the web app page that runs the sign-in (or, with
-// signup, opens on account creation) and redirects back to redirectURI.
-func (e Endpoints) AuthorizeURL(redirectURI, state, publicKey string, signup bool) string {
-	q := url.Values{
-		"redirect_uri": {redirectURI},
-		"state":        {state},
-		"key":          {publicKey},
+// signup, opens on account creation) and redirects back to redirectURI. A
+// loginHint is an email the page pre-fills; the person can change it. extra
+// adds parameters such as utm_source, which attribute a sign-up.
+func (e Endpoints) AuthorizeURL(redirectURI, state, publicKey string, signup bool, loginHint string, extra url.Values) string {
+	q := url.Values{}
+	for k, v := range extra {
+		q[k] = v
 	}
+	q.Set("redirect_uri", redirectURI)
+	q.Set("state", state)
+	q.Set("key", publicKey)
 	if signup {
 		q.Set("mode", "signup")
+	}
+	if loginHint != "" {
+		q.Set("login_hint", loginHint)
 	}
 	return e.LoginURL + "/cli/authorize?" + q.Encode()
 }

@@ -62,7 +62,7 @@ bronto auth login [flags]
 | --- | --- | --- | --- | --- |
 | `--accept-terms` |  | bool |  | with --headless: accept the terms of service (https://www.bronto.io/legal/terms) |
 | `--browser` |  | bool |  | sign in through the Bronto web app instead of storing an API key |
-| `--email` |  | string |  | with --headless: the email address to sign up with (it gets a verification link) |
+| `--email` |  | string |  | the email address: with --headless it signs up with it (and gets a verification link); in the browser it's pre-filled |
 | `--first-name` |  | string |  | with --headless: your first name |
 | `--force` |  | bool |  | sign in again even if the profile already has a valid session |
 | `--headless` |  | bool |  | with --signup: create the account without a browser, verify the email from any device, and store an API key |
@@ -73,6 +73,11 @@ bronto auth login [flags]
 | `--phone` |  | string |  | with --headless: a phone number in international format, e.g. +353861234567 (optional) |
 | `--port` |  | int |  | listen for the sign-in on this fixed port (1024-65535) instead of a random one, so an SSH tunnel can be set up in advance (implies --browser) |
 | `--signup` |  | bool |  | create a Bronto account in the web app, then sign in (implies --browser) |
+| `--utm-campaign` |  | string |  | the utm\_campaign a sign-up through the web app is attributed to |
+| `--utm-content` |  | string |  | the utm\_content a sign-up through the web app is attributed to |
+| `--utm-medium` |  | string | `cli` | the utm\_medium a sign-up through the web app is attributed to |
+| `--utm-source` |  | string | `bronto-cli` | the utm\_source a sign-up through the web app is attributed to |
+| `--utm-term` |  | string |  | the utm\_term a sign-up through the web app is attributed to |
 | `--wait` |  | duration | `5m0s` | how long to wait for the browser sign-in |
 
 Also accepts the [global flags](/cli/reference/commands/global-flags).

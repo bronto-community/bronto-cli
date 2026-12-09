@@ -63,7 +63,7 @@ type headlessSignupOpts struct {
 
 func addHeadlessSignupFlags(cmd *cobra.Command, o *headlessSignupOpts) {
 	f := cmd.Flags()
-	f.StringVar(&o.user.Email, "email", "", "with --headless: the email address to sign up with (it gets a verification link)")
+	f.StringVar(&o.user.Email, "email", "", "the email address: with --headless it signs up with it (and gets a verification link); in the browser it's pre-filled")
 	f.StringVar(&o.user.FirstName, "first-name", "", "with --headless: your first name")
 	f.StringVar(&o.user.LastName, "last-name", "", "with --headless: your last name")
 	f.StringVar(&o.user.Org, "org-name", "", "with --headless: the name of the organization to create")

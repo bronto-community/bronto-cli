@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -62,6 +63,8 @@ type browserLoginOpts struct {
 	portSet   bool // --port was given, even as 0
 	force     bool
 	wait      time.Duration
+	email     string             // pre-filled on the web page (--email)
+	utm       map[string]*string // --utm-source and the rest, by parameter name
 }
 
 // addBrowserLoginFlags registers the browser-login flags.
@@ -73,6 +76,26 @@ func addBrowserLoginFlags(cmd *cobra.Command, o *browserLoginOpts) {
 	f.IntVar(&o.port, "port", 0, "listen for the sign-in on this fixed port (1024-65535) instead of a random one, so an SSH tunnel can be set up in advance (implies --browser)")
 	f.BoolVar(&o.force, "force", false, "sign in again even if the profile already has a valid session")
 	f.DurationVar(&o.wait, "wait", 5*time.Minute, "how long to wait for the browser sign-in")
+	o.utm = map[string]*string{}
+	for _, k := range utmParams {
+		def := map[string]string{"source": "bronto-cli", "medium": "cli"}[k]
+		o.utm[k] = f.String("utm-"+k, def, "the utm_"+k+" a sign-up through the web app is attributed to")
+	}
+}
+
+// utmParams are the UTM parameters the web app records for a sign-up.
+var utmParams = []string{"source", "medium", "campaign", "content", "term"}
+
+// utmValues is the sign-in URL's UTM parameters, for the web app to attribute
+// a sign-up to; empty ones are left out.
+func (o browserLoginOpts) utmValues() url.Values {
+	v := url.Values{}
+	for _, k := range utmParams {
+		if p := o.utm[k]; p != nil && strings.TrimSpace(*p) != "" {
+			v.Set("utm_"+k, strings.TrimSpace(*p))
+		}
+	}
+	return v
 }
 
 func (o browserLoginOpts) wanted() bool { return o.browser || o.signup || o.noBrowser || o.portSet }
@@ -383,7 +406,7 @@ func runBrowserLogin(cmd *cobra.Command, o browserLoginOpts) error {
 		}
 		return ce
 	}
-	u := e.AuthorizeURL(ln.RedirectURI(), state, auth.PublicKeyParam(key), o.signup)
+	u := e.AuthorizeURL(ln.RedirectURI(), state, auth.PublicKeyParam(key), o.signup, o.email, o.utmValues())
 
 	// The URL is printed before anything else can fail or block: it is the
 	// fallback when no browser opens, and an agent shows it to the person.

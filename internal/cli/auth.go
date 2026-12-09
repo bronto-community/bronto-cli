@@ -92,7 +92,7 @@ region, and stores it in the OS keychain.`,
 				}
 				return runHeadlessSignup(cmd, browser, signup)
 			}
-			for _, f := range []string{"email", "first-name", "last-name", "org-name", "phone", "accept-terms"} {
+			for _, f := range []string{"first-name", "last-name", "org-name", "phone", "accept-terms"} {
 				if cmd.Flags().Changed(f) {
 					return clierr.New("usage_invalid_flags", "--"+f+" only applies with --signup --headless")
 				}
@@ -101,7 +101,16 @@ region, and stores it in the OS keychain.`,
 				if keyStdin {
 					return clierr.New("usage_invalid_flags", "--key-stdin cannot be combined with browser sign-in")
 				}
+				if e := signup.user.Email; e != "" {
+					if at := strings.LastIndex(e, "@"); at < 1 || at == len(e)-1 || strings.ContainsAny(e, " \t\r\n") {
+						return clierr.New("usage_invalid_flag", fmt.Sprintf("%q is not an email address", e))
+					}
+					browser.email = e
+				}
 				return runBrowserLogin(cmd, browser)
+			}
+			if cmd.Flags().Changed("email") {
+				return clierr.New("usage_invalid_flags", "--email only applies to a sign-in or sign-up through the browser, or with --headless")
 			}
 			return runAuthLogin(cmd, keyStdin)
 		},

@@ -235,6 +235,42 @@ func TestBrowserLoginSignupURL(t *testing.T) {
 	}
 }
 
+// --email pre-fills the web page; it isn't an email the sign-in has to use.
+func TestBrowserLoginEmailIsALoginHint(t *testing.T) {
+	browserLoginEnv(t)
+	opened, open := webApp("", nil)
+	stubVar(t, &browserOpen, open)
+	if _, _, err := runCLI(t, "auth", "login", "--signup", "--region", "eu", "--email", "ada+cli@example.com", "-o", "json"); err != nil {
+		t.Fatal(err)
+	}
+	u, _ := url.Parse(<-opened)
+	if u.Query().Get("login_hint") != "ada+cli@example.com" || u.Query().Get("mode") != "signup" {
+		t.Fatalf("signup URL %s", u)
+	}
+	// Attributed to the CLI by default, so the web app tags the sign-up.
+	if u.Query().Get("utm_source") != "bronto-cli" || u.Query().Get("utm_medium") != "cli" || u.Query().Has("utm_campaign") {
+		t.Fatalf("UTMs in %s", u)
+	}
+	_, _, err := runCLI(t, "auth", "login", "--browser", "--region", "eu", "--email", "not-an-email")
+	_ = wantCLIErr(t, err, "usage_invalid_flag", 2)
+}
+
+// The --utm-* flags replace the defaults, so an agent can pass on the
+// campaign of the page it was sent to.
+func TestBrowserLoginUTMFlags(t *testing.T) {
+	browserLoginEnv(t)
+	opened, open := webApp("", nil)
+	stubVar(t, &browserOpen, open)
+	if _, _, err := runCLI(t, "auth", "login", "--signup", "--region", "eu", "-o", "json",
+		"--utm-source", "agent-setup-page", "--utm-medium", "agent", "--utm-content", "claude-code"); err != nil {
+		t.Fatal(err)
+	}
+	q := func() url.Values { u, _ := url.Parse(<-opened); return u.Query() }()
+	if q.Get("utm_source") != "agent-setup-page" || q.Get("utm_medium") != "agent" || q.Get("utm_content") != "claude-code" {
+		t.Fatalf("UTMs %v", q)
+	}
+}
+
 func TestBrowserLoginAlreadyLoggedIn(t *testing.T) {
 	r := browserLoginEnv(t)
 	storeSession(t, secrets.Session{Region: "eu", Pool: "social", ClientID: "client-1",
