@@ -73,8 +73,17 @@ func srpSignature(poolName, userID, password, saltHex, secretBlockB64, timestamp
 	if err != nil {
 		return "", err
 	}
+	if u.Sign() == 0 {
+		return "", errBadChallenge
+	}
+	// The salt is padded as a number, as amazon-cognito-identity-js does:
+	// leading zeros in the hex Cognito sends are dropped first.
+	salt, ok := new(big.Int).SetString(saltHex, 16)
+	if !ok {
+		return "", errBadChallenge
+	}
 	inner := sha256.Sum256([]byte(poolName + userID + ":" + password))
-	x, err := srpHashInt(srpPad(saltHex) + hex.EncodeToString(inner[:]))
+	x, err := srpHashInt(srpPad(salt.Text(16)) + hex.EncodeToString(inner[:]))
 	if err != nil {
 		return "", err
 	}

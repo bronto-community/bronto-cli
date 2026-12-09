@@ -41,6 +41,31 @@ func TestSRPSignatureVector(t *testing.T) {
 	}
 }
 
+// The salt is a number: leading zeros in its hex don't change the signature,
+// as in amazon-cognito-identity-js. Padding the text as sent made a salt
+// starting 00 then a byte below 80 sign every attempt wrong.
+func TestSRPSaltLeadingZeros(t *testing.T) {
+	a := big.NewInt(0).Lsh(big.NewInt(1), 1000)
+	B := new(big.Int).Exp(srpG, big.NewInt(98765), srpN)
+	sign := func(salt string) string {
+		t.Helper()
+		sig, err := srpSignature("P", "u", "pw", salt, "AAECAw==", "ts", a, B)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sig
+	}
+	if sign("0012ab34") != sign("12ab34") || sign("000012ab34") != sign("12ab34") {
+		t.Fatal("leading zeros in the salt changed the signature")
+	}
+	if sign("12ab34") == sign("13ab34") {
+		t.Fatal("the salt doesn't reach the signature")
+	}
+	if _, err := srpSignature("P", "u", "pw", "", "AAECAw==", "ts", a, B); err == nil {
+		t.Fatal("accepted an empty salt")
+	}
+}
+
 func TestSRPRejectsAZeroServerValue(t *testing.T) {
 	if _, err := srpSignature("P", "u", "pw", "01", "AA==", "ts", big.NewInt(5), new(big.Int).Set(srpN)); err == nil {
 		t.Fatal("accepted B = N (B mod N == 0)")
