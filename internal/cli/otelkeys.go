@@ -36,13 +36,21 @@ func otelKeyAccount(agent string) string {
 	return "otel:" + agent
 }
 
+// otelKeychain reports whether the key can go in the OS keychain here. It
+// can't in an agent's sandbox: the key then goes in the credentials file,
+// and the helper is told to read it there and nowhere else, so it never
+// picks up an older key from the keychain instead.
+var otelKeychain = secrets.KeychainAvailable
+
 var otelKeyStore = func(agent, key string) (fallback bool, err error) {
-	return secrets.Store(otelKeyAccount(agent), key)
+	file := !otelKeychain()
+	return file, secrets.StoreIn(otelKeyAccount(agent), key, file)
 }
 var otelKeyLoad = func(agent string) (string, error) {
 	key, _, err := secrets.Get(otelKeyAccount(agent))
 	return key, err
 }
+var otelKeyLoadFile = func(agent string) (string, error) { return secrets.GetFile(otelKeyAccount(agent)) }
 var otelKeyDelete = func(agent string) error { return secrets.Delete(otelKeyAccount(agent)) }
 
 // brontoExecutable is the running binary. The helper runs it by absolute
@@ -54,6 +62,9 @@ func headersHelperArgs(agent string) string { return " setup headers " + agent }
 // configDirFlag tells the helper where the credentials file is when setup ran
 // with BRONTO_CONFIG_DIR: the agent that runs the helper doesn't inherit it.
 const configDirFlag = " --config-dir "
+
+// keyStoreFileFlag tells the helper the key is in the credentials file.
+const keyStoreFileFlag = " --key-store file"
 
 // helperGOOS is the platform whose shell runs the helper; a var for tests.
 var helperGOOS = runtime.GOOS
@@ -82,6 +93,9 @@ func headersHelperCommand(agent string) (string, error) {
 		return "", err
 	}
 	cmd += headersHelperArgs(agent)
+	if !otelKeychain() {
+		cmd += keyStoreFileFlag
+	}
 	if dir := os.Getenv("BRONTO_CONFIG_DIR"); dir != "" {
 		if abs, err := filepath.Abs(dir); err == nil {
 			dir = abs
@@ -100,7 +114,7 @@ func isOurHeadersHelper(s, agent string) bool {
 	if before, _, ok := strings.Cut(s, configDirFlag); ok {
 		s = before
 	}
-	return strings.HasSuffix(s, headersHelperArgs(agent))
+	return strings.HasSuffix(strings.TrimSuffix(s, keyStoreFileFlag), headersHelperArgs(agent))
 }
 
 // codexHeadersHelperSince is the first Codex with [otel].headers_helper.
@@ -163,7 +177,7 @@ func versionLess(a, b [3]int) bool {
 
 // newSetupHeadersCmd prints an agent's export headers for its headers helper.
 func newSetupHeadersCmd() *cobra.Command {
-	var configDir string
+	var configDir, keyStore string
 	cmd := &cobra.Command{
 		Use:    "headers <agent>",
 		Short:  "Print an agent's telemetry headers from the OS keychain (run by the agent's headers helper)",
@@ -193,7 +207,15 @@ func newSetupHeadersCmd() *cobra.Command {
 				_, err = fmt.Fprintln(cmd.OutOrStdout(), "{}")
 				return err
 			}
-			key, err := otelKeyLoad(args[0])
+			var key string
+			switch keyStore {
+			case "":
+				key, err = otelKeyLoad(args[0])
+			case "file":
+				key, err = otelKeyLoadFile(args[0])
+			default:
+				return clierr.New("usage_invalid_flag", "--key-store must be file")
+			}
 			if err != nil || key == "" {
 				return clierr.New("auth_key_unavailable", "no stored telemetry key for "+args[0]).WithHint("Run: bronto setup " + args[0])
 			}
@@ -203,6 +225,7 @@ func newSetupHeadersCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&configDir, "config-dir", "", "the directory setup stored the key's fallback credentials file under (BRONTO_CONFIG_DIR)")
+	cmd.Flags().StringVar(&keyStore, "key-store", "", "file: the key is in the credentials file, not the OS keychain")
 	return cmd
 }
 

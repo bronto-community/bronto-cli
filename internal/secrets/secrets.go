@@ -37,6 +37,26 @@ func Store(profile, key string) (bool, error) {
 	return false, nil
 }
 
+// KeychainAvailable reports whether the OS keychain can be used here; an
+// agent's sandbox or a machine without a keychain service can't use it.
+func KeychainAvailable() bool {
+	_, err := keyring.Get(service, "bronto-cli-keychain-check")
+	return err == nil || errors.Is(err, keyring.ErrNotFound)
+}
+
+// StoreIn stores a credential in one place only: the OS keychain, or the
+// credentials file when file is set. Unlike Store, it never falls back, so
+// the reader can be told where to look.
+func StoreIn(name, key string, file bool) error {
+	if file {
+		return fileStore(account(name), key)
+	}
+	return keyring.Set(service, account(name), key)
+}
+
+// GetFile reads a credential from the credentials file only.
+func GetFile(name string) (string, error) { return fileGet(account(name)) }
+
 // Get resolves the stored credential for profile: the OS keychain first,
 // falling back to the credentials file when the keychain has no entry (or
 // is unavailable). A corrupt fallback file is a genuine, typed error (a

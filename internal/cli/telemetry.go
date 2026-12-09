@@ -228,6 +228,10 @@ func planTelemetry(cmd *cobra.Command, app *App, agent string, o telemetryOption
 	}[agent]
 	if !t.helper {
 		c.Note = "Codex before 0.170 can't read the key from the OS keychain, so it is kept in this file, readable only by you."
+	} else if !t.remove && !otelKeychain() {
+		c.Note = strings.Replace(c.Note, "The key is kept in the OS keychain, not this file;",
+			"The OS keychain can't be reached from here (a sandbox?), so the key is kept in the bronto credentials file, readable only by you, not this file; "+
+				"run this command outside the sandbox to keep it in the keychain instead;", 1)
 	}
 	if c.Action == "" {
 		c.Action = "add"

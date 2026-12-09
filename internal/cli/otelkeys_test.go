@@ -15,10 +15,21 @@ import (
 	"github.com/bronto-community/bronto-cli/internal/secrets"
 )
 
-// Tests never touch the OS keychain: telemetry keys go to this map.
+// Tests never touch the OS keychain: telemetry keys go to this map, or to
+// fakeKeyFile for a test that has no keychain.
 var fakeKeychain = map[string]string{}
+var fakeKeyFile = map[string]string{}
 
 func init() {
+	// The keychain is there unless a test says otherwise: the result must not
+	// depend on where the tests run (an agent's sandbox has none).
+	otelKeychain = func() bool { return true }
+	otelKeyLoadFile = func(agent string) (string, error) {
+		if k, ok := fakeKeyFile[agent]; ok {
+			return k, nil
+		}
+		return "", secrets.ErrNotFound
+	}
 	otelKeyStore = func(agent, key string) (bool, error) { fakeKeychain[agent] = key; return false, nil }
 	otelKeyLoad = func(agent string) (string, error) {
 		if k, ok := fakeKeychain[agent]; ok {

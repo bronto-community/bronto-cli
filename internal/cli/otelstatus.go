@@ -266,6 +266,29 @@ func inspectOTel(home, work, override, goos, agent string, env map[string]string
 		}
 		out = append(out, otelFinding{addr, "listener", "local collector", v, c})
 	}
+	if env["CLAUDECODE"] == "1" {
+		out = dropClaudeCodeEnv(out)
+	}
+	return out
+}
+
+// dropClaudeCodeEnv leaves out what Claude Code puts in the environment of
+// the commands it runs: the "env" of its settings files. Run there, setup
+// would otherwise report its own settings as also set in the environment.
+func dropClaudeCodeEnv(in []otelFinding) []otelFinding {
+	settings := map[string]bool{}
+	for _, f := range in {
+		if f.Scope == "user" || f.Scope == "project" || f.Scope == "local" || f.Scope == "managed" {
+			settings[f.Name+"="+f.Value] = true
+		}
+	}
+	out := in[:0:0]
+	for _, f := range in {
+		if f.Scope == "environment" && settings[f.Name+"="+f.Value] {
+			continue
+		}
+		out = append(out, f)
+	}
 	return out
 }
 
