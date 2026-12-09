@@ -1,0 +1,464 @@
+package cli
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math/big"
+	"net/http"
+	"os"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/bronto-community/bronto-cli/internal/api"
+	"github.com/bronto-community/bronto-cli/internal/auth"
+	"github.com/bronto-community/bronto-cli/internal/clierr"
+	"github.com/bronto-community/bronto-cli/internal/config"
+	"github.com/bronto-community/bronto-cli/internal/output"
+	"github.com/bronto-community/bronto-cli/internal/secrets"
+	"github.com/bronto-community/bronto-cli/internal/termsafe"
+	"github.com/bronto-community/bronto-cli/internal/version"
+)
+
+// 'bronto auth login --signup --headless' creates a Bronto account with no
+// browser on this machine: it signs up with Cognito directly, waits for the
+// person to click the verification link (on any device), signs in once with
+// a generated password and stores a new API key as the profile.
+
+const signupTermsURL = "https://www.bronto.io/legal/terms"
+
+// headlessWaitDefault is how long to wait for the verification link when
+// --wait isn't given: an email takes longer to reach than a browser tab.
+const headlessWaitDefault = 30 * time.Minute
+
+var (
+	// newSignupCognito returns the Cognito client for a password pool. Seam for tests.
+	newSignupCognito = func(p auth.PasswordPool) signupCognito { return auth.NewPoolCognito(p) }
+	// signupPollInterval is how often the wait retries the sign-in. Seam for tests.
+	signupPollInterval = 3 * time.Second
+	// signupProvisionInterval is the gentler retry while the organization is
+	// being created: every failed sign-in counts towards Cognito's lockout.
+	signupProvisionInterval = 10 * time.Second
+	// signupKeyCheckWait bounds the retries of the new key's first check: a
+	// brand-new key can be refused for a moment.
+	signupKeyCheckWait = 10 * time.Second
+)
+
+type signupCognito interface {
+	SignUp(ctx context.Context, p auth.PasswordPool, u auth.NewUser, password string) error
+	SignIn(ctx context.Context, p auth.PasswordPool, email, password string) (string, error)
+}
+
+type headlessSignupOpts struct {
+	user        auth.NewUser
+	acceptTerms bool
+}
+
+func addHeadlessSignupFlags(cmd *cobra.Command, o *headlessSignupOpts) {
+	f := cmd.Flags()
+	f.StringVar(&o.user.Email, "email", "", "with --headless: the email address to sign up with (it gets a verification link)")
+	f.StringVar(&o.user.FirstName, "first-name", "", "with --headless: your first name")
+	f.StringVar(&o.user.LastName, "last-name", "", "with --headless: your last name")
+	f.StringVar(&o.user.Org, "org-name", "", "with --headless: the name of the organization to create")
+	f.StringVar(&o.user.Phone, "phone", "", "with --headless: a phone number in international format, e.g. +353861234567 (optional)")
+	f.BoolVar(&o.acceptTerms, "accept-terms", false, "with --headless: accept the terms of service ("+signupTermsURL+")")
+}
+
+// signupPasswordAccount is where the generated password waits, between the
+// sign-up and the first sign-in, so that running the command again picks up
+// an unfinished sign-up. It is deleted once the API key is stored.
+func signupPasswordAccount(profile, email string) string {
+	return profile + "/signup-password/" + strings.ToLower(email)
+}
+
+func runHeadlessSignup(cmd *cobra.Command, b browserLoginOpts, o headlessSignupOpts) error {
+	if !b.signup {
+		return clierr.New("usage_invalid_flags", "--headless only creates accounts: add --signup").
+			WithHint("To sign in to an account that exists, use 'bronto auth login --browser', or a key with --key-stdin.")
+	}
+	if b.browser || b.noBrowser || b.portSet {
+		return clierr.New("usage_conflicting_flags", "--headless can't be combined with --browser, --no-browser or --port")
+	}
+	if b.wait <= 0 {
+		return clierr.New("usage_invalid_flags", "--wait must be positive")
+	}
+	wait := b.wait
+	if !cmd.Flags().Changed("wait") {
+		wait = headlessWaitDefault
+	}
+	app, err := newApp(cmd, appOptions{allowNewProfile: true})
+	if err != nil {
+		return err
+	}
+	format, err := app.DetectFormat(false)
+	if err != nil {
+		return err
+	}
+	machine := format == output.FormatJSON || format == output.FormatJSONL
+	profile := profileOrDefault(app.Config.Profile())
+	if _, _, err := secrets.Get(profile); err == nil && !b.force {
+		return clierr.New("usage_profile_in_use", fmt.Sprintf("profile %q already has stored credentials", profile)).
+			WithHint("Pass --profile <name> to keep the new account in its own profile, or --force to replace them.")
+	}
+
+	interactive := stdinIsTTY() && stdoutIsTTY()
+	in := bufio.NewReader(cmd.InOrStdin())
+	ask := func(val *string, flag, label string) error {
+		if *val != "" {
+			return nil
+		}
+		if !interactive {
+			return clierr.New("usage_missing_flag", "--"+flag+" is required when there is no terminal to ask on").
+				WithHint("Pass --email, --first-name, --last-name, --org-name, --region and --accept-terms.")
+		}
+		for {
+			_, _ = fmt.Fprint(app.Stderr, label+": ")
+			line, err := in.ReadString('\n')
+			if s := strings.TrimSpace(line); s != "" {
+				*val = s
+				return nil
+			}
+			if err != nil {
+				return clierr.New("usage_missing_flag", "--"+flag+" is required")
+			}
+		}
+	}
+	u := o.user
+	if err := ask(&u.Email, "email", "Email"); err != nil {
+		return err
+	}
+	if at := strings.LastIndex(u.Email, "@"); at < 1 || at == len(u.Email)-1 {
+		return clierr.New("usage_invalid_flag", fmt.Sprintf("%q is not an email address", u.Email))
+	}
+	for _, q := range []struct {
+		val         *string
+		flag, label string
+	}{
+		{&u.FirstName, "first-name", "First name"},
+		{&u.LastName, "last-name", "Last name"},
+		{&u.Org, "org-name", "Organization name"},
+	} {
+		if err := ask(q.val, q.flag, q.label); err != nil {
+			return err
+		}
+	}
+	if u.Phone != "" && !e164.MatchString(u.Phone) {
+		return clierr.New("usage_invalid_flag", fmt.Sprintf("%q is not a phone number in international format", u.Phone)).
+			WithHint("Start with + and the country code, with no spaces: +353861234567.")
+	}
+	// Only an explicit choice counts: an account's region can't be changed,
+	// so the built-in default or a profile's region must not pick it.
+	region, _ := cmd.Flags().GetString("region")
+	if err := ask(&region, "region", "Region, eu or us (it can't be changed later)"); err != nil {
+		return err
+	}
+	region = strings.ToLower(region)
+	pool, err := auth.PasswordPoolFor(region, os.Getenv(auth.UserPoolEnv), os.Getenv(auth.UserPoolClientEnv))
+	if err != nil {
+		return err
+	}
+
+	if !machine {
+		_, _ = fmt.Fprintf(app.Stderr, "\nCreating a Bronto account:\n  Email         %s\n  Name          %s %s\n"+
+			"  Organization  %s\n  Region        %s\n\n",
+			termsafe.Text(u.Email), termsafe.Text(u.FirstName), termsafe.Text(u.LastName), termsafe.Text(u.Org), region)
+	}
+	if !o.acceptTerms {
+		answer := ""
+		if err := ask(&answer, "accept-terms", "Accept the terms of service at "+signupTermsURL+"? [y/N]"); err != nil {
+			return err
+		}
+		if a := strings.ToLower(answer); a != "y" && a != "yes" {
+			return clierr.New("usage_confirmation_required", "the terms of service were not accepted")
+		}
+	}
+
+	// The password is generated and never shown. It is kept until the first
+	// sign-in, so a rerun after an interruption can finish the same sign-up.
+	pwAccount := signupPasswordAccount(profile, u.Email)
+	password, _, gerr := secrets.Get(pwAccount)
+	resuming := gerr == nil && password != ""
+	if !resuming {
+		if password, err = generatePassword(); err != nil {
+			return err
+		}
+		if _, err := secrets.Store(pwAccount, password); err != nil {
+			return err
+		}
+	}
+
+	ctx := cmd.Context()
+	cg := newSignupCognito(pool)
+	err = cg.SignUp(ctx, pool, u, password)
+	switch {
+	case err == nil:
+		app.Notef("Account created for %s.\n", termsafe.Text(u.Email))
+	// Bronto's PreSignUp trigger refuses an address that has an account with
+	// a generic message (it never says which emails exist), so Cognito's own
+	// UsernameExistsException is rarely seen. Its other refusals (an email
+	// domain it doesn't accept) say why, and pass through.
+	case auth.IsTriggerError(err, "PreSignUp") && !isGenericSignupRefusal(err):
+		_ = secrets.Delete(pwAccount)
+		return clierr.New("auth_signup_failed", auth.TriggerMessage(err, "PreSignUp"))
+	case auth.IsCognitoError(err, "UsernameExistsException"), auth.IsTriggerError(err, "PreSignUp"):
+		if !resuming {
+			_ = secrets.Delete(pwAccount)
+			return clierr.New("auth_account_exists", "an account for "+u.Email+" may already exist").
+				WithHint("Sign in with 'bronto auth login --browser', or with an API key: 'bronto auth login --key-stdin'.")
+		}
+		app.Notef("Picking up the sign-up for %s.\n", termsafe.Text(u.Email))
+	default:
+		return signupError(err)
+	}
+
+	if machine {
+		p, err := app.PrinterFor(output.FormatJSONL)
+		if err != nil {
+			return err
+		}
+		if err := p.PrintJSON(map[string]any{"status": "awaiting_verification", "email": u.Email}); err != nil {
+			return err
+		}
+	} else {
+		_, _ = fmt.Fprintf(app.Stderr, "\nCheck your email: we sent a verification link to %s.\n"+
+			"Click it on any device and this command carries on by itself (it waits up to %s).\n\n",
+			termsafe.Text(u.Email), shortDuration(wait))
+	}
+	token, err := signupWait(ctx, app, cg, pool, u.Email, password, wait)
+	if err != nil {
+		return err
+	}
+
+	baseURL := "https://api." + region + ".bronto.io"
+	if _, ok := app.Config.Get("base_url"); ok {
+		baseURL = app.Config.BaseURL()
+	}
+	key, err := signupCreateKey(ctx, baseURL, token)
+	if err != nil {
+		return err
+	}
+	// Stored before it's checked: the key's value exists nowhere else.
+	fallback, err := storeLocked(ctx, profile, key)
+	if err != nil {
+		return err
+	}
+	_ = secrets.Delete(pwAccount)
+	dir, err := configDir()
+	if err != nil {
+		return err
+	}
+	if err := config.SetUserValue(dir, profile, "region", region); err != nil {
+		return err
+	}
+	if err := config.SetDefaultProfile(dir, profile); err != nil {
+		return err
+	}
+	if err := signupCheckKey(ctx, regionCandidate{region: region, baseURL: baseURL}, key); err != nil {
+		return err
+	}
+	return reportSignup(app, machine, profile, u, region, fallback)
+}
+
+// signupWait retries the sign-in until the email is verified and the
+// organization exists, and returns the ID token.
+func signupWait(ctx context.Context, app *App, cg signupCognito, pool auth.PasswordPool, email, password string,
+	wait time.Duration) (string, error) {
+	wctx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	start := time.Now()
+	lastNote := time.Duration(0)
+	provisioning := false
+	for {
+		token, err := cg.SignIn(wctx, pool, email, password)
+		if err == nil {
+			return token, nil
+		}
+		interval := signupPollInterval
+		switch {
+		case ctx.Err() != nil:
+			return "", ctx.Err()
+		case wctx.Err() != nil:
+			return "", signupTimeout(wait)
+		case auth.IsCognitoError(err, "UserNotConfirmedException"):
+		case auth.IsTriggerError(err, "PreTokenGeneration"), isTimeoutErr(err):
+			// The first sign-in after verification creates the organization;
+			// it fails, or outlasts a request, until that is done.
+			if !provisioning {
+				provisioning = true
+				app.Notef("Email verified. Setting up your organization (this can take a few minutes)...\n")
+			}
+			interval = signupProvisionInterval
+		default:
+			return "", signupError(err)
+		}
+		if elapsed := time.Since(start); elapsed-lastNote >= time.Minute {
+			lastNote = elapsed
+			app.Notef("Still waiting (%s)...\n", shortDuration(elapsed.Round(time.Minute)))
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-wctx.Done():
+			return "", signupTimeout(wait)
+		case <-time.After(interval):
+		}
+	}
+}
+
+// e164 is the phone number format Cognito accepts.
+var e164 = regexp.MustCompile(`^\+[1-9][0-9]{6,14}$`)
+
+// isGenericSignupRefusal reports the PreSignUp trigger's catch-all message,
+// which it sends for an email that has an account (and for a few other
+// refusals it doesn't explain).
+func isGenericSignupRefusal(err error) bool {
+	return strings.Contains(auth.TriggerMessage(err, "PreSignUp"), "issue provisioning your account")
+}
+
+func signupTimeout(wait time.Duration) error {
+	return clierr.New("timeout", "the email was not verified within "+shortDuration(wait)).
+		WithHint("The account exists. After clicking the link, run the same command again to finish.")
+}
+
+func isTimeoutErr(err error) bool {
+	var ce *clierr.Error
+	return errors.As(err, &ce) && ce.Code == "timeout"
+}
+
+// signupError turns a Cognito refusal into a CLI error. Cognito's messages
+// are written for end users ("Password did not conform with policy"), so
+// they pass through.
+func signupError(err error) error {
+	var e *auth.CognitoError
+	if !errors.As(err, &e) {
+		return err
+	}
+	ce := clierr.New("auth_signup_failed", e.Message+" ("+e.Type+")")
+	switch e.Type {
+	case "TooManyRequestsException", "LimitExceededException":
+		ce = ce.WithRetryable().WithHint("Wait a minute and try again.")
+	case "NotAuthorizedException":
+		ce = ce.WithHint("Too many sign-in attempts can lock the account for a while; wait a few minutes and run this again.")
+	}
+	return ce
+}
+
+// signupCreateKey creates the profile's API key with the new user's ID
+// token. The API accepts unknown role names silently, so they are spelled
+// out: all three, as a key made by the account's owner in the web app.
+func signupCreateKey(ctx context.Context, baseURL, idToken string) (string, error) {
+	host, _ := os.Hostname()
+	if host == "" {
+		host = "cli"
+	}
+	body, _ := json.Marshal(map[string]any{
+		"name":  "bronto-cli-" + host,
+		"roles": []string{"IngestionApi", "SearchApi", "AdminApi"},
+	})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/api-keys", bytes.NewReader(body))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	client := &http.Client{
+		Timeout:       30 * time.Second,
+		CheckRedirect: api.RefuseCrossHostRedirect,
+		Transport: &api.Transport{BearerToken: idToken, UserAgent: api.UserAgent(version.Version),
+			MaxRetries: 2, Base: http.DefaultTransport},
+	}
+	resp, err := api.Do(client, req)
+	if err != nil {
+		return "", err
+	}
+	var out struct {
+		APIKey string `json:"api_key"`
+	}
+	if err := json.Unmarshal(resp.Body, &out); err != nil || out.APIKey == "" {
+		return "", clierr.New("api_unexpected_response", "the API created a key but did not return its value").
+			WithHint("Create a key in the web app and run 'bronto auth login --key-stdin'.")
+	}
+	return out.APIKey, nil
+}
+
+// signupCheckKey is the 'auth login' key check, retried for a few seconds
+// while the new key is still refused.
+func signupCheckKey(ctx context.Context, c regionCandidate, key string) error {
+	deadline := time.Now().Add(signupKeyCheckWait)
+	for {
+		err := probeRegion(ctx, c, key)
+		if err == nil || !isAuthRejection(err) || time.Now().After(deadline) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Second):
+		}
+	}
+}
+
+func reportSignup(app *App, machine bool, profile string, u auth.NewUser, region string, fallback bool) error {
+	if machine {
+		p, err := app.PrinterFor(output.FormatJSONL)
+		if err != nil {
+			return err
+		}
+		return p.PrintJSON(map[string]any{
+			"status": "signed_up", "profile": profile, "email": u.Email, "org": u.Org, "region": region,
+		})
+	}
+	where := "OS keychain"
+	if fallback {
+		where = "credentials file"
+	}
+	app.Notef("Welcome to Bronto, %s. Organization %s (region %s) is ready, and an API key for it is stored "+
+		"in the %s under profile %q.\n\n"+
+		"Next: 'bronto setup claude-code' (or codex, cursor) connects your coding agent.\n"+
+		"For the web app, set a password with \"Forgot password\" on its sign-in page: the one used here "+
+		"was generated and never shown.\n",
+		termsafe.Text(u.FirstName), termsafe.Text(u.Org), region, where, profile)
+	return nil
+}
+
+// signupSpecials are the special characters the web sign-up form accepts.
+const signupSpecials = `!"#$%&()*,.:<>?@^{|}`
+
+// generatePassword returns 24 random characters that meet the pool's
+// rules: a digit, upper and lower case, and a special character.
+func generatePassword() (string, error) {
+	const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!#%*,.:?@^"
+	for {
+		b := make([]byte, 24)
+		for i := range b {
+			n, err := rand.Int(rand.Reader, big.NewInt(int64(len(alphabet))))
+			if err != nil {
+				return "", err
+			}
+			b[i] = alphabet[n.Int64()]
+		}
+		pw := string(b)
+		if strings.ContainsAny(pw, "0123456789") && strings.ContainsAny(pw, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") &&
+			strings.ContainsAny(pw, "abcdefghijklmnopqrstuvwxyz") && strings.ContainsAny(pw, signupSpecials) {
+			return pw, nil
+		}
+	}
+}
+
+// shortDuration prints 30m0s as 30m and 1h0m0s as 1h.
+func shortDuration(d time.Duration) string {
+	s := d.String()
+	if strings.HasSuffix(s, "m0s") {
+		s = strings.TrimSuffix(s, "0s")
+	}
+	if strings.HasSuffix(s, "h0m") {
+		s = strings.TrimSuffix(s, "0m")
+	}
+	return s
+}

@@ -1,0 +1,264 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/zalando/go-keyring"
+
+	"github.com/bronto-community/bronto-cli/internal/auth"
+	"github.com/bronto-community/bronto-cli/internal/secrets"
+)
+
+const signupTestKey = "bk_signup_test_key_0123456789"
+
+// fakePool stands in for the user pool: SignUp records the account, and
+// SignIn answers each call with the next of its scripted errors, then a
+// token.
+type fakePool struct {
+	mu        sync.Mutex
+	signUpErr error
+	signIns   []error // answered in turn; a token once they run out
+	users     []auth.NewUser
+	passwords []string
+	signInPw  []string
+}
+
+func (f *fakePool) SignUp(_ context.Context, _ auth.PasswordPool, u auth.NewUser, pw string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.users = append(f.users, u)
+	f.passwords = append(f.passwords, pw)
+	return f.signUpErr
+}
+
+func (f *fakePool) SignIn(_ context.Context, _ auth.PasswordPool, _, pw string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.signInPw = append(f.signInPw, pw)
+	if len(f.signIns) > 0 {
+		err := f.signIns[0]
+		f.signIns = f.signIns[1:]
+		return "", err
+	}
+	return "id-token-for-ada", nil
+}
+
+// fakeKeyAPI is the Bronto API: it creates one key for the ID token and
+// accepts that key on the region probe.
+type fakeKeyAPI struct {
+	mu      sync.Mutex
+	created []map[string]any
+}
+
+func (a *fakeKeyAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	switch {
+	case r.Method == http.MethodPost && r.URL.Path == "/api-keys":
+		if r.Header.Get("Authorization") != "Bearer id-token-for-ada" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		a.mu.Lock()
+		a.created = append(a.created, body)
+		a.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{"api_key": signupTestKey})
+	case r.URL.Path == "/logs":
+		if r.Header.Get("X-BRONTO-API-KEY") != signupTestKey {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_, _ = w.Write([]byte(`{"events":[]}`))
+	default:
+		w.WriteHeader(http.StatusNotFound)
+	}
+}
+
+func headlessEnv(t *testing.T, pool *fakePool) *fakeKeyAPI {
+	t.Helper()
+	keyring.MockInit()
+	stubVar(t, &secretLookup, secrets.Get)
+	for _, v := range []string{"BRONTO_API_KEY", "BRONTO_PROFILE", "BRONTO_OUTPUT", "BRONTO_REGION", "BRONTO_APP_URL"} {
+		t.Setenv(v, "")
+	}
+	t.Setenv("BRONTO_CONFIG_DIR", t.TempDir())
+	t.Setenv(auth.UserPoolEnv, "eu-west-1_TestPool")
+	t.Setenv(auth.UserPoolClientEnv, "test-client")
+	keys := &fakeKeyAPI{}
+	srv := httptest.NewServer(keys)
+	t.Cleanup(srv.Close)
+	t.Setenv("BRONTO_BASE_URL", srv.URL)
+	stubVar(t, &newSignupCognito, func(auth.PasswordPool) signupCognito { return pool })
+	stubVar(t, &signupPollInterval, time.Millisecond)
+	stubVar(t, &signupProvisionInterval, time.Millisecond)
+	stubVar(t, &stdinIsTTY, func() bool { return false })
+	return keys
+}
+
+var headlessArgs = []string{"auth", "login", "--signup", "--headless", "--email", "ada@example.com",
+	"--first-name", "Ada", "--last-name", "Lovelace", "--org-name", "Analytical Engines", "--region", "eu", "--accept-terms"}
+
+func TestHeadlessSignupStoresAKey(t *testing.T) {
+	pool := &fakePool{signIns: []error{
+		&auth.CognitoError{Type: "UserNotConfirmedException"},
+		&auth.CognitoError{Type: "UserNotConfirmedException"},
+		&auth.CognitoError{Type: "UserLambdaValidationException", Message: "PreTokenGeneration failed with error x."},
+	}}
+	keys := headlessEnv(t, pool)
+	stdout, stderr, err := runCLI(t, append(headlessArgs, "-o", "table")...)
+	if err != nil {
+		t.Fatalf("signup: %v\n%s", err, stderr)
+	}
+	if got, _, err := secrets.Get("default"); err != nil || got != signupTestKey {
+		t.Fatalf("stored credential = %q, %v\nstdout: %s\nstderr: %s", got, err, stdout, stderr)
+	}
+	if _, _, err := secrets.Get(signupPasswordAccount("default", "ada@example.com")); err == nil {
+		t.Error("the generated password is still stored after the key was")
+	}
+	if len(pool.users) != 1 || pool.users[0].Org != "Analytical Engines" || pool.users[0].FirstName != "Ada" {
+		t.Fatalf("sign-ups = %+v", pool.users)
+	}
+	for _, pw := range pool.signInPw {
+		if pw != pool.passwords[0] {
+			t.Fatal("signed in with a different password from the one signed up with")
+		}
+	}
+	if len(keys.created) != 1 {
+		t.Fatalf("keys created = %v", keys.created)
+	}
+	if roles, _ := keys.created[0]["roles"].([]any); len(roles) != 3 {
+		t.Errorf("key roles = %v", keys.created[0]["roles"])
+	}
+	all := stdout + stderr
+	for _, secret := range []string{pool.passwords[0], signupTestKey, "id-token-for-ada"} {
+		if strings.Contains(all, secret) {
+			t.Fatalf("output shows a secret:\n%s", all)
+		}
+	}
+	for _, want := range []string{"Check your email", "Setting up your organization", "Welcome to Bronto, Ada"} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr lacks %q:\n%s", want, stderr)
+		}
+	}
+}
+
+func TestHeadlessSignupMachineOutput(t *testing.T) {
+	headlessEnv(t, &fakePool{})
+	stdout, stderr, err := runCLI(t, append(headlessArgs, "-o", "json")...)
+	if err != nil {
+		t.Fatalf("signup: %v\n%s", err, stderr)
+	}
+	lines := strings.Split(strings.TrimSpace(stdout), "\n")
+	if len(lines) != 2 || !strings.Contains(lines[0], `"awaiting_verification"`) || !strings.Contains(lines[1], `"signed_up"`) {
+		t.Fatalf("stdout = %q", stdout)
+	}
+}
+
+func TestHeadlessSignupExistingEmail(t *testing.T) {
+	pool := &fakePool{signUpErr: &auth.CognitoError{Type: "UserLambdaValidationException",
+		Message: "PreSignUp failed with error There was an issue provisioning your account."}}
+	keys := headlessEnv(t, pool)
+	_, _, err := runCLI(t, headlessArgs...)
+	_ = wantCLIErr(t, err, "auth_account_exists", 3)
+	if len(pool.signInPw) != 0 || len(keys.created) != 0 {
+		t.Fatal("signed in or created a key for an account that was there before")
+	}
+	if _, _, err := secrets.Get(signupPasswordAccount("default", "ada@example.com")); err == nil {
+		t.Error("kept a password that belongs to no account")
+	}
+	if _, _, err := secrets.Get("default"); err == nil {
+		t.Error("stored a credential")
+	}
+}
+
+// A refusal that says why (an email domain the environment doesn't accept)
+// is shown as it is, not as an account that exists.
+func TestHeadlessSignupRefusedDomain(t *testing.T) {
+	pool := &fakePool{signUpErr: &auth.CognitoError{Type: "UserLambdaValidationException",
+		Message: "PreSignUp failed with error Cannot register users with username ada@example.com. Visit app.bronto.io for public access."}}
+	headlessEnv(t, pool)
+	_, _, err := runCLI(t, headlessArgs...)
+	ce := wantCLIErr(t, err, "auth_signup_failed", 3)
+	if !strings.HasPrefix(ce.Message, "Cannot register users with username ada@example.com.") {
+		t.Errorf("message = %q", ce.Message)
+	}
+	if _, _, err := secrets.Get(signupPasswordAccount("default", "ada@example.com")); err == nil {
+		t.Error("kept a password that belongs to no account")
+	}
+}
+
+// An interrupted sign-up leaves its password stored; running it again finds
+// the account (it exists now) and finishes it with that password.
+func TestHeadlessSignupResumes(t *testing.T) {
+	pool := &fakePool{signIns: []error{&auth.CognitoError{Type: "UserNotConfirmedException"}}}
+	headlessEnv(t, pool)
+	stubVar(t, &signupPollInterval, time.Hour)
+	_, _, err := runCLI(t, append(headlessArgs, "--wait", "50ms")...)
+	_ = wantCLIErr(t, err, "timeout", 5)
+	first := pool.passwords[0]
+	if pw, _, err := secrets.Get(signupPasswordAccount("default", "ada@example.com")); err != nil || pw != first {
+		t.Fatal("the password wasn't kept for a rerun")
+	}
+
+	pool.signUpErr = &auth.CognitoError{Type: "UsernameExistsException"}
+	stubVar(t, &signupPollInterval, time.Millisecond)
+	if _, stderr, err := runCLI(t, headlessArgs...); err != nil {
+		t.Fatalf("rerun: %v\n%s", err, stderr)
+	}
+	if pool.passwords[1] != first || pool.signInPw[len(pool.signInPw)-1] != first {
+		t.Fatal("the rerun used a new password")
+	}
+	if got, _, _ := secrets.Get("default"); got != signupTestKey {
+		t.Fatalf("stored credential = %q", got)
+	}
+}
+
+func TestHeadlessSignupRefusesAProfileInUse(t *testing.T) {
+	pool := &fakePool{}
+	headlessEnv(t, pool)
+	if _, err := secrets.Store("default", "bk_existing"); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := runCLI(t, headlessArgs...)
+	_ = wantCLIErr(t, err, "usage_profile_in_use", 2)
+	if len(pool.users) != 0 {
+		t.Fatal("signed up anyway")
+	}
+}
+
+func TestHeadlessSignupUsage(t *testing.T) {
+	headlessEnv(t, &fakePool{})
+	for _, tc := range []struct {
+		args []string
+		code string
+	}{
+		{[]string{"auth", "login", "--headless"}, "usage_invalid_flags"},
+		{[]string{"auth", "login", "--email", "ada@example.com"}, "usage_invalid_flags"},
+		{[]string{"auth", "login", "--signup", "--headless", "--no-browser"}, "usage_conflicting_flags"},
+		{[]string{"auth", "login", "--signup", "--headless", "--email", "ada@example.com"}, "usage_missing_flag"},
+		{[]string{"auth", "login", "--signup", "--headless", "--email", "ada", "--first-name", "A"}, "usage_invalid_flag"},
+		{headlessArgs[:len(headlessArgs)-1], "usage_missing_flag"}, // no --accept-terms and no terminal
+		{[]string{"auth", "login", "--phone", "+353861234567"}, "usage_invalid_flags"},
+		{append(append([]string{}, headlessArgs...), "--phone", "086 123 4567"), "usage_invalid_flag"},
+	} {
+		_, _, err := runCLI(t, tc.args...)
+		_ = wantCLIErr(t, err, tc.code, 2)
+	}
+}
+
+func TestShortDuration(t *testing.T) {
+	for d, want := range map[time.Duration]string{
+		30 * time.Minute: "30m", time.Hour: "1h", 90 * time.Second: "1m30s", 45 * time.Second: "45s",
+	} {
+		if got := shortDuration(d); got != want {
+			t.Errorf("shortDuration(%v) = %q, want %q", d, got, want)
+		}
+	}
+}

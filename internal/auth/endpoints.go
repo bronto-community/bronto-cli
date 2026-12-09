@@ -51,6 +51,60 @@ func (e Endpoints) AuthorizeURL(redirectURI, state, publicKey string, signup boo
 	return e.LoginURL + "/cli/authorize?" + q.Encode()
 }
 
+// PasswordPool is a region's email-and-password user pool and the CLI's app
+// client in it. Both ids are public: the client has no secret.
+type PasswordPool struct {
+	ID       string // e.g. eu-west-1_AbCdEf
+	ClientID string
+}
+
+// passwordPools are the pools 'bronto auth login --signup --headless'
+// creates accounts in, through each pool's CLI app client.
+var passwordPools = map[string]PasswordPool{
+	"eu": {ID: "eu-west-1_NgWzeEpmy", ClientID: "7v32taf4tku80s2af96mkcks8r"},
+	"us": {ID: "us-east-1_rmSsdIXDF", ClientID: "feoa6lsai3ak9btc4kj0s55u6"},
+}
+
+// Environment overrides for the password pool, for another deployment of
+// Bronto. Deliberately not config keys: a profile never needs them.
+const (
+	UserPoolEnv       = "BRONTO_USER_POOL"
+	UserPoolClientEnv = "BRONTO_USER_POOL_CLIENT"
+)
+
+// PasswordPoolFor resolves a region's password pool; pool and client,
+// when both set, replace it.
+func PasswordPoolFor(region, pool, client string) (PasswordPool, error) {
+	p, ok := passwordPools[region]
+	if !ok {
+		return PasswordPool{}, clierr.New("usage_invalid_region",
+			fmt.Sprintf("--region must be \"eu\" or \"us\", got %q", region))
+	}
+	if pool != "" && client != "" {
+		p = PasswordPool{ID: pool, ClientID: client}
+	}
+	if p.ID == "" || p.ClientID == "" {
+		return PasswordPool{}, clierr.New("auth_headless_unavailable",
+			fmt.Sprintf("signing up without a browser isn't available in region %q yet", region)).
+			WithHint("Use 'bronto auth login --signup', or add --no-browser to open the sign-up on another machine.")
+	}
+	if _, _, ok := strings.Cut(p.ID, "_"); !ok {
+		return PasswordPool{}, clierr.New("config_invalid_user_pool", fmt.Sprintf("user pool id %q is not <aws-region>_<id>", p.ID))
+	}
+	return p, nil
+}
+
+// AWSRegion is the AWS region the pool is in, the part of its id before "_".
+func (p PasswordPool) AWSRegion() string {
+	r, _, _ := strings.Cut(p.ID, "_")
+	return r
+}
+
+// Endpoint is the Cognito Identity Provider API for the pool.
+func (p PasswordPool) Endpoint() string {
+	return "https://cognito-idp." + p.AWSRegion() + ".amazonaws.com/"
+}
+
 // CognitoEndpoint is the Cognito Identity Provider API for the region.
 func (e Endpoints) CognitoEndpoint() string {
 	return "https://cognito-idp." + e.CognitoRegion + ".amazonaws.com/"

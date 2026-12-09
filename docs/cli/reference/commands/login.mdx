@@ -18,6 +18,13 @@ opening a browser. The browser you open it in must be able to reach this machine
 the sign-in returns to a local callback. To sign in from another machine, pick a port
 with --port (1024-65535), forward it (ssh -L PORT:127.0.0.1:PORT user@this-host) and open the URL there.
 
+With --signup --headless there's no browser at all, for agents in containers, cloud
+sandboxes or over SSH: the bronto CLI creates the account itself (email, name, organization,
+region), you click the verification link in the email on any device, and it stores a new
+API key for the organization as the profile. The account's password is generated and never
+shown; set one for the web app with "Forgot password". Prefer --signup when a browser can
+reach this machine.
+
 Without --browser it prompts for an API key (or reads one with --key-stdin), finds its
 region, and stores it in the OS keychain.
 
@@ -33,10 +40,17 @@ bronto login [flags]
 
 | Flag | Short | Type | Default | Description |
 | --- | --- | --- | --- | --- |
+| `--accept-terms` |  | bool |  | with --headless: accept the terms of service (https://www.bronto.io/legal/terms) |
 | `--browser` |  | bool |  | sign in through the Bronto web app instead of storing an API key |
+| `--email` |  | string |  | with --headless: the email address to sign up with (it gets a verification link) |
+| `--first-name` |  | string |  | with --headless: your first name |
 | `--force` |  | bool |  | sign in again even if the profile already has a valid session |
+| `--headless` |  | bool |  | with --signup: create the account without a browser, verify the email from any device, and store an API key |
 | `--key-stdin` |  | bool |  | read the API key from stdin instead of prompting |
+| `--last-name` |  | string |  | with --headless: your last name |
 | `--no-browser` |  | bool |  | print the sign-in URL without opening a browser (implies --browser) |
+| `--org-name` |  | string |  | with --headless: the name of the organization to create |
+| `--phone` |  | string |  | with --headless: a phone number in international format, e.g. +353861234567 (optional) |
 | `--port` |  | int |  | listen for the sign-in on this fixed port (1024-65535) instead of a random one, so an SSH tunnel can be set up in advance (implies --browser) |
 | `--signup` |  | bool |  | create a Bronto account in the web app, then sign in (implies --browser) |
 | `--wait` |  | duration | `5m0s` | how long to wait for the browser sign-in |
@@ -48,6 +62,8 @@ Also accepts the [global flags](/cli/reference/commands/global-flags).
 ```sh
 bronto auth login --browser
 bronto auth login --signup
+bronto auth login --signup --headless --email ada@example.com --first-name Ada \
+  --last-name Lovelace --org-name "Analytical Engines" --region eu --accept-terms
 bronto auth login --no-browser --region eu
 bronto auth login --no-browser --port 8765
 op read "op://Private/Bronto/credential" | bronto auth login --key-stdin

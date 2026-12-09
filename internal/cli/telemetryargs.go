@@ -112,6 +112,13 @@ var flagClasses = map[string]argClass{
 	"ingest-url": argURL,
 
 	"api-key": argSecret,
+
+	// headless sign-up: personal details, never recorded
+	"email":      argSecret,
+	"first-name": argSecret,
+	"last-name":  argSecret,
+	"org-name":   argSecret,
+	"phone":      argSecret,
 }
 
 // argPlaceholders classifies positional arguments by the placeholder that
