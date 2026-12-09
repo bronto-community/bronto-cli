@@ -84,7 +84,7 @@ Every code `bronto` emits is listed below. Scripts should match on `code`.
 | `auth_signup_failed` | 3 | the headless sign-up was refused, for example a rejected name, or too many sign-in attempts |
 | `auth_headless_unavailable` | 3 | the headless sign-up isn't available in that region yet; use `--signup` with a browser |
 | `usage_profile_in_use` | 2 | the headless sign-up's profile already has credentials; pass `--profile <name>` or `--force` |
-| `config_invalid_user_pool` | 2 | a user pool override isn't `<aws-region>_<id>` |
+| `config_invalid_user_pool` | 2 | a user pool override isn't `<aws-region>_<id>`, or only one of `BRONTO_USER_POOL` and `BRONTO_USER_POOL_CLIENT` is set |
 | `usage_region_required` | 2 | a browser sign-in has no region: pass `--region eu` or `--region us` |
 | `usage_missing_dataset` | 2 | several datasets and no `-d` or `default_dataset` |
 | `usage_ambiguous_dataset` | 2 | a dataset name exists in more than one collection |

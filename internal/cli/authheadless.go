@@ -234,6 +234,13 @@ func runHeadlessSignup(cmd *cobra.Command, b browserLoginOpts, o headlessSignupO
 		return err
 	}
 
+	// Checked again: another run may have stored credentials for this
+	// profile while this one waited, and the key it creates would be unused.
+	if _, _, err := secrets.Get(profile); err == nil && !b.force {
+		return clierr.New("usage_profile_in_use",
+			fmt.Sprintf("profile %q got stored credentials while this sign-up waited", profile)).
+			WithHint("Another sign-in for this profile finished first; no API key was created by this one.")
+	}
 	baseURL := "https://api." + region + ".bronto.io"
 	if _, ok := app.Config.Get("base_url"); ok {
 		baseURL = app.Config.BaseURL()

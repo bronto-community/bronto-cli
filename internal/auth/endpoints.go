@@ -72,15 +72,20 @@ const (
 	UserPoolClientEnv = "BRONTO_USER_POOL_CLIENT"
 )
 
-// PasswordPoolFor resolves a region's password pool; pool and client,
-// when both set, replace it.
+// PasswordPoolFor resolves a region's password pool; pool and client
+// replace it, and must be set together: one without the other would
+// quietly fall back to the built-in pool.
 func PasswordPoolFor(region, pool, client string) (PasswordPool, error) {
 	p, ok := passwordPools[region]
 	if !ok {
 		return PasswordPool{}, clierr.New("usage_invalid_region",
 			fmt.Sprintf("--region must be \"eu\" or \"us\", got %q", region))
 	}
-	if pool != "" && client != "" {
+	if (pool == "") != (client == "") {
+		return PasswordPool{}, clierr.New("config_invalid_user_pool",
+			UserPoolEnv+" and "+UserPoolClientEnv+" must be set together")
+	}
+	if pool != "" {
 		p = PasswordPool{ID: pool, ClientID: client}
 	}
 	if p.ID == "" || p.ClientID == "" {

@@ -68,6 +68,11 @@ func (c *Cognito) SignIn(ctx context.Context, p PasswordPool, email, password st
 	if err != nil {
 		return "", err
 	}
+	if ch.ChallengeName != "PASSWORD_VERIFIER" {
+		return "", clierr.New("auth_signup_failed",
+			"the sign-in needs a step the bronto CLI doesn't support ("+ch.ChallengeName+")").
+			WithHint("Sign in through the web app instead.")
+	}
 	q := ch.ChallengeParameters
 	srvB, ok := new(big.Int).SetString(q["SRP_B"], 16)
 	if !ok {

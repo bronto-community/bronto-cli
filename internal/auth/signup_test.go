@@ -83,7 +83,10 @@ func TestPasswordPoolFor(t *testing.T) {
 	for _, tc := range []struct{ region, pool, client, code string }{
 		{"mars", "eu-west-1_Abc", "c", "usage_invalid_region"},
 		{"eu", "no-underscore", "c", "config_invalid_user_pool"},
-		{"eu", "eu-west-1_Abc", "", "auth_headless_unavailable"}, // half an override is no override
+		// Half an override is refused, not quietly replaced by the built-in pool.
+		{"eu", "eu-west-1_Abc", "", "config_invalid_user_pool"},
+		{"eu", "", "client-1", "config_invalid_user_pool"},
+		{"eu", "", "", "auth_headless_unavailable"}, // the built-in pool is emptied below
 	} {
 		saved := passwordPools["eu"]
 		passwordPools["eu"] = PasswordPool{}
@@ -156,6 +159,24 @@ func TestSignInSendsAProofNotThePassword(t *testing.T) {
 		if strings.Contains(s, "Secret-Pass-1!") {
 			t.Fatal("the password was sent")
 		}
+	}
+}
+
+// A challenge other than SRP's is refused before any signature is made or
+// sent.
+func TestSignInRefusesAnUnexpectedChallenge(t *testing.T) {
+	var actions []string
+	c := fakeCognito(t, func(action string, _ map[string]any) (int, any) {
+		actions = append(actions, action)
+		return 200, map[string]any{"ChallengeName": "NEW_PASSWORD_REQUIRED", "ChallengeParameters": map[string]string{}}
+	})
+	_, err := c.SignIn(context.Background(), PasswordPool{ID: "eu-west-1_P", ClientID: "c"}, "a@b.c", "pw")
+	var ce *clierr.Error
+	if !errors.As(err, &ce) || ce.Code != "auth_signup_failed" || !strings.Contains(ce.Message, "NEW_PASSWORD_REQUIRED") {
+		t.Fatalf("err = %v", err)
+	}
+	if len(actions) != 1 {
+		t.Fatalf("requests = %v", actions)
 	}
 }
 

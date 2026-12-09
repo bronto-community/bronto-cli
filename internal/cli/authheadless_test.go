@@ -28,6 +28,7 @@ type fakePool struct {
 	users     []auth.NewUser
 	passwords []string
 	signInPw  []string
+	onSignIn  func() // runs on each sign-in, outside the lock
 }
 
 func (f *fakePool) SignUp(_ context.Context, _ auth.PasswordPool, u auth.NewUser, pw string) error {
@@ -39,6 +40,9 @@ func (f *fakePool) SignUp(_ context.Context, _ auth.PasswordPool, u auth.NewUser
 }
 
 func (f *fakePool) SignIn(_ context.Context, _ auth.PasswordPool, _, pw string) (string, error) {
+	if f.onSignIn != nil {
+		f.onSignIn()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.signInPw = append(f.signInPw, pw)
@@ -261,6 +265,21 @@ func TestHeadlessSignupForceReplacesOnlyWhenDone(t *testing.T) {
 	}
 	if got, _, err := secrets.Get("default"); err != nil || got != signupTestKey {
 		t.Fatalf("after the sign-up finished the profile holds %q, %v", got, err)
+	}
+}
+
+// Credentials stored for the profile while the sign-up waited (another run
+// finished first) stop this one before it creates a key.
+func TestHeadlessSignupProfileTakenWhileWaiting(t *testing.T) {
+	pool := &fakePool{onSignIn: func() { _, _ = secrets.Store("default", "bk_other_run") }}
+	keys := headlessEnv(t, pool)
+	_, _, err := runCLI(t, headlessArgs...)
+	_ = wantCLIErr(t, err, "usage_profile_in_use", 2)
+	if len(keys.created) != 0 {
+		t.Fatalf("created a key anyway: %v", keys.created)
+	}
+	if got, _, _ := secrets.Get("default"); got != "bk_other_run" {
+		t.Fatalf("profile holds %q", got)
 	}
 }
 
