@@ -82,6 +82,7 @@ func srpSignature(poolName, userID, password, saltHex, secretBlockB64, timestamp
 	if !ok {
 		return "", errBadChallenge
 	}
+	// Cognito's SRP protocol fixes this step; it is not password storage.
 	inner := sha256.Sum256([]byte(poolName + userID + ":" + password))
 	x, err := srpHashInt(srpPad(salt.Text(16)) + hex.EncodeToString(inner[:]))
 	if err != nil {

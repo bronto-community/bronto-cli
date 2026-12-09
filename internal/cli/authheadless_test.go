@@ -233,6 +233,37 @@ func TestHeadlessSignupRefusesAProfileInUse(t *testing.T) {
 	}
 }
 
+// With --force, the profile's credentials are replaced only once the new
+// key exists: a sign-up that doesn't finish leaves them as they were.
+func TestHeadlessSignupForceReplacesOnlyWhenDone(t *testing.T) {
+	unverified := make([]error, 10000)
+	for i := range unverified {
+		unverified[i] = &auth.CognitoError{Type: "UserNotConfirmedException"}
+	}
+	pool := &fakePool{signIns: unverified}
+	headlessEnv(t, pool)
+	if _, err := secrets.Store("default", "bk_existing"); err != nil {
+		t.Fatal(err)
+	}
+	forced := append(append([]string{}, headlessArgs...), "--force")
+
+	_, _, err := runCLI(t, append(forced, "--wait", "50ms")...)
+	_ = wantCLIErr(t, err, "timeout", 5)
+	if got, _, err := secrets.Get("default"); err != nil || got != "bk_existing" {
+		t.Fatalf("after an unfinished sign-up the profile holds %q, %v", got, err)
+	}
+
+	pool.mu.Lock()
+	pool.signIns = nil // the email is verified now
+	pool.mu.Unlock()
+	if _, stderr, err := runCLI(t, forced...); err != nil {
+		t.Fatalf("finishing the sign-up: %v\n%s", err, stderr)
+	}
+	if got, _, err := secrets.Get("default"); err != nil || got != signupTestKey {
+		t.Fatalf("after the sign-up finished the profile holds %q, %v", got, err)
+	}
+}
+
 func TestHeadlessSignupUsage(t *testing.T) {
 	headlessEnv(t, &fakePool{})
 	for _, tc := range []struct {
