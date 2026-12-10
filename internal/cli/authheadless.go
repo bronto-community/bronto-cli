@@ -5,8 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -214,7 +213,7 @@ func runHeadlessSignup(cmd *cobra.Command, b browserLoginOpts, o headlessSignupO
 	pwAccount := signupPasswordAccount(profile, u.Email)
 	// One sign-up at a time for an email in a profile: another run could
 	// replace or delete the password this one's account needs.
-	unlock, err := secrets.LockOnce(ctx, pwAccount)
+	unlock, err := secrets.LockOnce(ctx, signupLockName(profile, u.Email))
 	if errors.Is(err, secrets.ErrLocked) {
 		return clierr.New("auth_signup_in_progress", fmt.Sprintf("a sign-up for %s in profile %q is running already", u.Email, profile)).
 			WithHint("Let it finish, or stop it and run this command again: it picks up where that one stopped.")
@@ -302,20 +301,24 @@ func runHeadlessSignup(cmd *cobra.Command, b browserLoginOpts, o headlessSignupO
 	return finishSignup(ctx, app, machine, profile, pwAccount, u, region, baseURL, key, fallback)
 }
 
+// signupLockName is the lock one sign-up for email in profile holds.
+func signupLockName(profile, email string) string {
+	return "signup/" + profile + "/" + strings.ToLower(email)
+}
+
 // signupKeyStoredPrefix marks a sign-up whose API key is stored: what
-// follows is the key's fingerprint, not a password.
+// follows is that key, kept where the password was (the keychain or the
+// owner-only credentials file) until the sign-up is finished.
 const signupKeyStoredPrefix = "key-stored:"
 
-func signupKeyStored(key string) string {
-	sum := sha256.Sum256([]byte(key))
-	return signupKeyStoredPrefix + hex.EncodeToString(sum[:8])
-}
+func signupKeyStored(key string) string { return signupKeyStoredPrefix + key }
 
 // keyStoredBy reports whether key is the one the sign-up kept at pwAccount
 // stored for its profile.
 func keyStoredBy(pwAccount, key string) bool {
 	mark, _, err := secrets.Get(pwAccount)
-	return err == nil && key != "" && mark == signupKeyStored(key)
+	want := signupKeyStored(key)
+	return err == nil && key != "" && subtle.ConstantTimeCompare([]byte(mark), []byte(want)) == 1
 }
 
 // finishSignup does what follows storing the new account's key: the

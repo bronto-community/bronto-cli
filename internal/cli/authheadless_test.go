@@ -393,7 +393,7 @@ func TestHeadlessSignupRefusesASecondRunForTheEmail(t *testing.T) {
 	pool := &fakePool{}
 	headlessEnv(t, pool)
 	pwAccount := signupPasswordAccount("default", "ada@example.com")
-	unlock, err := secrets.LockOnce(context.Background(), pwAccount)
+	unlock, err := secrets.LockOnce(context.Background(), signupLockName("default", "Ada@example.com"))
 	if err != nil {
 		t.Fatal(err)
 	}
