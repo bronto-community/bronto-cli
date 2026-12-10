@@ -30,6 +30,7 @@ type telemetryOptions struct {
 	remove, rotate, content, contentSet, keepContent, force bool
 	trial                                                   time.Duration // 0: no time limit
 	config                                                  []configSetting
+	mcpKey                                                  bool // --mcp-auth key
 }
 
 // telemetryChange is a planned telemetry add or remove: show Changes, then apply.

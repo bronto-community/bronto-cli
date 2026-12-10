@@ -79,6 +79,8 @@ var flagClasses = map[string]argClass{
 	"bucket":     argName, // S3 bucket name
 	"config-dir": argName, // local path
 	"key-store":  argValue,
+	"auth":       argValue, // mcp add: oauth or key
+	"mcp-auth":   argValue, // setup: oauth or key
 
 	// Sign-up attribution: campaign names, no personal data.
 	"utm-source":   argValue,

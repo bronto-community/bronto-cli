@@ -178,12 +178,15 @@ func newMCPCmd() *cobra.Command {
 		"remove": "Remove the Bronto MCP server from an agent, after showing the plan",
 	}
 	for _, verb := range []string{"add", "print", "remove"} {
-		var name string
+		var name, auth string
 		var yes bool
 		cmd := &cobra.Command{Use: verb + " <agent>", Short: short[verb], Args: cobra.ExactArgs(1), ValidArgs: []string{"claude-code", "codex", "cursor"}}
 		cmd.Flags().StringVar(&name, "name", "", "server name (default from the MCP URL, e.g. bronto-eu or bronto-us)")
 		if verb != "print" {
 			cmd.Flags().BoolVar(&yes, "yes", false, "apply the displayed plan without prompting")
+		}
+		if verb == "add" {
+			cmd.Flags().StringVar(&auth, "auth", "oauth", "how the agent signs in: oauth (in the agent, after adding) or key (a 30-day API key this command creates, sent in a header; nothing to sign in to)")
 		}
 		cmd.RunE = func(cmd *cobra.Command, args []string) error {
 			if err := checkAgent(args[0]); err != nil {
@@ -200,18 +203,41 @@ func newMCPCmd() *cobra.Command {
 			if verb == "print" {
 				return printMCP(app, args[0], server, url)
 			}
-			m, err := planMCP(args[0], server, url, verb)
+			useKey, err := mcpAuthMode(auth)
 			if err != nil {
 				return err
 			}
-			ok, err := (changePlan{Changes: []fileChange{m.Change}}).Confirm(cmd, app, yes)
+			var keyApp *App
+			var key *mcpKeyPlan
+			if useKey {
+				if keyApp, key, err = planMCPKeyFor(cmd, app, args[0]); err != nil {
+					return err
+				}
+			}
+			m, err := planMCPWith(args[0], server, url, verb, key)
+			if err != nil {
+				return err
+			}
+			changes := []fileChange{m.Change}
+			if key != nil {
+				changes = append(changes, key.change())
+			}
+			ok, err := (changePlan{Changes: changes}).Confirm(cmd, app, yes)
 			if err != nil || !ok {
+				return err
+			}
+			if err := applyMCPKey(cmd.Context(), keyApp, args[0], m); err != nil {
 				return err
 			}
 			if err := m.apply(cmd.Context()); err != nil {
 				return err
 			}
-			if verb == "add" {
+			switch {
+			case verb == "remove":
+				_ = mcpKeyDelete(args[0])
+			case key != nil && m.Change.Action != "none":
+				app.Notef("%s sends its MCP key to Bronto: there's nothing to sign in to. Restart it to load %s.\n", agentDisplayName(args[0]), server)
+			default:
 				mcpSignIn(cmd, app, args[0], server, yes)
 			}
 			return nil
@@ -239,14 +265,26 @@ type mcpChange struct {
 	remove                                    bool
 	args                                      []string
 	Change                                    fileChange
+	// key, with --auth key: the API key the entry sends. A key still to be
+	// created is created by the caller and set here before apply.
+	key *mcpKeyPlan
 }
 
-func planMCP(agent, server, url, verb string) (*mcpChange, error) {
+func (m *mcpChange) headers() map[string]string {
+	if m.key == nil || m.remove {
+		return nil
+	}
+	return m.key.headers()
+}
+
+// planMCPWith plans adding or removing the agent's MCP entry, with an MCP
+// key (--auth key) or nil for OAuth.
+func planMCPWith(agent, server, url, verb string, key *mcpKeyPlan) (*mcpChange, error) {
 	home, err := agentHomeDir()
 	if err != nil {
 		return nil, err
 	}
-	m := &mcpChange{agent: agent, server: server, url: url, remove: verb == "remove"}
+	m := &mcpChange{agent: agent, server: server, url: url, remove: verb == "remove", key: key}
 	m.path = agentConfigPath(home, agentHomeOverride(agent), agent)
 	// A symlinked config (dotfile managers) is edited where it points, which
 	// keeps the link.
@@ -254,7 +292,7 @@ func planMCP(agent, server, url, verb string) (*mcpChange, error) {
 		m.path = real
 	}
 	f, err := prepareFileChange(fileChange{File: m.path}, configValidator(agent), func(old []byte) ([]byte, error) {
-		next, c, err := editMCP(old, agent, server, url, m.remove)
+		next, c, err := editMCPEntry(old, agent, server, url, m.headers(), m.remove)
 		m.Change = c
 		return next, err
 	})
@@ -267,7 +305,7 @@ func planMCP(agent, server, url, verb string) (*mcpChange, error) {
 	}
 	m.Change.File = m.path
 	m.binary, m.args = mcpCLI(agent, verb, server, url)
-	if m.Change.Action == "replace" {
+	if m.Change.Action == "replace" || m.headers() != nil {
 		// claude can only replace by removing first, which would lose the old
 		// entry if the add then failed. One backed-up file write swaps it.
 		m.binary = ""
@@ -281,6 +319,9 @@ func planMCP(agent, server, url, verb string) (*mcpChange, error) {
 func (m *mcpChange) apply(ctx context.Context) error {
 	if m.Change.Action == "none" {
 		return nil
+	}
+	if m.key != nil && !m.remove && m.key.Secret == "" {
+		return clierr.New("auth_key_unavailable", "the MCP key wasn't created before the agent's config was written")
 	}
 	if err := mcpEntryUnchanged(m.path, m.agent, m.server, m.planned); err != nil {
 		return err
@@ -296,11 +337,15 @@ func (m *mcpChange) apply(ctx context.Context) error {
 		if err := mcpEntryMatches(old, m.path, m.agent, m.server, m.planned); err != nil {
 			return nil, err
 		}
-		next, _, err := editMCP(old, m.agent, m.server, m.url, m.remove)
+		next, _, err := editMCPEntry(old, m.agent, m.server, m.url, m.headers(), m.remove)
 		return next, err
 	})
 	if err != nil {
 		return err
+	}
+	if m.headers() != nil {
+		// The entry holds the key: readable only by the user.
+		fresh.writeMode = 0o600
 	}
 	fresh.Change = m.Change
 	_, err = fresh.Apply()
@@ -412,11 +457,41 @@ func mcpEntryMatches(data []byte, path, agent, name, planned string) error {
 	return nil
 }
 
+// editMCP adds, replaces or removes the agent's entry for name, signing in
+// with OAuth.
 func editMCP(old []byte, agent, name, url string, remove bool) ([]byte, fileChange, error) {
+	return editMCPEntry(old, agent, name, url, nil, remove)
+}
+
+// editMCPEntry is editMCP with headers: when set (--auth key), they are sent
+// on every request instead of an OAuth sign-in.
+func editMCPEntry(old []byte, agent, name, url string, headers map[string]string, remove bool) ([]byte, fileChange, error) {
 	c := fileChange{Action: "add", After: url, Note: "server " + name + "; the agent signs in with OAuth"}
 	desired := map[string]any{"url": url}
 	if agent == "claude-code" {
 		desired["type"] = "http"
+	}
+	if headers != nil {
+		c.Note = "server " + name + "; the agent sends an API key, no sign-in; this file is kept readable only by you"
+		h := map[string]any{}
+		for k, v := range headers {
+			h[k] = v
+		}
+		if agent == "codex" {
+			desired["http_headers"] = h
+		} else {
+			desired["headers"] = h
+		}
+	}
+	// same reports whether an existing entry is already what is asked for:
+	// with headers, the whole entry; without, its URL (other options kept).
+	same := func(prev any) bool {
+		if headers == nil {
+			return mcpHasURL(prev, url)
+		}
+		a, _ := json.Marshal(prev)
+		b, _ := json.Marshal(desired)
+		return prev != nil && string(a) == string(b)
 	}
 	var prev any
 	var out []byte
@@ -433,7 +508,7 @@ func editMCP(old []byte, agent, name, url string, remove bool) ([]byte, fileChan
 			servers = map[string]any{}
 		}
 		prev = servers[name]
-		if (!remove && mcpHasURL(prev, url)) || (remove && prev == nil) {
+		if (!remove && same(prev)) || (remove && prev == nil) {
 			c.Action = "none"
 			c.Before = url
 			return old, c, nil
@@ -447,6 +522,13 @@ func editMCP(old []byte, agent, name, url string, remove bool) ([]byte, fileChan
 		block := ""
 		if !remove {
 			block = fmt.Sprintf("[mcp_servers.%s]\nurl = %q\n", tomlKey(name), url)
+			if headers != nil {
+				var parts []string
+				for k, v := range headers {
+					parts = append(parts, tomlKey(k)+" = "+tomlKey(v))
+				}
+				block += "http_headers = { " + strings.Join(parts, ", ") + " }\n"
+			}
 		}
 		out = []byte(replaceTOMLTables(string(old), func(path []string) bool { return len(path) >= 2 && path[0] == "mcp_servers" && path[1] == name }, block))
 		got := map[string]any{}
@@ -466,7 +548,7 @@ func editMCP(old []byte, agent, name, url string, remove bool) ([]byte, fileChan
 			_ = json.Unmarshal(raw, &prev)
 		}
 		raw, _ := json.Marshal(desired)
-		if (!remove && (sameJSONBytes(servers[name], raw) || mcpHasURL(prev, url))) || (remove && prev == nil) {
+		if (!remove && (sameJSONBytes(servers[name], raw) || same(prev))) || (remove && prev == nil) {
 			c.Action = "none"
 			c.Before = url
 			return old, c, nil
