@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"regexp"
 	"runtime"
+	"sort"
 	"strings"
 	"time"
 
@@ -467,27 +468,16 @@ func editMCP(old []byte, agent, name, url string, remove bool) ([]byte, fileChan
 // on every request instead of an OAuth sign-in.
 func editMCPEntry(old []byte, agent, name, url string, headers map[string]string, remove bool) ([]byte, fileChange, error) {
 	c := fileChange{Action: "add", After: url, Note: "server " + name + "; the agent signs in with OAuth"}
-	desired := map[string]any{"url": url}
-	if agent == "claude-code" {
-		desired["type"] = "http"
-	}
 	if headers != nil {
 		c.Note = "server " + name + "; the agent sends an API key, no sign-in; this file is kept readable only by you"
-		h := map[string]any{}
-		for k, v := range headers {
-			h[k] = v
-		}
-		if agent == "codex" {
-			desired["http_headers"] = h
-		} else {
-			desired["headers"] = h
-		}
 	}
-	// same reports whether an existing entry is already what is asked for:
-	// with headers, the whole entry; without, its URL (other options kept).
+	var desired map[string]any
+	// same reports whether an existing entry is already what is asked for.
+	// Without a key, its URL with no Bronto key in its headers.
 	same := func(prev any) bool {
-		if headers == nil {
-			return mcpHasURL(prev, url)
+		desired = mcpDesiredEntry(prev, agent, url, headers)
+		if headers == nil && mcpHasURL(prev, url) && !mcpHasKeyHeader(prev, agent) {
+			return true
 		}
 		a, _ := json.Marshal(prev)
 		b, _ := json.Marshal(desired)
@@ -521,14 +511,7 @@ func editMCPEntry(old []byte, agent, name, url string, headers map[string]string
 		doc["mcp_servers"] = servers
 		block := ""
 		if !remove {
-			block = fmt.Sprintf("[mcp_servers.%s]\nurl = %q\n", tomlKey(name), url)
-			if headers != nil {
-				var parts []string
-				for k, v := range headers {
-					parts = append(parts, tomlKey(k)+" = "+tomlKey(v))
-				}
-				block += "http_headers = { " + strings.Join(parts, ", ") + " }\n"
-			}
+			block = "[mcp_servers." + tomlKey(name) + "]\n" + tomlEntryLines(desired)
 		}
 		out = []byte(replaceTOMLTables(string(old), func(path []string) bool { return len(path) >= 2 && path[0] == "mcp_servers" && path[1] == name }, block))
 		got := map[string]any{}
@@ -547,8 +530,9 @@ func editMCPEntry(old []byte, agent, name, url string, headers map[string]string
 		if raw, ok := servers[name]; ok {
 			_ = json.Unmarshal(raw, &prev)
 		}
+		isSame := same(prev)
 		raw, _ := json.Marshal(desired)
-		if (!remove && (sameJSONBytes(servers[name], raw) || same(prev))) || (remove && prev == nil) {
+		if (!remove && (isSame || sameJSONBytes(servers[name], raw))) || (remove && prev == nil) {
 			c.Action = "none"
 			c.Before = url
 			return old, c, nil
@@ -646,4 +630,109 @@ func equalTOMLMaps(a, b map[string]any) bool {
 func mcpHasURL(entry any, url string) bool {
 	m, ok := entry.(map[string]any)
 	return ok && m["url"] == url
+}
+
+// mcpHeadersKey is where an agent's MCP entry keeps its HTTP headers.
+func mcpHeadersKey(agent string) string {
+	if agent == "codex" {
+		return "http_headers"
+	}
+	return "headers"
+}
+
+// mcpHasKeyHeader reports whether an entry sends a Bronto MCP key.
+func mcpHasKeyHeader(entry any, agent string) bool {
+	m, _ := entry.(map[string]any)
+	h, _ := m[mcpHeadersKey(agent)].(map[string]any)
+	for k := range h {
+		if strings.EqualFold(k, mcpKeyHeader) {
+			return true
+		}
+	}
+	return false
+}
+
+// mcpDesiredEntry is the entry asked for: the URL, and the Bronto key header
+// with --auth key or none without. An entry for the same URL keeps its other
+// options and headers; one for another URL is replaced.
+func mcpDesiredEntry(prev any, agent, url string, headers map[string]string) map[string]any {
+	out := map[string]any{}
+	if m, ok := prev.(map[string]any); ok && mcpHasURL(prev, url) {
+		for k, v := range m {
+			out[k] = v
+		}
+	}
+	out["url"] = url
+	if agent == "claude-code" {
+		out["type"] = "http"
+	}
+	hk := mcpHeadersKey(agent)
+	h := map[string]any{}
+	if old, ok := out[hk].(map[string]any); ok {
+		for k, v := range old {
+			if !strings.EqualFold(k, mcpKeyHeader) {
+				h[k] = v
+			}
+		}
+	}
+	for k, v := range headers {
+		h[k] = v
+	}
+	if len(h) == 0 {
+		delete(out, hk)
+	} else {
+		out[hk] = h
+	}
+	return out
+}
+
+// tomlEntryLines is a TOML table's body for entry: url first, then the other
+// keys sorted, tables written inline.
+func tomlEntryLines(entry map[string]any) string {
+	keys := make([]string, 0, len(entry))
+	for k := range entry {
+		if k != "url" {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	if _, ok := entry["url"]; ok {
+		keys = append([]string{"url"}, keys...)
+	}
+	var b strings.Builder
+	for _, k := range keys {
+		b.WriteString(tomlKey(k) + " = " + tomlValue(entry[k]) + "\n")
+	}
+	return b.String()
+}
+
+// tomlValue is v as a TOML value: strings quoted, tables inline.
+func tomlValue(v any) string {
+	switch x := v.(type) {
+	case string:
+		return tomlKey(x)
+	case map[string]any:
+		keys := make([]string, 0, len(x))
+		for k := range x {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		parts := make([]string, 0, len(keys))
+		for _, k := range keys {
+			parts = append(parts, tomlKey(k)+" = "+tomlValue(x[k]))
+		}
+		return "{ " + strings.Join(parts, ", ") + " }"
+	case []any:
+		parts := make([]string, 0, len(x))
+		for _, e := range x {
+			parts = append(parts, tomlValue(e))
+		}
+		return "[" + strings.Join(parts, ", ") + "]"
+	default:
+		b, err := toml.Marshal(map[string]any{"v": v})
+		if err != nil {
+			return fmt.Sprint(v)
+		}
+		return strings.TrimSpace(strings.TrimPrefix(string(b), "v = "))
+	}
 }
