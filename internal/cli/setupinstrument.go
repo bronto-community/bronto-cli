@@ -33,6 +33,8 @@ type instrumentFlags struct {
 	// setup cluster only.
 	out   string
 	apply bool
+	// setup compose only.
+	sharedOBI bool
 	// setup app only: --agent and friends.
 	app *appAgentFlags
 }
@@ -160,18 +162,24 @@ func newSetupComposeCmd() *cobra.Command {
 		Use:   "compose [file]",
 		Short: "Add zero-code instrumentation to a Docker Compose stack: OBI with GenAI capture plus a collector",
 		Long: "Reads a compose file (default: compose.yaml or docker-compose.yml here) and plans the\n" +
-			"baseline tier: services bronto-obi (OpenTelemetry eBPF Instrumentation, GenAI capture on)\n" +
-			"and bronto-collector (exports OTLP/HTTP to Bronto), added to the end of the file's\n" +
-			"services, plus their configuration in bronto/ next to it. The rest of the file stays as it\n" +
-			"is, comments included; applying again replaces the two services. The ingestion key is read\n" +
-			"from BRONTO_INGEST_KEY (the shell or .env) and never written into a file. OBI needs Linux\n" +
-			"with BTF (Docker Desktop's VM works) and runs privileged with the host's PID namespace\n" +
-			"and the Docker socket. The collector tags telemetry with the run id only while\n" +
-			"BRONTO_INSTRUMENT_RUN_ID is set, for the verify run. With --tier auto, services built from\n" +
-			"local code with an agent framework also get full-tier steps for a coding agent.",
+			"baseline tier: a bronto-obi-<service> sidecar (OpenTelemetry eBPF Instrumentation, GenAI\n" +
+			"capture on) next to each service with an agent framework or LLM client, and\n" +
+			"bronto-collector (exports OTLP/HTTP to Bronto), added to the end of the file's services,\n" +
+			"plus their configuration in bronto/ next to it. Each sidecar shares its service's PID and\n" +
+			"network namespaces (pid and network_mode service:<name>), finds its process by port, and\n" +
+			"names it after the service; it runs privileged but needs neither the host's PID namespace\n" +
+			"nor the Docker socket. --shared-obi plans one bronto-obi for every container instead,\n" +
+			"privileged in the host's PID namespace and with the Docker socket mounted. The rest of the\n" +
+			"file stays as it is, comments included; applying again replaces the services an earlier\n" +
+			"run added. The ingestion key is read from BRONTO_INGEST_KEY (the shell or .env) and never\n" +
+			"written into a file. OBI needs Linux with BTF (Docker Desktop's VM works). The collector\n" +
+			"tags telemetry with the run id only while BRONTO_INSTRUMENT_RUN_ID is set, for the verify\n" +
+			"run. With --tier auto, services built from local code with an agent framework get\n" +
+			"full-tier steps for a coding agent instead of a sidecar.",
 		Example: "  bronto setup compose --dry-run\n" +
 			"  bronto setup compose deploy/docker-compose.yml --dry-run --json\n" +
-			"  bronto setup compose --yes --tier baseline",
+			"  bronto setup compose --yes --tier baseline\n" +
+			"  bronto setup compose --shared-obi --dry-run",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			file := ""
@@ -186,6 +194,7 @@ func newSetupComposeCmd() *cobra.Command {
 		},
 	}
 	f.register(cmd)
+	cmd.Flags().BoolVar(&f.sharedOBI, "shared-obi", false, "one OBI for every container (host PID namespace, mounts the Docker socket) instead of a sidecar per service")
 	return cmd
 }
 
@@ -296,7 +305,7 @@ func runInstrument(cmd *cobra.Command, f instrumentFlags, t instrument.Target, d
 	}
 	p, err := instrument.DefaultPlanner{}.Plan(cmd.Context(), d, instrument.Options{
 		Tier: tier, CaptureContent: f.captureContent, PR: pr, RunID: runID,
-		Endpoint: endpoint, ServiceNamespace: f.namespace, Install: f.apply,
+		Endpoint: endpoint, ServiceNamespace: f.namespace, Install: f.apply, SharedOBI: f.sharedOBI,
 	})
 	if err != nil {
 		return clierr.New("instrument_plan_failed", err.Error())

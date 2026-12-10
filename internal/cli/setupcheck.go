@@ -50,24 +50,18 @@ func (q *brontoQuerier) CountSpans(ctx context.Context, where string) (int, erro
 	return countFrom(resp), nil
 }
 
-func (q *brontoQuerier) SpanServices(ctx context.Context, where string) ([]string, error) {
+// Spans reads spans' fields in one search: the select projection, keyed
+// by the field names.
+func (q *brontoQuerier) Spans(ctx context.Context, where string, fields []string, limit int) ([]map[string]any, error) {
 	mrf := true
 	resp, err := q.client.Search(ctx, bronto.SearchRequest{
-		FromExpr: traces.FromExpr, Time: q.time, Select: []string{"Resource:service.name"},
-		Where: where, Limit: 500, MostRecentFirst: &mrf,
+		FromExpr: traces.FromExpr, Time: q.time, Select: fields,
+		Where: where, Limit: limit, MostRecentFirst: &mrf,
 	})
 	if err != nil {
 		return nil, err
 	}
-	seen := map[string]bool{}
-	var out []string
-	for _, row := range resp.SelectedRows() {
-		if s, _ := row["Resource:service.name"].(string); s != "" && !seen[s] {
-			seen[s] = true
-			out = append(out, s)
-		}
-	}
-	return out, nil
+	return resp.SelectedRows(), nil
 }
 
 // CountLogs counts records in the datasets named after the service, in

@@ -118,7 +118,7 @@ func TestSetupComposeApplyPatchesTheFile(t *testing.T) {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	got, _ := os.ReadFile(compose)
-	if !strings.HasPrefix(string(got), string(src)) || !strings.Contains(string(got), "bronto-obi: # added by bronto setup compose") {
+	if !strings.HasPrefix(string(got), string(src)) || !strings.Contains(string(got), "bronto-obi-agent: # added by bronto setup compose") || strings.Contains(string(got), "docker.sock") {
 		t.Errorf("compose file:\n%s", got)
 	}
 	for _, f := range []string{"bronto/obi.yaml", "bronto/collector.yaml"} {
@@ -128,6 +128,14 @@ func TestSetupComposeApplyPatchesTheFile(t *testing.T) {
 	}
 	if strings.Contains(string(got), "run-t") {
 		t.Error("the run id must stay out of the compose file")
+	}
+	// --shared-obi swaps the sidecars for one OBI with the Docker socket.
+	if out, err := runInstrumentCmd(t, "http://127.0.0.1:1", "setup", "compose", compose, "--yes", "--tier", "baseline", "--shared-obi", "-o", "json", "--jq", ".warnings[0]"); err != nil || !strings.Contains(out, "Docker socket") {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	got, _ = os.ReadFile(compose)
+	if !strings.Contains(string(got), "\n  bronto-obi: # added by bronto setup compose") || strings.Contains(string(got), "bronto-obi-agent") || !strings.Contains(string(got), "docker.sock") {
+		t.Errorf("shared compose file:\n%s", got)
 	}
 }
 
@@ -166,16 +174,18 @@ func TestSetupClusterApply(t *testing.T) {
 	}
 }
 
-// fakeSpanSearch answers count(*) searches by substring of the where
-// clause and lists one log dataset per service.
-func fakeSpanSearch(t *testing.T, counts map[string]int, services []string) *httptest.Server {
+// fakeSpanSearch answers span reads with rows (filtered by the service in
+// the where clause), counts log records, and lists one log dataset per
+// service. It records the span searches.
+func fakeSpanSearch(t *testing.T, rows []map[string]any, services []string) (*httptest.Server, *[]string) {
 	t.Helper()
-	srv := httptest.NewServer(spanSearchHandler(t, counts, services))
+	var wheres []string
+	srv := httptest.NewServer(spanSearchHandler(t, &rows, services, &wheres))
 	t.Cleanup(srv.Close)
-	return srv
+	return srv, &wheres
 }
 
-func spanSearchHandler(t *testing.T, counts map[string]int, services []string) http.Handler {
+func spanSearchHandler(t *testing.T, rows *[]map[string]any, services []string, wheres *[]string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/logs":
@@ -192,34 +202,46 @@ func spanSearchHandler(t *testing.T, counts map[string]int, services []string) h
 				FromExpr string   `json:"from_expr"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&body)
-			if strings.Contains(body.Where, "attributes.") {
-				t.Errorf("where uses an attributes. prefix: %s", body.Where)
+			if strings.Contains(body.Where, "attributes.") || strings.Contains(body.Where, `"`) {
+				t.Errorf("where uses a form Bronto search doesn't match: %s", body.Where)
 			}
-			if len(body.Select) == 1 && body.Select[0] == "Resource:service.name" {
-				rows := []map[string]any{}
-				for _, s := range services {
-					rows = append(rows, map[string]any{"Resource:service.name": s})
+			if body.FromExpr == "" { // logs
+				if len(body.From) > 0 && strings.HasPrefix(body.From[0], "t-") {
+					t.Errorf("logs counted from the .traces dataset: %v", body.From)
 				}
-				_ = json.NewEncoder(w).Encode(map[string]any{"result": rows})
+				_ = json.NewEncoder(w).Encode(map[string]any{"result": []map[string]any{{"count(*)": "3.0"}}})
 				return
 			}
-			if len(body.From) > 0 && strings.HasPrefix(body.From[0], "t-") {
-				t.Errorf("logs counted from the .traces dataset: %v", body.From)
-			}
-			best, n := -1, 0
-			for k, v := range counts {
-				if k == "" && strings.Contains(body.Where, "Span:") {
+			*wheres = append(*wheres, body.Where)
+			out := []map[string]any{}
+			for _, row := range *rows {
+				svc, _ := row["Resource:service.name"].(string)
+				if strings.Contains(body.Where, "Resource:service.name = ") && !strings.Contains(body.Where, "'"+svc+"'") {
 					continue
 				}
-				if strings.Contains(body.Where, k) && len(k) > best {
-					best, n = len(k), v
+				proj := map[string]any{"@time": "2026-12-10 09:57:13.425 UTC"}
+				for _, f := range body.Select {
+					v, ok := row[f]
+					if !ok {
+						v = ""
+					}
+					proj[f] = v
 				}
+				out = append(out, proj)
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"result": []map[string]any{{"count(*)": float64(n)}}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"result": out})
 		default:
 			t.Errorf("unexpected %s %s", r.Method, r.URL)
 		}
 	})
+}
+
+func genAIRow(svc, op string, attrs ...string) map[string]any {
+	row := map[string]any{"Resource:service.name": svc, "Span:gen_ai.operation.name": op, "Span:name": op}
+	for _, a := range attrs {
+		row["Span:"+a] = "x"
+	}
+	return row
 }
 
 func TestSetupVerifyCheckMode(t *testing.T) {
@@ -227,8 +249,8 @@ func TestSetupVerifyCheckMode(t *testing.T) {
 	verifyPoll = 10 * time.Millisecond
 	t.Cleanup(func() { verifyPoll = old })
 
-	t.Run("no data exits 2", func(t *testing.T) {
-		srv := fakeSpanSearch(t, map[string]int{"": 0}, nil)
+	t.Run("no data exits 6", func(t *testing.T) {
+		srv, wheres := fakeSpanSearch(t, nil, nil)
 		out, err := runInstrumentCmd(t, srv.URL, "setup", "verify", "--run", "run-1", "-o", "json")
 		var st *StatusExit
 		if !errors.As(err, &st) || st.Code != 6 {
@@ -238,11 +260,19 @@ func TestSetupVerifyCheckMode(t *testing.T) {
 		if err := json.Unmarshal([]byte(out), &rep); err != nil || rep.Status != instrument.NoData || rep.Checks[0].Fix == "" {
 			t.Fatalf("%v: %s", err, out)
 		}
+		if len(*wheres) != 1 {
+			t.Errorf("span searches = %q", *wheres)
+		}
 	})
-	t.Run("healthy genai", func(t *testing.T) {
-		srv := fakeSpanSearch(t, map[string]int{
-			"": 9, "'invoke_agent'": 1, "'chat'": 2, "'execute_tool'": 1, "gen_ai.request.model": 2, "gen_ai.usage": 2,
-		}, []string{"cli-test-svc"})
+	t.Run("healthy genai in one span search", func(t *testing.T) {
+		rows := []map[string]any{
+			genAIRow("cli-test-svc", "invoke_agent"),
+			genAIRow("cli-test-svc", "chat", "gen_ai.request.model", "gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens"),
+			genAIRow("cli-test-svc", "chat", "gen_ai.request.model", "gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens"),
+			genAIRow("cli-test-svc", "execute_tool", "gen_ai.tool.name"),
+			{"Resource:service.name": "other", "Span:name": "GET /"},
+		}
+		srv, wheres := fakeSpanSearch(t, rows, []string{"cli-test-svc"})
 		out, err := runInstrumentCmd(t, srv.URL, "setup", "verify", "--service", "cli-test-svc", "--run", "r", "--expect", "genai", "-o", "table")
 		if err != nil {
 			t.Fatalf("%v\n%s", err, out)
@@ -250,9 +280,12 @@ func TestSetupVerifyCheckMode(t *testing.T) {
 		if !strings.HasPrefix(out, "healthy: service cli-test-svc, run r") || !strings.Contains(out, "✓ genai:chat: 2 spans match") || !strings.Contains(out, "✓ logs:cli-test-svc") {
 			t.Errorf("report:\n%s", out)
 		}
+		if len(*wheres) != 1 || (*wheres)[0] != "Resource:service.name = 'cli-test-svc' AND Resource:bronto.instrument.run_id = 'r'" {
+			t.Errorf("span searches = %q", *wheres)
+		}
 	})
 	t.Run("needs attention exits 1", func(t *testing.T) {
-		srv := fakeSpanSearch(t, map[string]int{"": 3, "'chat'": 3}, []string{"api"})
+		srv, _ := fakeSpanSearch(t, []map[string]any{genAIRow("api", "chat"), genAIRow("api", "chat")}, []string{"api"})
 		out, err := runInstrumentCmd(t, srv.URL, "setup", "verify", "--service", "api", "--expect", "genai")
 		var st *StatusExit
 		if !errors.As(err, &st) || st.Code != 1 || !strings.Contains(out, `"status": "needs_attention"`) {
@@ -260,19 +293,23 @@ func TestSetupVerifyCheckMode(t *testing.T) {
 		}
 	})
 	t.Run("wait polls until data arrives", func(t *testing.T) {
-		counts := map[string]int{"": 0}
+		var rows []map[string]any
+		var wheres []string
 		calls := 0
-		h := spanSearchHandler(t, counts, []string{"x"})
+		h := spanSearchHandler(t, &rows, []string{"x"}, &wheres)
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			calls++
 			if calls > 2 {
-				counts[""] = 1
+				rows = []map[string]any{{"Resource:service.name": "x", "Span:name": "GET /"}}
 			}
 			h.ServeHTTP(w, r)
 		}))
 		t.Cleanup(srv.Close)
 		if out, err := runInstrumentCmd(t, srv.URL, "setup", "verify", "--run", "r", "--wait", "2s"); err != nil {
 			t.Fatalf("%v\n%s", err, out)
+		}
+		if len(wheres) != 3 {
+			t.Errorf("each poll is one span search: %q", wheres)
 		}
 	})
 	t.Run("usage", func(t *testing.T) {

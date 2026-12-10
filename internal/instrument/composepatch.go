@@ -14,7 +14,9 @@ import (
 // is edited as text at positions found with yaml.v3's node API: everything
 // outside the inserted lines (comments, blank lines, quoting, key order,
 // indentation) stays byte for byte. Re-running replaces the services it
-// added before, found by name.
+// added before, found by name or by the marker comment on their key (so a
+// sidecar for a service that is gone, or the shared OBI after switching to
+// sidecars, goes away).
 
 // composeMarker is the line comment on each service key the patch adds.
 const composeMarker = "# added by bronto setup compose"
@@ -26,7 +28,8 @@ type composeService struct {
 }
 
 // PatchCompose returns src with services added at the end of its services
-// mapping. A service of the same name is replaced. src must be a block-style
+// mapping. A service of the same name, or one an earlier patch added, is
+// replaced. src must be a block-style
 // compose file with a services mapping.
 func patchCompose(src []byte, add []composeService) (string, error) {
 	var doc yaml.Node
@@ -89,7 +92,7 @@ func patchCompose(src []byte, add []composeService) (string, error) {
 	var drop []span
 	keys := services.Content
 	for i := 0; i+1 < len(keys); i += 2 {
-		if !replace[keys[i].Value] {
+		if !replace[keys[i].Value] && !strings.Contains(keys[i].LineComment, composeMarker) {
 			continue
 		}
 		start, stop := keys[i].Line-1, end

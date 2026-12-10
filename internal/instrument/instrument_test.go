@@ -82,22 +82,31 @@ func TestRenderComposeGolden(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b := testBaseline(false)
-	b.OBI.OpenPorts = nil
-	b.OBI.Containers = []string{ComposeContainerGlob("agent"), ComposeContainerGlob("api")}
-	files, err := b.RenderCompose("docker-compose.yml", src)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(files) != 3 || files[0].Path != "docker-compose.yml" {
-		t.Fatalf("files = %v", files)
-	}
-	for _, f := range files {
-		var v any
-		if err := yaml.Unmarshal([]byte(f.Content), &v); err != nil {
-			t.Fatalf("%s is not valid YAML: %v", f.Path, err)
+	for dir, shared := range map[string]bool{"compose": false, "compose-shared": true} {
+		b := testBaseline(false)
+		b.OBI.OpenPorts = nil
+		if shared {
+			b.OBI.Containers = []string{ComposeContainerGlob("agent"), ComposeContainerGlob("api")}
+		} else {
+			b.Sidecars = []OBISidecar{{Service: "agent", Ports: []int{8000}}, {Service: "api", Ports: []int{9000}}}
 		}
-		golden(t, "compose/"+f.Path, f.Content)
+		files, err := b.RenderCompose("docker-compose.yml", src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(files) != 3 || files[0].Path != "docker-compose.yml" {
+			t.Fatalf("files = %v", files)
+		}
+		for _, f := range files {
+			var v any
+			if err := yaml.Unmarshal([]byte(f.Content), &v); err != nil {
+				t.Fatalf("%s is not valid YAML: %v", f.Path, err)
+			}
+			golden(t, dir+"/"+f.Path, f.Content)
+		}
+		if got := strings.Contains(files[0].Content, "docker.sock"); got != shared {
+			t.Errorf("%s: mounts the Docker socket = %v, want %v", dir, got, shared)
+		}
 	}
 }
 
@@ -399,13 +408,19 @@ func TestPlanCompose(t *testing.T) {
 	if p.Tier != TierFull || len(p.Files) != 3 {
 		t.Fatalf("tier %s, %d files", p.Tier, len(p.Files))
 	}
-	if p.Files[0].Action != FileModify || !strings.Contains(p.Files[0].Content, "bronto-obi: # added by bronto setup compose") {
+	// Auto: agent moves to the full tier (no sidecar), api gets one, redis
+	// (no LLM) none.
+	if c := p.Files[0].Content; p.Files[0].Action != FileModify || !strings.Contains(c, "bronto-obi-api: # added by bronto setup compose") ||
+		strings.Contains(c, "bronto-obi-agent") || strings.Contains(c, "bronto-obi-redis") || strings.Contains(c, "docker.sock") {
 		t.Errorf("compose file change = %+v", p.Files[0])
 	}
-	if !strings.Contains(p.Files[1].Content, `container_name: '*-agent-[0-9]*'`) || strings.Contains(p.Files[1].Content, "open_ports") {
-		t.Errorf("OBI discovery:\n%s", p.Files[1].Content)
+	if strings.Contains(p.Files[1].Content, "discovery") {
+		t.Errorf("sidecars discover by their own environment, not the shared file:\n%s", p.Files[1].Content)
 	}
 	b := planGolden(t, "compose-baseline-content", d, Options{Tier: TierBaseline, CaptureContent: true})
+	if c := b.Files[0].Content; !strings.Contains(c, "bronto-obi-agent:") || !strings.Contains(c, "bronto-obi-api:") || strings.Contains(c, "bronto-obi-redis") {
+		t.Errorf("baseline sidecars:\n%s", c)
+	}
 	for _, s := range b.Steps {
 		if s.Kind == StepAgentEdit {
 			t.Errorf("baseline must not plan code edits: %+v", s)
@@ -413,6 +428,88 @@ func TestPlanCompose(t *testing.T) {
 	}
 	if len(b.Verify.NoFields) != 0 || len(b.Warnings) != 2 {
 		t.Errorf("content on: no_fields %v, warnings %v", b.Verify.NoFields, b.Warnings)
+	}
+}
+
+func TestPlanComposeSharedOBI(t *testing.T) {
+	d, _ := ComposeDetector{}.Detect(context.Background(), Target{Kind: KindCompose, Location: "testdata/compose/docker-compose.yml"})
+	p := planGolden(t, "compose-shared", d, Options{Tier: TierBaseline, SharedOBI: true})
+	if !strings.Contains(p.Files[0].Content, "\n  bronto-obi: # added by bronto setup compose") || !strings.Contains(p.Files[0].Summary, "Docker socket") {
+		t.Errorf("compose file change = %+v", p.Files[0])
+	}
+	if !strings.Contains(p.Files[1].Content, `container_name: '*-agent-[0-9]*'`) || strings.Contains(p.Files[1].Content, "open_ports") {
+		t.Errorf("OBI discovery:\n%s", p.Files[1].Content)
+	}
+	if len(p.Warnings) == 0 || !strings.Contains(p.Warnings[0], "Docker socket") {
+		t.Errorf("the plan must say it mounts the Docker socket: %v", p.Warnings)
+	}
+}
+
+// Services that share a build context get only what their Dockerfile
+// copies: the example's apps each see their own sample, and the mock LLM
+// (no AI SDK) sees nothing and gets no OBI.
+func TestComposeDetectionFollowsDockerfile(t *testing.T) {
+	d, err := ComposeDetector{}.Detect(context.Background(), Target{Kind: KindCompose, Location: "../../examples/instrument/compose/docker-compose.yml"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string][]string{}
+	for _, s := range d.Services {
+		got[s.Name] = []string{}
+		for _, c := range s.Components {
+			got[s.Name] = append(got[s.Name], c.Name)
+		}
+	}
+	want := map[string][]string{
+		"mock-llm":                          {},
+		"cli-test-instrument-langgraph":     {"langchain", "langgraph", "openai"},
+		"cli-test-instrument-pydantic-ai":   {"pydantic-ai", "anthropic"},
+		"cli-test-instrument-vercel-ai-sdk": {"vercel-ai-sdk"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("components = %v\nwant %v", got, want)
+	}
+	sidecars, all := composeSidecars(d, nil)
+	if len(sidecars) != 3 || all {
+		t.Errorf("sidecars = %+v (all %v)", sidecars, all)
+	}
+	for _, sc := range sidecars {
+		if sc.Service == "mock-llm" {
+			t.Error("mock-llm has no AI SDK and must not get OBI")
+		}
+	}
+}
+
+func TestDockerfileSources(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, body string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("svc/a.py", "")
+	write("svc/b.py", "")
+	write("Dockerfile", "FROM python AS build\nARG SAMPLE\nARG OTHER=lib\nCOPY ${SAMPLE}/requirements.txt \\\n  /tmp/\nCOPY --from=build /x /y\nCOPY [\"$OTHER/\", \"/lib/\"]\nADD https://example.com/f /f\nCOPY svc/*.py /app/\n")
+	got := dockerfileSources(dir, "Dockerfile", map[string]string{"SAMPLE": "app"})
+	if want := []string{"app/requirements.txt", "lib", "svc/a.py", "svc/b.py"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("sources = %v, want %v", got, want)
+	}
+	for name, body := range map[string]string{
+		"whole context":  "FROM x\nCOPY . /app\n",
+		"unresolved arg": "FROM x\nARG SAMPLE\nCOPY $SAMPLE /app\n",
+		"no copy":        "FROM x\nRUN true\n",
+	} {
+		write("D", body)
+		if got := dockerfileSources(dir, "D", nil); got != nil {
+			t.Errorf("%s: sources = %v, want the whole context (nil)", name, got)
+		}
+	}
+	if dockerfileSources(dir, "missing", nil) != nil {
+		t.Error("no Dockerfile means the whole context")
 	}
 }
 

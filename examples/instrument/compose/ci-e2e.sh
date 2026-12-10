@@ -7,7 +7,8 @@
 # stack up (mock LLM, three uninstrumented agent apps, OBI, collector), sends one
 # conversation per app, then checks two oracles:
 #   (a) local, no credentials: the collector also writes traces to a file; every service
-#       must have gen_ai chat spans (OBI is the only instrumentation). Failure fails the run.
+#       must have gen_ai chat spans tagged with the run id (OBI, one sidecar per service, is
+#       the only instrumentation). Failure fails the run.
 #   (b) Bronto: `bronto setup verify --expect genai` per service. Needs BRONTO_IT_MGMT_KEY and
 #       BRONTO_IT_INGEST_KEY (test org); skipped with a message when they are not set.
 # Always tears the stack down. Region: BRONTO_IT_REGION (default eu).
@@ -29,7 +30,10 @@ fail() { echo "FAIL: $*" >&2; rc=1; }
 dump_logs() {
   [[ ${#compose[@]} -gt 0 ]] || return 0
   group "docker compose ps"; "${compose[@]}" ps -a; endgroup
-  group "bronto-obi logs"; "${compose[@]}" logs --no-color --tail 300 bronto-obi; endgroup
+  local s
+  for s in "${services[@]}"; do
+    group "bronto-obi-$s logs"; "${compose[@]}" logs --no-color --tail 200 "bronto-obi-$s"; endgroup
+  done
   group "bronto-collector logs"; "${compose[@]}" logs --no-color --tail 200 bronto-collector; endgroup
   group "app logs"; "${compose[@]}" logs --no-color --tail 40 "${services[@]}" mock-llm; endgroup
   if [[ -s "$work/ex/compose/ci-out/traces.jsonl" ]]; then
@@ -93,9 +97,9 @@ endgroup
 
 # Oracle (a): gen_ai chat spans per service in the collector's file export.
 check_local() {
-  python3 - "$work/ex/compose/ci-out/traces.jsonl" "${services[@]}" <<'PY'
+  python3 - "$work/ex/compose/ci-out/traces.jsonl" "$run_id" "${services[@]}" <<'PY'
 import json, sys
-path, wanted = sys.argv[1], sys.argv[2:]
+path, run_id, wanted = sys.argv[1], sys.argv[2], sys.argv[3:]
 chat = {}
 try:
     lines = open(path).read().splitlines()
@@ -115,13 +119,14 @@ for line in lines:
         for ss in rs.get("scopeSpans", []):
             for sp in ss.get("spans", []):
                 at = {a["key"]: val(a) for a in sp.get("attributes", [])}
-                if at.get("gen_ai.operation.name") == "chat":
+                # The collector tags the verify run with its run id.
+                if at.get("gen_ai.operation.name") == "chat" and res.get("bronto.instrument.run_id") == run_id:
                     chat.setdefault(svc, []).append(at)
 missing = [s for s in wanted if not chat.get(s)]
 for s in wanted:
     n = chat.get(s, [])
     models = sorted({str(a.get("gen_ai.request.model")) for a in n})
-    print(f"  {s}: {len(n)} chat span(s), models {models}")
+    print(f"  {s}: {len(n)} chat span(s) with run id {run_id}, models {models}")
 others = sorted(k for k in chat if k not in wanted)
 if others:
     print("  other services with chat spans:", others)

@@ -19,16 +19,43 @@ services:
     expose:
       - 6379
 
-  bronto-obi: # added by bronto setup compose
+  bronto-obi-agent: # added by bronto setup compose
     image: otel/ebpf-instrument:v1.0.0
-    pid: host
+    # Shares this service's PID and network namespaces: OBI sees only its processes,
+    # needs no Docker socket, and reaches bronto-collector over the service's network.
+    pid: service:agent
+    network_mode: service:agent
+    # eBPF needs privileges. Where the kernel allows it, privileged: false with
+    # cap_add: [SYS_ADMIN] (or OBI's finer-grained capabilities) works too.
     privileged: true
     volumes:
       - ./bronto/obi.yaml:/etc/obi/obi.yaml:ro
-      - /var/run/docker.sock:/var/run/docker.sock:ro
     environment:
       OTEL_EBPF_CONFIG_PATH: /etc/obi/obi.yaml
+      OTEL_SERVICE_NAME: agent
+      OTEL_EBPF_OPEN_PORT: "8000"
     depends_on:
+      - agent
+      - bronto-collector
+    restart: unless-stopped
+
+  bronto-obi-api: # added by bronto setup compose
+    image: otel/ebpf-instrument:v1.0.0
+    # Shares this service's PID and network namespaces: OBI sees only its processes,
+    # needs no Docker socket, and reaches bronto-collector over the service's network.
+    pid: service:api
+    network_mode: service:api
+    # eBPF needs privileges. Where the kernel allows it, privileged: false with
+    # cap_add: [SYS_ADMIN] (or OBI's finer-grained capabilities) works too.
+    privileged: true
+    volumes:
+      - ./bronto/obi.yaml:/etc/obi/obi.yaml:ro
+    environment:
+      OTEL_EBPF_CONFIG_PATH: /etc/obi/obi.yaml
+      OTEL_SERVICE_NAME: api
+      OTEL_EBPF_OPEN_PORT: "9000"
+    depends_on:
+      - api
       - bronto-collector
     restart: unless-stopped
 

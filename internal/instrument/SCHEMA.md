@@ -19,9 +19,9 @@ for a version, except `detection.components[].name` and `playbook`.
 | `capture_content` | bool | Whether prompts, completions and tool arguments are sent. Off unless `--capture-content` |
 | `pr` | bool | Deliver the changes as a pull request |
 | `export` | object | How services send to Bronto, see below |
-| `detection` | object | What was found: `languages[]`; `components[]` (`name`, `category`: `agent-framework`, `llm-client`, `otel`, `otel-collector` or `obi`; `language`, `evidence`: the file or env var it came from, `playbook`); `services[]` (`name`, `namespace`, `kind`, `image`, `build`, `ports[]`, `components[]`); `related[]` (other targets inside this one); `notes[]` |
+| `detection` | object | What was found: `languages[]`; `components[]` (`name`, `category`: `agent-framework`, `llm-client`, `otel`, `otel-collector` or `obi`; `language`, `evidence`: the file or env var it came from, `playbook`); `services[]` (`name`, `namespace`, `kind`, `image`, `build`, `ports[]`, `network_mode`, `networks[]`, `components[]`; for a compose service built locally, components come only from what its Dockerfile copies from the build context); `related[]` (other targets inside this one); `notes[]` |
 | `steps[]` | array | In order. `id` (`01-write_file`), `kind`, `tier`, `summary`, `service`, `playbook`, `files[]`, `env[]` (`name`, `value`), `command`, `automated` |
-| `files[]` | array | Files the plan creates or changes: `path` (relative to the target's directory; for compose, the compose file's directory; for cluster, `--out`), `action` (`create` or `modify`), `summary`, `content` (the full file after the change: for compose, the user's compose file with `bronto-obi` and `bronto-collector` appended to `services`, all other bytes unchanged) |
+| `files[]` | array | Files the plan creates or changes: `path` (relative to the target's directory; for compose, the compose file's directory; for cluster, `--out`), `action` (`create` or `modify`), `summary`, `content` (the full file after the change: for compose, the user's compose file with a `bronto-obi-<service>` sidecar per service with an agent framework or LLM client (`pid` and `network_mode` `service:<service>`, privileged, no Docker socket; `OTEL_SERVICE_NAME` is the service name, the process is found by `OTEL_EBPF_OPEN_PORT`, or `OTEL_EBPF_AUTO_TARGET_EXE=*` without ports) and `bronto-collector` appended to `services`, all other bytes unchanged; with `--shared-obi`, one `bronto-obi` instead, privileged in the host's PID namespace with the Docker socket mounted) |
 | `verify` | object | `command` (the exact `bronto setup verify` call), `service`, `run_id`, `expect[]` (`traces`, `genai`), `spans[]` (`operation`, `min`, `required`, `attributes[]`), `no_fields[]` (attributes that must be absent while content capture is off) |
 | `warnings[]` | array | Say these to the user before applying |
 
@@ -51,7 +51,7 @@ for a version, except `detection.components[].name` and `playbook`.
 `status` (`healthy`, `needs_attention` or `no_data`), `exit_code`, `service`,
 `run_id`, `since`, `services[]` (the `service.name` values seen), and
 `checks[]`. Each check has `check`, `ok`, `required`, `count`, `detail`,
-`fix` and `query` (the where clause, to rerun with `bronto search`). A failed
+`fix` and `query` (the where clause that finds the check's spans, to rerun with `bronto search`). Verify reads the matching spans in one search and evaluates every check on them. A failed
 check with `required: false` is a warning and doesn't change the status.
 
 ## Applying (`--yes`)
@@ -60,7 +60,10 @@ The CLI carries out the steps with `automated: true` and lists the rest on
 stderr as "Next".
 
 - **compose:** writes `files[]` next to the compose file. Reapplying replaces
-  the two services (found by name). The collector reads `BRONTO_INGEST_KEY`
+  the services an earlier run added (found by name or by their
+  `# added by bronto setup compose` comment), so switching to or from
+  `--shared-obi`, or losing a service, leaves no stale OBI behind. Services
+  on the full tier get no sidecar. The collector reads `BRONTO_INGEST_KEY`
   and, for the verify run only, `BRONTO_INSTRUMENT_RUN_ID` from the
   environment (`.env` or the shell); neither is written into a file.
 - **cluster:** writes `files[]` into `--out`. Inside a git repository it

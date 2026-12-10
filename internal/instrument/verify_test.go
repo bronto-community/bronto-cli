@@ -2,47 +2,119 @@ package instrument
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"os"
+	"regexp"
 	"strings"
 	"testing"
 )
 
-// fakeQuerier answers by substring of the where clause.
+// recordedRun is the span projection setup verify read live from a compose
+// run (OBI sidecars in front of three agent apps and a mock LLM; run id
+// run-20261210095533-1940625e), trimmed to the selected fields. Absent
+// attributes come back as "" from Bronto.
+const recordedRun = "testdata/verify/obi-compose-run.json"
+
+func loadRows(t *testing.T, path string) []map[string]any {
+	t.Helper()
+	b, err := os.ReadFile(path) // #nosec G304 -- test fixture
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []map[string]any
+	if err := json.Unmarshal(b, &rows); err != nil {
+		t.Fatal(err)
+	}
+	return rows
+}
+
+// fakeQuerier serves rows the way the search API does: filtered by the
+// service and run id equalities and the IS NOT NULL clauses in where.
 type fakeQuerier struct {
-	spans    map[string]int // where-substring -> count; "" is the base count
-	services []string
-	logs     int
-	err      error
-	wheres   []string
+	rows   []map[string]any
+	runID  string // the run id every row carries
+	logs   int
+	err    error
+	wheres []string
+	spans  int // Spans calls
+	counts int // CountSpans calls
+}
+
+var (
+	serviceEq = regexp.MustCompile(`Resource:service\.name = '([^']*)'`)
+	runEq     = regexp.MustCompile(`Resource:bronto\.instrument\.run_id = '([^']*)'`)
+	notNull   = regexp.MustCompile(`(Span:\S+) IS NOT NULL`)
+)
+
+func (f *fakeQuerier) match(where string) []map[string]any {
+	if m := runEq.FindStringSubmatch(where); m != nil && m[1] != f.runID {
+		return nil
+	}
+	var out []map[string]any
+	for _, row := range f.rows {
+		if m := serviceEq.FindStringSubmatch(where); m != nil && row["Resource:service.name"] != m[1] {
+			continue
+		}
+		ok := true
+		for _, m := range notNull.FindAllStringSubmatch(where, -1) {
+			if v, _ := row[m[1]].(string); v == "" {
+				ok = false
+			}
+		}
+		if ok {
+			out = append(out, row)
+		}
+	}
+	return out
+}
+
+func (f *fakeQuerier) Spans(_ context.Context, where string, fields []string, limit int) ([]map[string]any, error) {
+	f.wheres = append(f.wheres, where)
+	f.spans++
+	if f.err != nil {
+		return nil, f.err
+	}
+	rows := f.match(where)
+	if len(rows) > limit {
+		rows = rows[:limit]
+	}
+	out := make([]map[string]any, 0, len(rows))
+	for _, row := range rows {
+		proj := map[string]any{}
+		for _, k := range fields {
+			v, ok := row[k]
+			if !ok {
+				v = "" // Bronto projects a missing field as ""
+			}
+			proj[k] = v
+		}
+		out = append(out, proj)
+	}
+	return out, nil
 }
 
 func (f *fakeQuerier) CountSpans(_ context.Context, where string) (int, error) {
 	f.wheres = append(f.wheres, where)
-	if f.err != nil {
-		return 0, f.err
-	}
-	best, n := -1, 0
-	for k, v := range f.spans {
-		// "" is the base count: only for wheres without a span condition.
-		if k == "" && strings.Contains(where, "Span:") {
-			continue
-		}
-		if strings.Contains(where, k) && len(k) > best {
-			best, n = len(k), v
-		}
-	}
-	return n, nil
+	f.counts++
+	return len(f.match(where)), f.err
 }
-
-func (f *fakeQuerier) SpanServices(context.Context, string) ([]string, error) { return f.services, nil }
 
 func (f *fakeQuerier) CountLogs(_ context.Context, _, where string) (int, error) {
 	f.wheres = append(f.wheres, where)
 	return f.logs, nil
 }
 
+func checksByName(r Report) map[string]Check {
+	out := map[string]Check{}
+	for _, c := range r.Checks {
+		out[c.Check] = c
+	}
+	return out
+}
+
 func TestRunChecksNoData(t *testing.T) {
-	q := &fakeQuerier{spans: map[string]int{"": 0}}
+	q := &fakeQuerier{}
 	r, err := RunChecks(context.Background(), q, CheckRequest{RunID: "run-1", Expect: []string{"genai"}}, "Last 1 hour")
 	if err != nil {
 		t.Fatal(err)
@@ -53,47 +125,78 @@ func TestRunChecksNoData(t *testing.T) {
 	if !strings.Contains(r.Checks[0].Fix, "bronto.instrument.run_id=run-1") {
 		t.Errorf("fix = %q", r.Checks[0].Fix)
 	}
-	if q.wheres[0] != "Resource:bronto.instrument.run_id = 'run-1'" {
-		t.Errorf("where = %q", q.wheres[0])
+	if len(q.wheres) != 1 || q.wheres[0] != "Resource:bronto.instrument.run_id = 'run-1'" {
+		t.Errorf("wheres = %q", q.wheres)
 	}
 }
 
-func TestRunChecksHealthyGenAI(t *testing.T) {
-	q := &fakeQuerier{
-		spans: map[string]int{
-			"": 7, "'invoke_agent'": 1, "'chat'": 2, "'execute_tool'": 1,
-			"gen_ai.request.model": 2, "gen_ai.usage.input_tokens": 2, "gen_ai.usage.output_tokens": 2,
-			"gen_ai.input.messages": 0, "gen_ai.output.messages": 0,
-		},
-		services: []string{"svc-b", "svc-a"}, logs: 3,
-	}
-	r, err := RunChecks(context.Background(), q, CheckRequest{Service: "svc-a", RunID: "r", Expect: []string{"genai"}, NoFields: []string{"gen_ai.input.messages", "gen_ai.output.messages"}}, "Last 1 hour")
+// One request reads the whole run; every check comes from it.
+func TestRunChecksRecordedRunOneQuery(t *testing.T) {
+	const run = "run-20261210095533-1940625e"
+	q := &fakeQuerier{rows: loadRows(t, recordedRun), runID: run}
+	r, err := RunChecks(context.Background(), q, CheckRequest{RunID: run, Expect: []string{"genai"}, NoFields: []string{"gen_ai.input.messages"}}, "Last 1 hour")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if q.spans != 1 || q.counts != 0 {
+		t.Errorf("span requests: %d reads, %d counts; want 1 read", q.spans, q.counts)
 	}
 	if r.Status != Healthy || r.ExitCode != 0 {
 		t.Fatalf("status %s: %+v", r.Status, r.Checks)
 	}
-	if r.Services[0] != "svc-a" {
-		t.Errorf("services not sorted: %v", r.Services)
+	want := []string{"cli-test-instrument-langgraph", "cli-test-instrument-pydantic-ai", "cli-test-instrument-vercel-ai-sdk", "mock-llm"}
+	if strings.Join(r.Services, ",") != strings.Join(want, ",") {
+		t.Errorf("services = %v", r.Services)
 	}
-	// spans + 2 logs + 6 genai + 2 absent
-	if len(r.Checks) != 11 {
-		t.Errorf("%d checks", len(r.Checks))
+	c := checksByName(r)
+	if *c["spans"].Count != 64 || *c["genai:chat"].Count != 12 || *c["genai:gen_ai.usage.input_tokens"].Count != 12 {
+		t.Errorf("counts: spans %d, chat %d, input tokens %d", *c["spans"].Count, *c["genai:chat"].Count, *c["genai:gen_ai.usage.input_tokens"].Count)
+	}
+	if d := c["genai:gen_ai.request.model"].Detail; d != "12 spans match (claude-sonnet-5-5, gpt-5-mini)" {
+		t.Errorf("model detail = %q", d)
+	}
+	// OBI sees LLM calls only: no agent or tool spans, as warnings.
+	if c["genai:invoke_agent"].OK || c["genai:invoke_agent"].Required || c["genai:execute_tool"].OK {
+		t.Errorf("agent/tool checks = %+v %+v", c["genai:invoke_agent"], c["genai:execute_tool"])
+	}
+	if !c["absent:gen_ai.input.messages"].OK {
+		t.Errorf("content check = %+v", c["absent:gen_ai.input.messages"])
+	}
+	// Each check still names the where clause that finds its spans by hand.
+	if c["genai:chat"].Query != "Resource:bronto.instrument.run_id = '"+run+"' AND Span:gen_ai.operation.name = 'chat'" ||
+		c["genai:gen_ai.usage.output_tokens"].Query != "Resource:bronto.instrument.run_id = '"+run+"' AND Span:gen_ai.usage.output_tokens IS NOT NULL" {
+		t.Errorf("queries = %q, %q", c["genai:chat"].Query, c["genai:gen_ai.usage.output_tokens"].Query)
 	}
 	for _, w := range q.wheres {
 		if strings.Contains(w, "attributes.") || strings.Contains(w, `"`) {
 			t.Errorf("where uses a form Bronto search doesn't match: %q", w)
 		}
 	}
-	if q.wheres[len(q.wheres)-1] != "Resource:service.name = 'svc-a' AND Resource:bronto.instrument.run_id = 'r' AND Span:gen_ai.output.messages IS NOT NULL" {
-		t.Errorf("last where = %q", q.wheres[len(q.wheres)-1])
+
+	// Per service: the same single read, filtered.
+	q = &fakeQuerier{rows: loadRows(t, recordedRun), runID: run, logs: 3}
+	r, err = RunChecks(context.Background(), q, CheckRequest{Service: "cli-test-instrument-langgraph", RunID: run, Expect: []string{"genai"}}, "Last 1 hour")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if q.spans != 1 || r.Status != Healthy || len(r.Services) != 1 || *checksByName(r)["genai:chat"].Count != 4 {
+		t.Errorf("per service: %d reads, %s, %v, %+v", q.spans, r.Status, r.Services, r.Checks)
+	}
+	if q.wheres[0] != "Resource:service.name = 'cli-test-instrument-langgraph' AND Resource:bronto.instrument.run_id = '"+run+"'" {
+		t.Errorf("where = %q", q.wheres[0])
+	}
+	if !checksByName(r)["logs:cli-test-instrument-langgraph"].OK {
+		t.Error("logs check")
 	}
 }
 
 func TestRunChecksNeedsAttention(t *testing.T) {
-	// OBI baseline: chat spans with a model but no usage, no agent spans.
-	q := &fakeQuerier{spans: map[string]int{"": 4, "'chat'": 4, "gen_ai.request.model": 4}, services: []string{"api"}}
+	// Chat spans with a model but no usage, no agent spans.
+	rows := []map[string]any{
+		{"Resource:service.name": "api", "Span:gen_ai.operation.name": "chat", "Span:gen_ai.request.model": "m"},
+		{"Resource:service.name": "api", "Span:name": "GET /"},
+	}
+	q := &fakeQuerier{rows: rows}
 	r, err := RunChecks(context.Background(), q, CheckRequest{Service: "api", Expect: []string{"genai"}}, "Last 1 hour")
 	if err != nil {
 		t.Fatal(err)
@@ -115,11 +218,46 @@ func TestRunChecksNeedsAttention(t *testing.T) {
 	}
 }
 
-func TestRunChecksRecommendedOnlyStaysHealthy(t *testing.T) {
-	q := &fakeQuerier{spans: map[string]int{"": 4, "'chat'": 4, "gen_ai.request.model": 4, "gen_ai.usage": 4}, services: []string{"api"}}
+func TestRunChecksResponseModelOnly(t *testing.T) {
+	q := &fakeQuerier{rows: []map[string]any{{"Resource:service.name": "api", "Span:gen_ai.operation.name": "chat", "Span:gen_ai.response.model": "m"}}}
 	r, _ := RunChecks(context.Background(), q, CheckRequest{Service: "api", Expect: []string{"genai"}}, "Last 1 hour")
-	if r.Status != Healthy {
-		t.Errorf("missing agent and tool spans are warnings, got %s", r.Status)
+	if d := checksByName(r)["genai:gen_ai.request.model"].Detail; d != "none found (gen_ai.response.model is set on 1 span)" {
+		t.Errorf("detail = %q", d)
+	}
+}
+
+func TestRunChecksContentPresent(t *testing.T) {
+	q := &fakeQuerier{rows: []map[string]any{{"Resource:service.name": "api", "Span:gen_ai.operation.name": "chat", "Span:gen_ai.output.messages": "[...]"}}}
+	r, _ := RunChecks(context.Background(), q, CheckRequest{Service: "api", NoFields: []string{"gen_ai.output.messages"}}, "Last 1 hour")
+	c := checksByName(r)["absent:gen_ai.output.messages"]
+	if c.OK || r.Status != NeedsAttention || *c.Count != 1 {
+		t.Errorf("content check = %+v (status %s)", c, r.Status)
+	}
+}
+
+// Past SpanLimit spans, verify counts them and reads the GenAI spans apart:
+// three span requests, still independent of the number of checks.
+func TestRunChecksPastTheLimit(t *testing.T) {
+	var rows []map[string]any
+	for i := 0; i < SpanLimit+50; i++ {
+		rows = append(rows, map[string]any{"Resource:service.name": "busy", "Span:name": "GET /"})
+	}
+	rows = append(rows, map[string]any{"Resource:service.name": "busy", "Span:gen_ai.operation.name": "chat", "Span:gen_ai.request.model": "m",
+		"Span:gen_ai.usage.input_tokens": "1", "Span:gen_ai.usage.output_tokens": "2"})
+	q := &fakeQuerier{rows: rows}
+	r, err := RunChecks(context.Background(), q, CheckRequest{Service: "busy", Expect: []string{"genai"}}, "Last 1 hour")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if q.spans != 2 || q.counts != 1 {
+		t.Errorf("%d reads, %d counts", q.spans, q.counts)
+	}
+	c := checksByName(r)
+	if r.Status != Healthy || *c["spans"].Count != SpanLimit+51 || *c["genai:chat"].Count != 1 {
+		t.Errorf("status %s, spans %d, chat %d", r.Status, *c["spans"].Count, *c["genai:chat"].Count)
+	}
+	if !strings.HasSuffix(q.wheres[2], "AND Span:gen_ai.operation.name IS NOT NULL") {
+		t.Errorf("GenAI read where = %q", q.wheres[2])
 	}
 }
 

@@ -167,7 +167,38 @@ func planApp(p *Plan, d Detection, o Options) {
 // instrumentable reports whether OBI should instrument a service: not
 // telemetry infrastructure.
 func (s Service) instrumentable() bool {
-	return !s.hasCategory("otel-collector") && !s.hasCategory("obi") && s.Name != OBIName && s.Name != CollectorName
+	return !s.hasCategory("otel-collector") && !s.hasCategory("obi") && !IsOBIService(s.Name) && s.Name != CollectorName
+}
+
+// aiService reports whether detection found an agent framework or an LLM
+// client in a service.
+func (s Service) aiService() bool {
+	return s.hasCategory("agent-framework") || s.hasCategory("llm-client")
+}
+
+// composeSidecars are the per-service OBI sidecars: one per instrumentable
+// AI service, minus those skip names (full tier). When detection found no
+// AI service, every instrumentable service gets one (all reports so).
+func composeSidecars(d Detection, skip map[string]bool) (out []OBISidecar, all bool) {
+	pick := func(ai bool) {
+		for _, s := range d.Services {
+			if s.instrumentable() && !skip[s.Name] && (!ai || s.aiService()) {
+				out = append(out, OBISidecar{Service: s.Name, Ports: s.Ports})
+			}
+		}
+	}
+	pick(true)
+	if len(out) == 0 {
+		hasAI := false
+		for _, s := range d.Services {
+			hasAI = hasAI || s.instrumentable() && s.aiService()
+		}
+		if !hasAI {
+			pick(false)
+			all = len(out) > 0
+		}
+	}
+	return out, all
 }
 
 // composeContainers are OBI's container_name selectors for the compose
@@ -195,6 +226,15 @@ func serviceNames(d Detection) []string {
 		}
 	}
 	return out
+}
+
+func contains(list []string, s string) bool {
+	for _, x := range list {
+		if x == s {
+			return true
+		}
+	}
+	return false
 }
 
 func (s Service) hasCategory(c string) bool {
@@ -226,7 +266,7 @@ func fullTierServices(d Detection) []Service {
 
 func baselineWarnings(p *Plan, d Detection) {
 	for _, s := range d.Services {
-		if s.Name == OBIName || s.Name == CollectorName {
+		if IsOBIService(s.Name) || s.Name == CollectorName {
 			continue // ours, from an earlier run: replaced
 		}
 		if s.hasCategory("obi") {
@@ -253,7 +293,49 @@ func planCompose(p *Plan, d Detection, o Options) error {
 	p.Tier = tier
 	p.Export = NewExport(o.Endpoint, "", o.ServiceNamespace, o.RunID, o.CaptureContent)
 	b := NewBaseline(p.Export, nil, ComposeCollectorEndpoint())
-	b.OBI.Containers = composeContainers(d)
+	// Full-tier services are instrumented in code; an OBI sidecar next to
+	// them would record their LLM calls twice.
+	skip := map[string]bool{}
+	if tier == TierFull {
+		for _, s := range full {
+			skip[s.Name] = true
+		}
+	}
+	var obiSummary, cfgSummary string
+	if o.SharedOBI {
+		b.OBI.Containers = composeContainers(d)
+		obiSummary = "Add services " + OBIName + " (OBI, GenAI capture on; privileged, in the host's PID namespace, and mounts the Docker socket) and " + CollectorName + " (exports to Bronto); the rest of the file is unchanged"
+		cfgSummary = "OBI configuration: instruments the containers of " + strings.Join(serviceNames(d), ", ")
+		p.Warnings = append(p.Warnings, "--shared-obi: "+OBIName+" mounts the Docker socket (/var/run/docker.sock), which gives it full control of Docker on this host, and runs privileged in the host's PID namespace. Without --shared-obi each service gets its own OBI sidecar that needs neither.")
+	} else {
+		sidecars, all := composeSidecars(d, skip)
+		b.Sidecars = sidecars
+		names := make([]string, 0, len(sidecars))
+		for _, sc := range sidecars {
+			names = append(names, OBISidecarName(sc.Service))
+		}
+		if len(names) == 0 {
+			obiSummary = "Add service " + CollectorName + " (exports to Bronto); the rest of the file is unchanged"
+		} else {
+			obiSummary = "Add services " + strings.Join(names, ", ") + " (one OBI per service, GenAI capture on; privileged in that service's PID and network namespaces, no Docker socket) and " + CollectorName + " (exports to Bronto); the rest of the file is unchanged"
+		}
+		cfgSummary = "OBI configuration, shared by the sidecars; each picks its service's process by port (or every process when it has none) and names it after the service"
+		if all {
+			p.Warnings = append(p.Warnings, "No agent framework or LLM client found in any service: every service gets an OBI sidecar. Remove the sidecars of services that never call an LLM.")
+		}
+		for _, sc := range sidecars {
+			for _, s := range d.Services {
+				if s.Name != sc.Service {
+					continue
+				}
+				if s.NetworkMode != "" {
+					p.Warnings = append(p.Warnings, "Service "+s.Name+" uses network_mode "+s.NetworkMode+": its OBI sidecar shares that network and may not reach "+CollectorName+" by name. Use --shared-obi, or put "+s.Name+" on the compose network.")
+				} else if len(s.Networks) > 0 && !contains(s.Networks, "default") {
+					p.Warnings = append(p.Warnings, "Service "+s.Name+" isn't on the default compose network ("+strings.Join(s.Networks, ", ")+"): add those networks to "+CollectorName+", so the OBI sidecar reaches it.")
+				}
+			}
+		}
+	}
 	composeFile := filepath.Base(d.Target.Location)
 	files, err := b.RenderCompose(composeFile, d.Source)
 	if err != nil {
@@ -265,9 +347,9 @@ func planCompose(p *Plan, d Detection, o Options) error {
 		switch f.Path {
 		case composeFile:
 			fc.Action = FileModify
-			fc.Summary = "Add services " + OBIName + " (OBI, GenAI capture on) and " + CollectorName + " (exports to Bronto); the rest of the file is unchanged"
+			fc.Summary = obiSummary
 		case ComposeOBIFile:
-			fc.Summary = "OBI configuration: instruments the containers of " + strings.Join(serviceNames(d), ", ")
+			fc.Summary = cfgSummary
 		case ComposeCollectorCfg:
 			fc.Summary = "Collector configuration"
 		}
@@ -291,7 +373,11 @@ func planCompose(p *Plan, d Detection, o Options) error {
 					Summary: "Instrument " + c.Name + " in service " + s.Name + " (full tier); send to " + CollectorName + " or straight to Bronto",
 				})
 			}
-			p.Warnings = append(p.Warnings, "Service "+s.Name+" moves to the full tier: exclude it from OBI's GenAI capture, or its LLM calls show up twice.")
+			if o.SharedOBI {
+				p.Warnings = append(p.Warnings, "Service "+s.Name+" moves to the full tier: exclude it from OBI's GenAI capture, or its LLM calls show up twice.")
+			} else {
+				p.Warnings = append(p.Warnings, "Service "+s.Name+" moves to the full tier: it gets no OBI sidecar, so its LLM calls aren't recorded twice.")
+			}
 		}
 	}
 	up := "docker compose -f " + composeFile + " up -d"

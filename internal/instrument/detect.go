@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -101,6 +102,13 @@ const maxWalkDepth = 4
 type AppDetector struct{}
 
 func (AppDetector) Detect(_ context.Context, t Target) (Detection, error) {
+	return detectApp(t, nil)
+}
+
+// detectApp detects what AppDetector does, in t.Location or, when include
+// is not nil, only in those paths (files or directories, relative to
+// t.Location, which evidence stays relative to).
+func detectApp(t Target, include []string) (Detection, error) {
 	d := Detection{Target: t}
 	root := t.Location
 	info, err := os.Stat(root)
@@ -109,6 +117,13 @@ func (AppDetector) Detect(_ context.Context, t Target) (Detection, error) {
 	}
 	if !info.IsDir() {
 		return d, fmt.Errorf("%s is not a directory", root)
+	}
+	starts := []string{root}
+	if include != nil {
+		starts = starts[:0]
+		for _, inc := range include {
+			starts = append(starts, filepath.Join(root, filepath.FromSlash(inc)))
+		}
 	}
 	langs := map[string]bool{}
 	seen := map[string]bool{}
@@ -121,53 +136,65 @@ func (AppDetector) Detect(_ context.Context, t Target) (Detection, error) {
 		seen[key] = true
 		d.Components = append(d.Components, Component{Name: p.name, Category: p.category, Language: lang, Evidence: evidence, Playbook: p.playbook})
 	}
-	err = filepath.WalkDir(root, func(path string, e fs.DirEntry, err error) error {
-		if err != nil {
-			return nil //nolint:nilerr // unreadable entries are skipped, not fatal
-		}
-		rel, _ := filepath.Rel(root, path)
-		rel = filepath.ToSlash(rel)
-		if e.IsDir() {
-			if path != root && (skipDirs[e.Name()] || strings.Count(rel, "/") >= maxWalkDepth) {
-				return filepath.SkipDir
+	walked := map[string]bool{}
+	visit := func(start string) error {
+		return filepath.WalkDir(start, func(path string, e fs.DirEntry, err error) error {
+			if err != nil {
+				return nil //nolint:nilerr // unreadable entries are skipped, not fatal
+			}
+			rel, _ := filepath.Rel(root, path)
+			rel = filepath.ToSlash(rel)
+			if walked[rel] {
+				if e.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			walked[rel] = true
+			if e.IsDir() {
+				if path != start && (skipDirs[e.Name()] || strings.Count(rel, "/") >= maxWalkDepth) {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			name := e.Name()
+			switch {
+			case name == "pyproject.toml" || name == "setup.py" || name == "Pipfile" || strings.HasPrefix(name, "requirements") && strings.HasSuffix(name, ".txt"):
+				langs["python"] = true
+				for _, dep := range pythonDeps(path) {
+					if p, ok := pythonPackages[dep]; ok {
+						add(p, "python", rel)
+					}
+				}
+			case name == "package.json":
+				langs[nodeLanguage(filepath.Dir(path))] = true
+				for _, dep := range nodeDeps(path) {
+					if p, ok := nodePackages[dep]; ok {
+						add(p, nodeLanguage(filepath.Dir(path)), rel)
+					}
+				}
+			case name == "go.mod":
+				langs["go"] = true
+				for _, dep := range goDeps(path) {
+					if p, ok := goModules[dep]; ok {
+						add(p, "go", rel)
+					}
+				}
+			case isComposeFile(name):
+				d.Related = append(d.Related, Target{Kind: KindCompose, Location: rel})
+			case name == "Chart.yaml":
+				d.Notes = append(d.Notes, "Helm chart at "+rel+": bronto setup cluster generates OBI and collector values for a cluster")
+			}
+			if len(sources) < maxSourceFiles && isSourceFile(name) {
+				sources = append(sources, rel)
 			}
 			return nil
+		})
+	}
+	for _, start := range starts {
+		if err := visit(start); err != nil {
+			return d, err
 		}
-		name := e.Name()
-		switch {
-		case name == "pyproject.toml" || name == "setup.py" || name == "Pipfile" || strings.HasPrefix(name, "requirements") && strings.HasSuffix(name, ".txt"):
-			langs["python"] = true
-			for _, dep := range pythonDeps(path) {
-				if p, ok := pythonPackages[dep]; ok {
-					add(p, "python", rel)
-				}
-			}
-		case name == "package.json":
-			langs[nodeLanguage(filepath.Dir(path))] = true
-			for _, dep := range nodeDeps(path) {
-				if p, ok := nodePackages[dep]; ok {
-					add(p, nodeLanguage(filepath.Dir(path)), rel)
-				}
-			}
-		case name == "go.mod":
-			langs["go"] = true
-			for _, dep := range goDeps(path) {
-				if p, ok := goModules[dep]; ok {
-					add(p, "go", rel)
-				}
-			}
-		case isComposeFile(name):
-			d.Related = append(d.Related, Target{Kind: KindCompose, Location: rel})
-		case name == "Chart.yaml":
-			d.Notes = append(d.Notes, "Helm chart at "+rel+": bronto setup cluster generates OBI and collector values for a cluster")
-		}
-		if len(sources) < maxSourceFiles && isSourceFile(name) {
-			sources = append(sources, rel)
-		}
-		return nil
-	})
-	if err != nil {
-		return d, err
 	}
 	d.Components, d.Notes = requireOTelInCode(root, sources, d.Components, d.Notes)
 	for l := range langs {
@@ -419,6 +446,8 @@ type composeFile struct {
 		Expose        []any     `yaml:"expose"`
 		Environment   yaml.Node `yaml:"environment"`
 		ContainerName string    `yaml:"container_name"`
+		NetworkMode   string    `yaml:"network_mode"`
+		Networks      yaml.Node `yaml:"networks"`
 	} `yaml:"services"`
 }
 
@@ -445,11 +474,12 @@ func (ComposeDetector) Detect(ctx context.Context, t Target) (Detection, error) 
 	langs := map[string]bool{}
 	for _, n := range names {
 		s := cf.Services[n]
-		if n == OBIName || n == CollectorName {
-			d.Notes = append(d.Notes, "Service "+n+" comes from an earlier bronto setup compose; applying replaces it.")
+		if IsOBIService(n) || n == CollectorName {
+			d.Notes = append(d.Notes, "Service "+n+" comes from an earlier bronto setup compose; applying replaces or removes it.")
 			continue
 		}
-		svc := Service{Name: n, Image: s.Image, Build: buildContext(s.Build), ContainerName: s.ContainerName}
+		svc := Service{Name: n, Image: s.Image, Build: buildContext(s.Build), ContainerName: s.ContainerName,
+			NetworkMode: s.NetworkMode, Networks: networkNames(s.Networks)}
 		for _, p := range append(append([]any{}, s.Ports...), s.Expose...) {
 			if port := containerPort(p); port > 0 {
 				svc.Ports = append(svc.Ports, port)
@@ -469,7 +499,10 @@ func (ComposeDetector) Detect(ctx context.Context, t Target) (Detection, error) 
 		}
 		if svc.Build != "" {
 			ctxDir := filepath.Join(dir, svc.Build)
-			if sub, err := (AppDetector{}).Detect(ctx, Target{Kind: KindApp, Location: ctxDir}); err == nil {
+			// Only what the Dockerfile copies into the image: a shared
+			// build context holds other services' code too.
+			include := dockerfileSources(ctxDir, buildDockerfile(s.Build), buildArgs(s.Build))
+			if sub, err := detectApp(Target{Kind: KindApp, Location: ctxDir}, include); err == nil {
 				for _, c := range sub.Components {
 					c.Evidence = filepath.ToSlash(filepath.Join(svc.Build, c.Evidence))
 					svc.Components = appendUnique(svc.Components, c)
@@ -496,6 +529,158 @@ func appendUnique(cs []Component, c Component) []Component {
 		}
 	}
 	return append(cs, c)
+}
+
+// networkNames reads a compose service's networks: a list of names or a
+// mapping keyed by name.
+func networkNames(n yaml.Node) []string {
+	var out []string
+	switch n.Kind {
+	case yaml.SequenceNode:
+		for _, c := range n.Content {
+			out = append(out, c.Value)
+		}
+	case yaml.MappingNode:
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			out = append(out, n.Content[i].Value)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// buildField is a key of a compose build mapping.
+func buildField(n yaml.Node, key string) *yaml.Node {
+	if n.Kind != yaml.MappingNode {
+		return nil
+	}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		if n.Content[i].Value == key {
+			return n.Content[i+1]
+		}
+	}
+	return nil
+}
+
+// buildDockerfile is a compose build's dockerfile, relative to its
+// context ("Dockerfile" when not set).
+func buildDockerfile(n yaml.Node) string {
+	if f := buildField(n, "dockerfile"); f != nil && f.Value != "" {
+		return f.Value
+	}
+	return "Dockerfile"
+}
+
+// buildArgs are a compose build's args, from a mapping or KEY=value list.
+func buildArgs(n yaml.Node) map[string]string {
+	out := map[string]string{}
+	a := buildField(n, "args")
+	if a == nil {
+		return out
+	}
+	switch a.Kind {
+	case yaml.MappingNode:
+		for i := 0; i+1 < len(a.Content); i += 2 {
+			out[a.Content[i].Value] = a.Content[i+1].Value
+		}
+	case yaml.SequenceNode:
+		for _, c := range a.Content {
+			if k, v, ok := strings.Cut(c.Value, "="); ok {
+				out[k] = v
+			}
+		}
+	}
+	return out
+}
+
+var (
+	dockerVarRe  = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)`)
+	dockerCopyRe = regexp.MustCompile(`(?i)^(COPY|ADD)\s+(.*)$`)
+	dockerArgRe  = regexp.MustCompile(`(?i)^ARG\s+([A-Za-z_][A-Za-z0-9_]*)(?:=(\S*))?`)
+)
+
+// dockerfileSources are the paths, relative to the build context, that a
+// Dockerfile copies from it (COPY and ADD, without --from), with build
+// args and ARG defaults filled in. nil means the whole context: no
+// readable Dockerfile, a copy of the context root, or a source it can't
+// resolve.
+func dockerfileSources(ctxDir, dockerfile string, args map[string]string) []string {
+	b, err := readHead(filepath.Join(ctxDir, filepath.FromSlash(dockerfile)))
+	if err != nil {
+		return nil
+	}
+	vars := map[string]string{}
+	var out []string
+	// Join continuation lines first.
+	text := strings.ReplaceAll(strings.ReplaceAll(string(b), "\r\n", "\n"), "\\\n", " ")
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		if m := dockerArgRe.FindStringSubmatch(line); m != nil {
+			if v, ok := args[m[1]]; ok {
+				vars[m[1]] = v
+			} else {
+				vars[m[1]] = m[2]
+			}
+			continue
+		}
+		m := dockerCopyRe.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		var words []string
+		if rest := strings.TrimSpace(m[2]); strings.HasPrefix(rest, "[") {
+			if json.Unmarshal([]byte(rest), &words) != nil {
+				return nil
+			}
+		} else {
+			words = strings.Fields(rest)
+		}
+		var srcs []string
+		from := false
+		for _, w := range words {
+			if strings.HasPrefix(w, "--") {
+				from = from || strings.HasPrefix(w, "--from")
+				continue
+			}
+			srcs = append(srcs, w)
+		}
+		if from || len(srcs) < 2 {
+			continue // from another stage or image, not the context
+		}
+		for _, src := range srcs[:len(srcs)-1] {
+			unresolved := false
+			src = dockerVarRe.ReplaceAllStringFunc(src, func(v string) string {
+				name := strings.Trim(v, "${}")
+				val, ok := vars[name]
+				if !ok || val == "" {
+					unresolved = true
+				}
+				return val
+			})
+			if strings.Contains(src, "://") {
+				continue // ADD from a URL
+			}
+			clean := path.Clean("/" + filepath.ToSlash(src))
+			if unresolved || clean == "/" {
+				return nil
+			}
+			clean = strings.TrimPrefix(clean, "/")
+			if strings.ContainsAny(clean, "*?[") {
+				matches, _ := filepath.Glob(filepath.Join(ctxDir, filepath.FromSlash(clean)))
+				for _, mt := range matches {
+					if rel, err := filepath.Rel(ctxDir, mt); err == nil {
+						out = append(out, filepath.ToSlash(rel))
+					}
+				}
+				continue
+			}
+			out = append(out, clean)
+		}
+	}
+	if out == nil {
+		return nil
+	}
+	return out
 }
 
 func buildContext(n yaml.Node) string {

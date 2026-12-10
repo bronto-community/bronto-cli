@@ -56,16 +56,63 @@ services:
       - "18003:8000"
     depends_on: [mock-llm]
 
-  bronto-obi: # added by bronto setup compose
+  bronto-obi-cli-test-instrument-langgraph: # added by bronto setup compose
     image: otel/ebpf-instrument:v1.0.0
-    pid: host
+    # Shares this service's PID and network namespaces: OBI sees only its processes,
+    # needs no Docker socket, and reaches bronto-collector over the service's network.
+    pid: service:cli-test-instrument-langgraph
+    network_mode: service:cli-test-instrument-langgraph
+    # eBPF needs privileges. Where the kernel allows it, privileged: false with
+    # cap_add: [SYS_ADMIN] (or OBI's finer-grained capabilities) works too.
     privileged: true
     volumes:
       - ./bronto/obi.yaml:/etc/obi/obi.yaml:ro
-      - /var/run/docker.sock:/var/run/docker.sock:ro
     environment:
       OTEL_EBPF_CONFIG_PATH: /etc/obi/obi.yaml
+      OTEL_SERVICE_NAME: cli-test-instrument-langgraph
+      OTEL_EBPF_OPEN_PORT: "8000"
     depends_on:
+      - cli-test-instrument-langgraph
+      - bronto-collector
+    restart: unless-stopped
+
+  bronto-obi-cli-test-instrument-pydantic-ai: # added by bronto setup compose
+    image: otel/ebpf-instrument:v1.0.0
+    # Shares this service's PID and network namespaces: OBI sees only its processes,
+    # needs no Docker socket, and reaches bronto-collector over the service's network.
+    pid: service:cli-test-instrument-pydantic-ai
+    network_mode: service:cli-test-instrument-pydantic-ai
+    # eBPF needs privileges. Where the kernel allows it, privileged: false with
+    # cap_add: [SYS_ADMIN] (or OBI's finer-grained capabilities) works too.
+    privileged: true
+    volumes:
+      - ./bronto/obi.yaml:/etc/obi/obi.yaml:ro
+    environment:
+      OTEL_EBPF_CONFIG_PATH: /etc/obi/obi.yaml
+      OTEL_SERVICE_NAME: cli-test-instrument-pydantic-ai
+      OTEL_EBPF_OPEN_PORT: "8000"
+    depends_on:
+      - cli-test-instrument-pydantic-ai
+      - bronto-collector
+    restart: unless-stopped
+
+  bronto-obi-cli-test-instrument-vercel-ai-sdk: # added by bronto setup compose
+    image: otel/ebpf-instrument:v1.0.0
+    # Shares this service's PID and network namespaces: OBI sees only its processes,
+    # needs no Docker socket, and reaches bronto-collector over the service's network.
+    pid: service:cli-test-instrument-vercel-ai-sdk
+    network_mode: service:cli-test-instrument-vercel-ai-sdk
+    # eBPF needs privileges. Where the kernel allows it, privileged: false with
+    # cap_add: [SYS_ADMIN] (or OBI's finer-grained capabilities) works too.
+    privileged: true
+    volumes:
+      - ./bronto/obi.yaml:/etc/obi/obi.yaml:ro
+    environment:
+      OTEL_EBPF_CONFIG_PATH: /etc/obi/obi.yaml
+      OTEL_SERVICE_NAME: cli-test-instrument-vercel-ai-sdk
+      OTEL_EBPF_OPEN_PORT: "8000"
+    depends_on:
+      - cli-test-instrument-vercel-ai-sdk
       - bronto-collector
     restart: unless-stopped
 

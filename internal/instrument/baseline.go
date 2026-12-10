@@ -50,6 +50,33 @@ type Baseline struct {
 	Export    Export
 	OBI       OBIConfig
 	Collector CollectorConfig
+	// Sidecars, when set, are the compose services that each get their own
+	// OBI (the default for compose). When empty, compose gets one shared
+	// OBI that sees every container (--shared-obi).
+	Sidecars []OBISidecar
+}
+
+// OBISidecar is one OBI container next to a compose service, sharing its
+// PID and network namespaces, as OBI's own GenAI tests run it. It sees only
+// that service's processes, so it needs neither the host's PID namespace
+// nor the Docker socket.
+type OBISidecar struct {
+	// Service is the compose service OBI attaches to. It is also the
+	// service.name of what OBI records.
+	Service string
+	// Ports select the service's process by the ports it listens on
+	// (OTEL_EBPF_OPEN_PORT). Without ports OBI instruments every process
+	// in the service's container.
+	Ports []int
+}
+
+// OBISidecarName is the compose service name of service's OBI sidecar.
+func OBISidecarName(service string) string { return OBIName + "-" + service }
+
+// IsOBIService reports whether a compose service name is one setup compose
+// adds for OBI: the shared bronto-obi or a bronto-obi-<service> sidecar.
+func IsOBIService(name string) bool {
+	return name == OBIName || strings.HasPrefix(name, OBIName+"-")
 }
 
 // OBIConfig is OBI's configuration file, as a model.
@@ -103,14 +130,25 @@ type kv struct {
 	v any
 }
 
+// note is a value with a comment above its key.
+type note struct {
+	comment string
+	v       any
+}
+
 func (o m) MarshalYAML() (any, error) {
 	n := &yaml.Node{Kind: yaml.MappingNode}
 	for _, e := range o {
+		key := &yaml.Node{Kind: yaml.ScalarNode, Value: e.k}
+		v := e.v
+		if nt, ok := v.(note); ok {
+			key.HeadComment, v = nt.comment, nt.v
+		}
 		var val yaml.Node
-		if err := val.Encode(e.v); err != nil {
+		if err := val.Encode(v); err != nil {
 			return nil, err
 		}
-		n.Content = append(n.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: e.k}, &val)
+		n.Content = append(n.Content, key, &val)
 	}
 	return n, nil
 }
@@ -232,10 +270,16 @@ const (
 // service: Compose names containers <project>-<service>-<n>.
 func ComposeContainerGlob(service string) string { return "*-" + service + "-[0-9]*" }
 
-// composeServices are the services the baseline adds to a compose file.
+// composeServices are the services the baseline adds to a compose file:
+// the OBI sidecars (or the shared OBI) and the collector.
 func (b Baseline) composeServices() []composeService {
-	return []composeService{
-		{OBIName, m{
+	var out []composeService
+	if len(b.Sidecars) > 0 {
+		for _, sc := range b.Sidecars {
+			out = append(out, composeService{OBISidecarName(sc.Service), b.sidecarBody(sc)})
+		}
+	} else {
+		out = append(out, composeService{OBIName, m{
 			{"image", OBIImage},
 			// eBPF needs the host's PID namespace and privileges. On Docker
 			// Desktop the "host" is its Linux VM.
@@ -250,27 +294,54 @@ func (b Baseline) composeServices() []composeService {
 			{"environment", m{{"OTEL_EBPF_CONFIG_PATH", obiConfigPath}}},
 			{"depends_on", []string{CollectorName}},
 			{"restart", "unless-stopped"},
+		}})
+	}
+	return append(out, composeService{CollectorName, m{
+		{"image", CollectorImage},
+		{"command", []string{"--config=" + collectorConfig}},
+		{"volumes", []string{"./" + ComposeCollectorCfg + ":" + collectorConfig + ":ro"}},
+		{"environment", m{
+			// From the shell or the .env file next to the compose
+			// file; never written into this file.
+			{IngestKeyEnv, "${" + IngestKeyEnv + ":?set " + IngestKeyEnv + " (shell or .env) to a Bronto ingestion key}"},
+			// Set only for a verify run: tags telemetry with the run id.
+			{RunIDEnv, "${" + RunIDEnv + ":-}"},
 		}},
-		{CollectorName, m{
-			{"image", CollectorImage},
-			{"command", []string{"--config=" + collectorConfig}},
-			{"volumes", []string{"./" + ComposeCollectorCfg + ":" + collectorConfig + ":ro"}},
-			{"environment", m{
-				// From the shell or the .env file next to the compose
-				// file; never written into this file.
-				{IngestKeyEnv, "${" + IngestKeyEnv + ":?set " + IngestKeyEnv + " (shell or .env) to a Bronto ingestion key}"},
-				// Set only for a verify run: tags telemetry with the run id.
-				{RunIDEnv, "${" + RunIDEnv + ":-}"},
-			}},
-			{"restart", "unless-stopped"},
-		}},
+		{"restart", "unless-stopped"},
+	}})
+}
+
+// sidecarBody is one OBI sidecar: in the service's PID and network
+// namespaces, so it sees only that service's processes and reaches the
+// collector by name over the service's network.
+func (b Baseline) sidecarBody(sc OBISidecar) m {
+	env := m{
+		{"OTEL_EBPF_CONFIG_PATH", obiConfigPath},
+		{"OTEL_SERVICE_NAME", sc.Service},
+	}
+	if len(sc.Ports) > 0 {
+		env = append(env, kv{"OTEL_EBPF_OPEN_PORT", portList(sc.Ports)})
+	} else {
+		// Every process in the service's container (OBI skips itself).
+		env = append(env, kv{"OTEL_EBPF_AUTO_TARGET_EXE", "*"})
+	}
+	return m{
+		{"image", OBIImage},
+		{"pid", note{"Shares this service's PID and network namespaces: OBI sees only its processes,\nneeds no Docker socket, and reaches " + CollectorName + " over the service's network.", "service:" + sc.Service}},
+		{"network_mode", "service:" + sc.Service},
+		{"privileged", note{"eBPF needs privileges. Where the kernel allows it, privileged: false with\ncap_add: [SYS_ADMIN] (or OBI's finer-grained capabilities) works too.", true}},
+		{"volumes", []string{"./" + ComposeOBIFile + ":" + obiConfigPath + ":ro"}},
+		{"environment", env},
+		{"depends_on", []string{sc.Service, CollectorName}},
+		{"restart", "unless-stopped"},
 	}
 }
 
 // RenderCompose renders the baseline for Docker Compose: composeFile (its
 // path relative to the compose directory) patched with src's content to
-// add OBI and the collector, plus the OBI and collector configuration
-// files those services mount. The ingestion key stays a reference
+// add OBI (a sidecar per service in Sidecars, else one shared OBI) and the
+// collector, plus the OBI and collector configuration files those services
+// mount. Services an earlier run added and this one doesn't are removed. The ingestion key stays a reference
 // (${BRONTO_INGEST_KEY}) in every file.
 func (b Baseline) RenderCompose(composeFile string, src []byte) ([]RenderedFile, error) {
 	obi, err := b.OBI.Render()

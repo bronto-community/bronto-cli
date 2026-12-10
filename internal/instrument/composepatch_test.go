@@ -134,3 +134,35 @@ func TestPatchExampleComposeGolden(t *testing.T) {
 		t.Error("the example's own lines must come first, unchanged")
 	}
 }
+
+// Switching between the shared OBI and sidecars, or dropping a service,
+// removes what an earlier run added and no longer applies.
+func TestPatchComposeRemovesStaleServices(t *testing.T) {
+	src := "services:\n  app:\n    image: app\n  worker:\n    image: worker\n"
+	shared, err := patchCompose([]byte(src), testAdd())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := testBaseline(false)
+	b.Sidecars = []OBISidecar{{Service: "app", Ports: []int{8000}}, {Service: "worker"}}
+	two, err := patchCompose([]byte(shared), b.composeServices())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(two, "\n  bronto-obi:") || strings.Contains(two, "docker.sock") {
+		t.Errorf("the shared OBI must go when sidecars replace it:\n%s", two)
+	}
+	for _, want := range []string{"bronto-obi-app: #", "pid: service:app", "network_mode: service:app", `OTEL_EBPF_OPEN_PORT: "8000"`, "OTEL_SERVICE_NAME: worker", "OTEL_EBPF_AUTO_TARGET_EXE: '*'", "cap_add"} {
+		if !strings.Contains(two, want) {
+			t.Errorf("sidecars lack %q:\n%s", want, two)
+		}
+	}
+	b.Sidecars = b.Sidecars[:1]
+	one, err := patchCompose([]byte(two), b.composeServices())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(one, "bronto-obi-worker") || !strings.Contains(one, "  worker:\n    image: worker\n") || strings.Count(one, "bronto-obi-app:") != 1 {
+		t.Errorf("a stale sidecar must go, the user's services stay:\n%s", one)
+	}
+}

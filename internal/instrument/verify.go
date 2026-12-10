@@ -2,6 +2,7 @@ package instrument
 
 import (
 	"context"
+	"fmt"
 	"sort"
 	"strconv"
 	"strings"
@@ -33,21 +34,43 @@ func (h Health) ExitCode() int {
 	return 1
 }
 
-// Querier counts and samples telemetry in Bronto. The cli package
-// implements it over the search API; tests fake it.
+// Querier reads telemetry in Bronto. The cli package implements it over
+// the search API; tests fake it.
 //
 // Where clauses use Bronto's span search syntax: Resource:<key> for
 // resource attributes, Span:<key> for span attributes and fields, never
-// an "attributes." prefix and never a quoted full key.
+// an "attributes." prefix and never a quoted full key. String values take
+// single quotes (double quotes name a field).
 type Querier interface {
-	// CountSpans counts spans in .traces matching where.
+	// Spans returns up to limit spans in .traces matching where, newest
+	// first, as rows keyed by the fields asked for. A field the span lacks
+	// comes back empty (Bronto's projection), missing or null.
+	Spans(ctx context.Context, where string, fields []string, limit int) ([]map[string]any, error)
+	// CountSpans counts spans in .traces matching where. Verify needs it
+	// only when Spans hits its limit.
 	CountSpans(ctx context.Context, where string) (int, error)
-	// SpanServices lists the service.name values of spans matching where.
-	SpanServices(ctx context.Context, where string) ([]string, error)
 	// CountLogs counts log records (outside .traces) for a service that
 	// match where, written with $<key> for attributes.
 	CountLogs(ctx context.Context, service, where string) (int, error)
 }
+
+// SpanLimit is how many spans verify reads in one request. A smoke run
+// has far fewer (OBI's for three services: about 60); past it, verify
+// counts the spans and reads the GenAI spans apart. Each result row is
+// large (Bronto adds a context link naming every dataset), so it stays
+// small.
+const SpanLimit = 200
+
+// Span fields verify reads.
+const (
+	fieldService       = "Resource:service.name"
+	fieldName          = "Span:name"
+	fieldOperation     = "Span:gen_ai.operation.name"
+	fieldRequestModel  = "Span:gen_ai.request.model"
+	fieldResponseModel = "Span:gen_ai.response.model"
+	fieldInputTokens   = "Span:gen_ai.usage.input_tokens"  // #nosec G101 -- a field name, not a credential
+	fieldOutputTokens  = "Span:gen_ai.usage.output_tokens" // #nosec G101 -- a field name, not a credential
+)
 
 // CheckRequest is what to check.
 type CheckRequest struct {
@@ -125,12 +148,35 @@ func noDataFix(r CheckRequest) string {
 
 // RunChecks queries Bronto and builds the report. An error is a failed
 // query, not an unhealthy result.
+//
+// It reads the run's spans in one request (the fields every check needs)
+// and evaluates the checks on them; only past SpanLimit spans does it
+// count them and read the GenAI spans in two more. Logs, which live in
+// other datasets, cost a dataset listing and a count per service that has
+// a log dataset.
 func RunChecks(ctx context.Context, q Querier, r CheckRequest, since string) (Report, error) {
 	rep := Report{Service: r.Service, RunID: r.RunID, Since: since, Services: []string{}, Checks: []Check{}}
 	base := BaseWhere(r.Service, r.RunID)
-	n, err := q.CountSpans(ctx, base)
+	fields := make([]string, 0, 7+len(r.NoFields))
+	fields = append(fields, fieldService, fieldName, fieldOperation, fieldRequestModel, fieldResponseModel, fieldInputTokens, fieldOutputTokens)
+	for _, f := range r.NoFields {
+		fields = append(fields, "Span:"+f)
+	}
+	rows, err := q.Spans(ctx, base, fields, SpanLimit)
 	if err != nil {
 		return rep, err
+	}
+	n := len(rows)
+	genai := rows
+	if n >= SpanLimit {
+		if n, err = q.CountSpans(ctx, base); err != nil {
+			return rep, err
+		}
+		if wantsGenAI(r) {
+			if genai, err = q.Spans(ctx, and(base, hasAttr("gen_ai.operation.name")), fields, SpanLimit); err != nil {
+				return rep, err
+			}
+		}
 	}
 	spans := Check{Check: "spans", Required: true, Count: &n, Query: base, OK: n > 0}
 	if n > 0 {
@@ -144,16 +190,18 @@ func RunChecks(ctx context.Context, q Querier, r CheckRequest, since string) (Re
 		rep.finish(NoData)
 		return rep, nil
 	}
-	services, err := q.SpanServices(ctx, base)
-	if err != nil {
-		return rep, err
+	seen := map[string]bool{}
+	for _, row := range append(rows, genai...) {
+		if s := value(row, fieldService); s != "" && !seen[s] {
+			seen[s] = true
+			rep.Services = append(rep.Services, s)
+		}
 	}
-	sort.Strings(services)
-	rep.Services = services
+	sort.Strings(rep.Services)
 
 	// Logs are informational: an app may log through another route, and
 	// OBI sends none.
-	for _, svc := range services {
+	for _, svc := range rep.Services {
 		where := ""
 		if r.RunID != "" {
 			where = "$" + RunIDAttribute + " = " + quote(r.RunID)
@@ -173,21 +221,13 @@ func RunChecks(ctx context.Context, q Querier, r CheckRequest, since string) (Re
 	}
 
 	for _, e := range r.Expect {
-		if e != "genai" {
-			continue
+		if e == "genai" {
+			rep.Checks = append(rep.Checks, genAIChecks(genai, base)...)
 		}
-		cs, err := genAIChecks(ctx, q, base)
-		if err != nil {
-			return rep, err
-		}
-		rep.Checks = append(rep.Checks, cs...)
 	}
 	for _, f := range r.NoFields {
 		where := and(base, hasAttr(f))
-		cn, err := q.CountSpans(ctx, where)
-		if err != nil {
-			return rep, err
-		}
+		cn := countRows(genai, func(row map[string]any) bool { return value(row, "Span:"+f) != "" })
 		c := Check{Check: "absent:" + f, Required: true, Count: &cn, Query: where, OK: cn == 0}
 		if cn == 0 {
 			c.Detail = f + " absent (content capture off)"
@@ -207,6 +247,51 @@ func RunChecks(ctx context.Context, q Querier, r CheckRequest, since string) (Re
 	return rep, nil
 }
 
+func wantsGenAI(r CheckRequest) bool {
+	for _, e := range r.Expect {
+		if e == "genai" {
+			return true
+		}
+	}
+	return len(r.NoFields) > 0
+}
+
+// value is a row's field as text: "" when the span lacks it.
+func value(row map[string]any, field string) string {
+	v, ok := row[field]
+	if !ok || v == nil {
+		return ""
+	}
+	if s, ok := v.(string); ok {
+		return s
+	}
+	return fmt.Sprint(v)
+}
+
+func countRows(rows []map[string]any, match func(map[string]any) bool) int {
+	n := 0
+	for _, row := range rows {
+		if match(row) {
+			n++
+		}
+	}
+	return n
+}
+
+// distinct lists a field's values in rows, sorted.
+func distinct(rows []map[string]any, field string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, row := range rows {
+		if v := value(row, field); v != "" && !seen[v] {
+			seen[v] = true
+			out = append(out, v)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 func (r *Report) finish(h Health) {
 	r.Status, r.ExitCode = h, h.ExitCode()
 }
@@ -214,41 +299,60 @@ func (r *Report) finish(h Health) {
 type genAICheck struct {
 	name, where, fix string
 	required         bool
+	match            func(map[string]any) bool
+}
+
+func opIs(op string) func(map[string]any) bool {
+	return func(row map[string]any) bool { return value(row, fieldOperation) == op }
+}
+
+func has(field string) func(map[string]any) bool {
+	return func(row map[string]any) bool { return value(row, field) != "" }
 }
 
 var genAIDefs = []genAICheck{
 	{"genai:invoke_agent", "Span:gen_ai.operation.name = 'invoke_agent'",
-		"No agent spans. The baseline tier (OBI) sees LLM calls only; agent-loop spans need the full tier: instrument the agent framework (bronto setup app).", false},
+		"No agent spans. The baseline tier (OBI) sees LLM calls only; agent-loop spans need the full tier: instrument the agent framework (bronto setup app).", false, opIs("invoke_agent")},
 	{"genai:chat", "Span:gen_ai.operation.name = 'chat'",
-		"No LLM-call spans with gen_ai.operation.name=chat. Enable the framework's GenAI instrumentation, set OTEL_SEMCONV_STABILITY_OPT_IN=" + GenAISemconvOptIn + " where honoured, and for OBI turn on ebpf.payload_extraction.http.genai for the provider.", true},
+		"No LLM-call spans with gen_ai.operation.name=chat. Enable the framework's GenAI instrumentation, set OTEL_SEMCONV_STABILITY_OPT_IN=" + GenAISemconvOptIn + " where honoured, and for OBI turn on ebpf.payload_extraction.http.genai for the provider.", true, opIs("chat")},
 	{"genai:execute_tool", "Span:gen_ai.operation.name = 'execute_tool'",
-		"No tool spans. Fine if the run called no tool; otherwise instrument tool execution (most framework playbooks cover it).", false},
+		"No tool spans. Fine if the run called no tool; otherwise instrument tool execution (most framework playbooks cover it).", false, opIs("execute_tool")},
 	{"genai:gen_ai.request.model", hasAttr("gen_ai.request.model"),
-		"No span carries gen_ai.request.model: the instrumentation predates the GenAI conventions or isn't on. Update it, or set OTEL_SEMCONV_STABILITY_OPT_IN=" + GenAISemconvOptIn + ".", true},
+		"No span carries gen_ai.request.model: the instrumentation predates the GenAI conventions or isn't on. Update it, or set OTEL_SEMCONV_STABILITY_OPT_IN=" + GenAISemconvOptIn + ".", true, has(fieldRequestModel)},
 	{"genai:gen_ai.usage.input_tokens", hasAttr("gen_ai.usage.input_tokens"),
-		"No token usage. Streaming responses report usage only when the provider sends a usage chunk (OpenAI: stream_options.include_usage).", true},
+		"No token usage. Streaming responses report usage only when the provider sends a usage chunk (OpenAI: stream_options.include_usage).", true, has(fieldInputTokens)},
 	{"genai:gen_ai.usage.output_tokens", hasAttr("gen_ai.usage.output_tokens"),
-		"No token usage. Streaming responses report usage only when the provider sends a usage chunk (OpenAI: stream_options.include_usage).", true},
+		"No token usage. Streaming responses report usage only when the provider sends a usage chunk (OpenAI: stream_options.include_usage).", true, has(fieldOutputTokens)},
 }
 
-func genAIChecks(ctx context.Context, q Querier, base string) ([]Check, error) {
+// genAIChecks evaluates the GenAI checks on spans already read. Each
+// check's query is the where clause that finds its spans by hand.
+func genAIChecks(rows []map[string]any, base string) []Check {
 	out := make([]Check, 0, len(genAIDefs))
 	for _, d := range genAIDefs {
-		where := and(base, d.where)
-		n, err := q.CountSpans(ctx, where)
-		if err != nil {
-			return nil, err
+		var matched []map[string]any
+		for _, row := range rows {
+			if d.match(row) {
+				matched = append(matched, row)
+			}
 		}
-		c := Check{Check: d.name, Required: d.required, Count: &n, Query: where, OK: n > 0}
-		if n > 0 {
+		n := len(matched)
+		c := Check{Check: d.name, Required: d.required, Count: &n, Query: and(base, d.where), OK: n > 0}
+		switch {
+		case n > 0 && d.name == "genai:gen_ai.request.model":
+			c.Detail = plural(n, "span") + " match (" + strings.Join(distinct(matched, fieldRequestModel), ", ") + ")"
+		case n > 0:
 			c.Detail = plural(n, "span") + " match"
-		} else {
+		case d.name == "genai:gen_ai.request.model" && countRows(rows, has(fieldResponseModel)) > 0:
+			c.Detail = "none found (gen_ai.response.model is set on " + plural(countRows(rows, has(fieldResponseModel)), "span") + ")"
+			c.Fix = d.fix
+		default:
 			c.Detail = "none found"
 			c.Fix = d.fix
 		}
 		out = append(out, c)
 	}
-	return out, nil
+	return out
 }
 
 func plural(n int, noun string) string {

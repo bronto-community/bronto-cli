@@ -86,6 +86,10 @@ type Service struct {
 	// ContainerName is a compose service's explicit container_name.
 	ContainerName string `json:"container_name,omitempty"`
 	Ports         []int  `json:"ports,omitempty"` // container ports
+	// NetworkMode and Networks are a compose service's network_mode and
+	// networks (names), when set.
+	NetworkMode string   `json:"network_mode,omitempty"`
+	Networks    []string `json:"networks,omitempty"`
 	// Components found in the service's build context or environment.
 	Components []Component `json:"components,omitempty"`
 }
@@ -224,6 +228,9 @@ type Options struct {
 	// Install: the CLI installs into the cluster itself (setup cluster
 	// --apply), so the install steps are automated.
 	Install bool
+	// SharedOBI: compose gets one OBI for every container (host PID
+	// namespace, Docker socket) instead of a sidecar per service.
+	SharedOBI bool
 }
 
 // Detector finds what a target is made of. It only reads.

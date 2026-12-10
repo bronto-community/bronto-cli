@@ -153,15 +153,20 @@ BRONTO_INGEST_KEY=... bronto setup cluster kind-dev --apply --yes
 ## bronto setup compose
 
 Reads a compose file (default: compose.yaml or docker-compose.yml here) and plans the
-baseline tier: services bronto-obi (OpenTelemetry eBPF Instrumentation, GenAI capture on)
-and bronto-collector (exports OTLP/HTTP to Bronto), added to the end of the file's
-services, plus their configuration in bronto/ next to it. The rest of the file stays as it
-is, comments included; applying again replaces the two services. The ingestion key is read
-from BRONTO\_INGEST\_KEY (the shell or .env) and never written into a file. OBI needs Linux
-with BTF (Docker Desktop's VM works) and runs privileged with the host's PID namespace
-and the Docker socket. The collector tags telemetry with the run id only while
-BRONTO\_INSTRUMENT\_RUN\_ID is set, for the verify run. With --tier auto, services built from
-local code with an agent framework also get full-tier steps for a coding agent.
+baseline tier: a bronto-obi-&lt;service&gt; sidecar (OpenTelemetry eBPF Instrumentation, GenAI
+capture on) next to each service with an agent framework or LLM client, and
+bronto-collector (exports OTLP/HTTP to Bronto), added to the end of the file's services,
+plus their configuration in bronto/ next to it. Each sidecar shares its service's PID and
+network namespaces (pid and network\_mode service:&lt;name&gt;), finds its process by port, and
+names it after the service; it runs privileged but needs neither the host's PID namespace
+nor the Docker socket. --shared-obi plans one bronto-obi for every container instead,
+privileged in the host's PID namespace and with the Docker socket mounted. The rest of the
+file stays as it is, comments included; applying again replaces the services an earlier
+run added. The ingestion key is read from BRONTO\_INGEST\_KEY (the shell or .env) and never
+written into a file. OBI needs Linux with BTF (Docker Desktop's VM works). The collector
+tags telemetry with the run id only while BRONTO\_INSTRUMENT\_RUN\_ID is set, for the verify
+run. With --tier auto, services built from local code with an agent framework get
+full-tier steps for a coding agent instead of a sidecar.
 
 ```sh
 bronto setup compose [file] [flags]
@@ -176,6 +181,7 @@ bronto setup compose [file] [flags]
 | `--namespace` |  | string |  | service.namespace for the instrumented services (the log collection) |
 | `--pr` |  | bool |  | deliver the changes as a pull request instead of local files |
 | `--run-id` |  | string |  | tag the smoke run with this id instead of a generated one |
+| `--shared-obi` |  | bool |  | one OBI for every container (host PID namespace, mounts the Docker socket) instead of a sidecar per service |
 | `--tier` |  | string | `auto` | auto, baseline (OBI with GenAI capture plus a collector, no code changes) or full (code instrumentation by a coding agent) |
 | `--yes` |  | bool |  | apply the displayed plan without prompting |
 
@@ -187,6 +193,7 @@ Also accepts the [global flags](/cli/reference/commands/global-flags).
 bronto setup compose --dry-run
 bronto setup compose deploy/docker-compose.yml --dry-run --json
 bronto setup compose --yes --tier baseline
+bronto setup compose --shared-obi --dry-run
 ```
 
 ## bronto setup remove
