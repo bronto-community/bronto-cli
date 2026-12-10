@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -110,6 +112,7 @@ func (AppDetector) Detect(_ context.Context, t Target) (Detection, error) {
 	}
 	langs := map[string]bool{}
 	seen := map[string]bool{}
+	var sources []string // code and launch files, for otelWired
 	add := func(p knownPackage, lang, evidence string) {
 		key := p.name + "\x00" + lang
 		if seen[key] {
@@ -158,17 +161,132 @@ func (AppDetector) Detect(_ context.Context, t Target) (Detection, error) {
 		case name == "Chart.yaml":
 			d.Notes = append(d.Notes, "Helm chart at "+rel+": bronto setup cluster generates OBI and collector values for a cluster")
 		}
+		if len(sources) < maxSourceFiles && isSourceFile(name) {
+			sources = append(sources, rel)
+		}
 		return nil
 	})
 	if err != nil {
 		return d, err
 	}
+	d.Components, d.Notes = requireOTelInCode(root, sources, d.Components, d.Notes)
 	for l := range langs {
 		d.Languages = append(d.Languages, l)
 	}
 	sort.Strings(d.Languages)
 	sortComponents(d.Components)
 	return d, nil
+}
+
+// maxSourceFiles and maxSourceBytes bound the scan for OpenTelemetry
+// set-up code.
+const (
+	maxSourceFiles = 2000
+	maxSourceBytes = 512 * 1024
+)
+
+// otelCode matches code that sets OpenTelemetry up, per language: an
+// import of the SDK, API or a distro, or a launcher that loads one.
+var otelCode = map[string]*regexp.Regexp{
+	"python": regexp.MustCompile(`(?m)^\s*(?:from|import)\s+(?:opentelemetry|logfire|openinference)\b|\bopentelemetry-instrument\b`),
+	"node":   regexp.MustCompile(`(?m)(?:\bfrom\s+|\brequire\(\s*|\bimport\(\s*|^\s*import\s+|--(?:require|import)[= ])['"]?(?:@opentelemetry/|@vercel/otel|@arizeai/openinference)`),
+	"go":     regexp.MustCompile(`"go\.opentelemetry\.io/otel`),
+}
+
+// isSourceFile is whether a file can hold OpenTelemetry set-up code: source
+// files, plus the files that launch an app (where opentelemetry-instrument
+// or node --require goes).
+func isSourceFile(name string) bool {
+	switch filepath.Ext(name) {
+	case ".py", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".go", ".sh":
+		return true
+	}
+	return name == "Procfile" || name == "package.json" || strings.HasPrefix(name, "Dockerfile") || strings.HasSuffix(name, ".Dockerfile")
+}
+
+func codeLanguage(name string) string {
+	switch filepath.Ext(name) {
+	case ".py":
+		return "python"
+	case ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs":
+		return "node"
+	case ".go":
+		return "go"
+	}
+	return "" // launch files: any language
+}
+
+// requireOTelInCode keeps an otel component only when code sets
+// OpenTelemetry up: a package in a manifest alone (often a leftover, or
+// pinned for later) doesn't mean the app emits telemetry. A kept
+// component's evidence becomes the file that does.
+func requireOTelInCode(root string, sources []string, cs []Component, notes []string) ([]Component, []string) {
+	wired := map[string]string{} // language family -> first file with set-up code
+	need := map[string]bool{}
+	for _, c := range cs {
+		if c.Category == "otel" {
+			need[langFamily(c.Language)] = true
+		}
+	}
+	if len(need) == 0 {
+		return cs, notes
+	}
+	for _, rel := range sources {
+		lang := codeLanguage(rel)
+		fams := []string{lang}
+		if lang == "" {
+			fams = []string{"python", "node", "go"}
+		}
+		var b []byte
+		for _, fam := range fams {
+			if !need[fam] || wired[fam] != "" {
+				continue
+			}
+			if b == nil {
+				var err error
+				if b, err = readHead(filepath.Join(root, filepath.FromSlash(rel))); err != nil {
+					break
+				}
+			}
+			if otelCode[fam].Match(b) {
+				wired[fam] = rel
+			}
+		}
+	}
+	out := cs[:0]
+	for _, c := range cs {
+		if c.Category == "otel" {
+			f := wired[langFamily(c.Language)]
+			if f == "" {
+				notes = append(notes, c.Name+" is a dependency in "+c.Evidence+", but no code sets OpenTelemetry up; treating the code as not instrumented yet.")
+				continue
+			}
+			c.Evidence = f
+		}
+		out = append(out, c)
+	}
+	return out, notes
+}
+
+func langFamily(lang string) string {
+	if lang == "typescript" || lang == "javascript" {
+		return "node"
+	}
+	return lang
+}
+
+func readHead(path string) ([]byte, error) {
+	f, err := os.Open(path) // #nosec G304 -- a file inside the target the user named
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	b := make([]byte, maxSourceBytes)
+	n, err := io.ReadFull(f, b)
+	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
+		return nil, err
+	}
+	return b[:n], nil
 }
 
 func sortComponents(cs []Component) {

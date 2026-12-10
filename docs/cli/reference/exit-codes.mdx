@@ -129,7 +129,7 @@ Every code `bronto` emits is listed below. Scripts should match on `code`.
 | `usage_invalid_tag` | 2 | a `bronto send --tag` isn't `key=value` with a non-empty key |
 | `usage_missing_message` | 2 | an event sent with `bronto send` has no `message` field |
 | `usage_missing_question` | 2 | `bronto ask` got an empty question |
-| `usage_missing_ingest_key` | 2 | `bronto setup cluster --apply` without `BRONTO_INGEST_KEY` set: the collector's secret needs an ingestion key |
+| `usage_missing_ingest_key` | 2 | `bronto setup cluster --apply` or `setup app --agent claude` without `BRONTO_INGEST_KEY` set: the collector's secret or the smoke run needs an ingestion key |
 | `usage_key_required` | 2 | `bronto auth login` without a terminal or `--key-stdin` |
 | `usage_repl_requires_tty` | 2 | `bronto repl` with piped input or output |
 | `config_ask_not_configured` | 2 | `bronto ask` without `ask_url` |
@@ -160,7 +160,8 @@ Every code `bronto` emits is listed below. Scripts should match on `code`.
 | `instrument_detect_failed` | 1 | `bronto setup app`, `compose` or `cluster` couldn't read the target: an invalid compose file, or `kubectl` missing or failing |
 | `instrument_plan_failed` | 1 | `bronto setup app`, `compose` or `cluster` couldn't build a plan from what it found |
 | `instrument_apply_failed` | 1 | `bronto setup compose` or `cluster` couldn't carry out the plan: a file couldn't be written, or `git`, `kubectl` or `helm` failed. What was already done is listed on stderr; applying again replaces it |
-| `instrument_not_implemented` | 1 | `bronto setup app` without `--dry-run`: applying an app plan isn't available yet, and nothing was changed |
+| `instrument_not_implemented` | 1 | `bronto setup app` without `--dry-run` or `--agent`: applying an app plan isn't available yet, and nothing was changed |
+| `instrument_agent_failed` | 1 | `bronto setup app --agent claude`: the coding agent could not be started or ended without a result |
 | `api_unexpected_response` | 1 | the API answered with a body the command can't read |
 | `query_unknown_field` | 1 | `bronto query check --strict` found unknown fields |
 | `monitor_check_failed` | 1 | `bronto monitors check` found problems |

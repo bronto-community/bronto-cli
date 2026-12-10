@@ -67,7 +67,11 @@ current one) and plans how to make it send traces, metrics and logs to Bronto. W
 --tier auto, code with an agent framework or LLM client gets the full tier: code changes
 a coding agent makes by following Bronto's playbook for the framework. The plan (shown,
 or JSON with --json) is the contract that agent works from. Remote repositories (owner/repo)
-aren't supported yet. Applying isn't available yet: use --dry-run to only plan.
+aren't supported yet. Applying the plan itself isn't available yet: use --dry-run to only
+plan. With --agent claude (prototype), Claude Code runs headless with the plan and the
+embedded playbooks, limited to editing files here and running the --smoke command; bronto
+then runs the smoke command once with Bronto export and a fresh run id and checks the
+telemetry like setup verify. --agent none prints the agent prompt instead.
 
 ```sh
 bronto setup app [dir] [flags]
@@ -77,12 +81,20 @@ bronto setup app [dir] [flags]
 
 | Flag | Short | Type | Default | Description |
 | --- | --- | --- | --- | --- |
+| `--agent` |  | string |  | carry out the full tier with a coding agent: claude (runs Claude Code headless), or none (print the agent prompt and playbooks) |
 | `--capture-content` |  | bool |  | also send prompts, completions and tool arguments (off by default) |
 | `--json` |  | bool |  | print the plan as JSON (the same as -o json) |
+| `--max-budget-usd` |  | float | `3` | with --agent claude: stop the agent after spending this much |
+| `--max-turns` |  | int | `30` | with --agent claude: stop the agent after this many turns |
+| `--model` |  | string | `sonnet` | with --agent claude: the model |
 | `--namespace` |  | string |  | service.namespace for the instrumented services (the log collection) |
 | `--pr` |  | bool |  | deliver the changes as a pull request instead of local files |
 | `--run-id` |  | string |  | tag the smoke run with this id instead of a generated one |
+| `--service-name` |  | string |  | service.name for the app (default: the directory name) |
+| `--smoke` |  | string |  | command that runs the app once (default ./smoke.sh when the directory has one); the agent may run it, and bronto runs it again with Bronto export and a run id |
+| `--smoke-timeout` |  | duration | `5m0s` | how long the smoke run may take |
 | `--tier` |  | string | `auto` | auto, baseline (OBI with GenAI capture plus a collector, no code changes) or full (code instrumentation by a coding agent) |
+| `--verify-wait` |  | duration | `2m0s` | how long to wait for the smoke run's telemetry |
 | `--yes` |  | bool |  | apply the displayed plan without prompting |
 
 Also accepts the [global flags](/cli/reference/commands/global-flags).
@@ -93,6 +105,8 @@ Also accepts the [global flags](/cli/reference/commands/global-flags).
 bronto setup app --dry-run
 bronto setup app ./services/agent --dry-run --json
 bronto setup app --tier baseline --dry-run
+bronto setup app --agent none > prompt.md
+bronto setup app --agent claude --smoke ./smoke.sh --yes
 ```
 
 ## bronto setup cluster

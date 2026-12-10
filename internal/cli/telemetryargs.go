@@ -81,6 +81,11 @@ var flagClasses = map[string]argClass{
 	"run":       argValue, // a generated run id
 	"run-id":    argValue,
 	"namespace": argValue, // service.namespace
+	// setup app --agent
+	"agent":        argValue, // claude or none
+	"model":        argValue,
+	"service-name": argValue,
+	"smoke":        argName, // a shell command
 
 	"bucket":     argName, // S3 bucket name
 	"config-dir": argName, // local path

@@ -98,7 +98,7 @@ The URL must be `https`, or `http` for `localhost`, with no query string. Projec
 ## Instrument an application, a compose stack or a cluster
 
 <Note>
-**Preview.** `setup compose` and `setup cluster` apply their plans; `setup app` plans only, so run it with `--dry-run`.
+**Preview.** `setup compose` and `setup cluster` apply their plans; `setup app` plans only, so run it with `--dry-run`, or hand its full tier to a coding agent with `--agent` (prototype).
 </Note>
 
 `bronto setup <agent>` connects a coding agent. To make your own application send telemetry to Bronto, plan it with one of these:
@@ -109,12 +109,14 @@ bronto setup compose docker-compose.yml --yes       # adds OBI with GenAI captur
 bronto setup cluster --out ./gitops --yes           # Helm values for OBI and a collector (a local branch in a git repo)
 bronto setup cluster kind-dev --apply --yes         # also installs them with helm
 bronto setup app --dry-run --json                   # the plan as JSON, for a coding agent to carry out
+bronto setup app --agent claude --yes               # Claude Code makes the code changes, then bronto checks a smoke run
 ```
 
 - **Tiers:** `--tier baseline` is zero-code: [OBI](https://opentelemetry.io/docs/zero-code/obi/) (OpenTelemetry eBPF Instrumentation) sees every LLM, tool and MCP call over HTTP, with tokens, and sends them through an OpenTelemetry Collector to Bronto. `--tier full` is code instrumentation a coding agent makes by following the framework's playbook, so one agent run becomes one trace. `--tier auto` (the default) picks full for code with an agent framework or LLM client, baseline for the rest.
 - **Content:** prompts, completions and tool arguments are sent only with `--capture-content`.
 - **Export:** generated settings send OTLP/HTTP to your region's ingestion endpoint with the `x-bronto-api-key` header, delta metrics and the latest GenAI semantic conventions. The key is read from `BRONTO_INGEST_KEY`, never written into a file.
 - **Compose:** the two services go at the end of your file's `services`; the rest of the file, comments included, stays as it is, and applying again replaces them. Their configuration goes to `bronto/` next to the file. OBI runs privileged, with the host's PID namespace and the Docker socket, and needs Linux with BTF; Docker Desktop's VM works.
+- **App, with `--agent claude`:** Claude Code runs headless with the plan and Bronto's playbook for the framework, limited to editing files in the directory and running the `--smoke` command (default `./smoke.sh`), and capped by `--max-turns` and `--max-budget-usd`. bronto then runs the smoke command once with Bronto export and a fresh run id (it needs `BRONTO_INGEST_KEY`) and prints the verify report. `--agent none` prints the prompt instead, for an agent you run yourself.
 - **Cluster:** `--out` in a git repository commits the values to a new local branch and writes a pull request description; your working tree is untouched and nothing is pushed. `--apply` stores `BRONTO_INGEST_KEY` as secret `bronto/bronto-ingest` and installs the pinned upstream charts.
 - **Run id:** each plan has a run id. Tag a smoke run with the resource attribute `bronto.instrument.run_id` and check it. For compose and cluster, the collector adds it to everything while `BRONTO_INSTRUMENT_RUN_ID` is set: set it for the smoke run (`--apply` does this on the cluster), then remove it as the plan's last step.
 

@@ -22,7 +22,8 @@ import (
 // steps, generated files, what verify must find), show the plan, and on
 // approval apply it: compose writes its files, cluster writes Helm values
 // (to a local branch in a git repository) and with --apply installs them.
-// setup app has no applier yet.
+// setup app has no applier: with --agent, a coding agent carries out its
+// full tier instead (setupappagent.go).
 
 // instrumentFlags are the flags the three commands share. --dry-run is
 // the global flag.
@@ -32,6 +33,8 @@ type instrumentFlags struct {
 	// setup cluster only.
 	out   string
 	apply bool
+	// setup app only: --agent and friends.
+	app *appAgentFlags
 }
 
 func (f *instrumentFlags) register(cmd *cobra.Command) {
@@ -123,10 +126,16 @@ func newSetupAppCmd() *cobra.Command {
 			"--tier auto, code with an agent framework or LLM client gets the full tier: code changes\n" +
 			"a coding agent makes by following Bronto's playbook for the framework. The plan (shown,\n" +
 			"or JSON with --json) is the contract that agent works from. Remote repositories (owner/repo)\n" +
-			"aren't supported yet. Applying isn't available yet: use --dry-run to only plan.",
+			"aren't supported yet. Applying the plan itself isn't available yet: use --dry-run to only\n" +
+			"plan. With --agent claude (prototype), Claude Code runs headless with the plan and the\n" +
+			"embedded playbooks, limited to editing files here and running the --smoke command; bronto\n" +
+			"then runs the smoke command once with Bronto export and a fresh run id and checks the\n" +
+			"telemetry like setup verify. --agent none prints the agent prompt instead.",
 		Example: "  bronto setup app --dry-run\n" +
 			"  bronto setup app ./services/agent --dry-run --json\n" +
-			"  bronto setup app --tier baseline --dry-run",
+			"  bronto setup app --tier baseline --dry-run\n" +
+			"  bronto setup app --agent none > prompt.md\n" +
+			"  bronto setup app --agent claude --smoke ./smoke.sh --yes",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			loc := "."
@@ -141,6 +150,7 @@ func newSetupAppCmd() *cobra.Command {
 		},
 	}
 	f.register(cmd)
+	f.app = registerAppAgentFlags(cmd)
 	return cmd
 }
 
@@ -290,6 +300,9 @@ func runInstrument(cmd *cobra.Command, f instrumentFlags, t instrument.Target, d
 	})
 	if err != nil {
 		return clierr.New("instrument_plan_failed", err.Error())
+	}
+	if f.app != nil && f.app.agent != "" {
+		return runAppAgent(cmd, app, f, p)
 	}
 	if err := onboardingOutput(app, p, planText(p)); err != nil {
 		return err

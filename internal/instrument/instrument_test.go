@@ -202,6 +202,7 @@ func TestDetectAppDeps(t *testing.T) {
 	write("package.json", `{"dependencies":{"ai":"^5","@anthropic-ai/sdk":"^0.60"},"devDependencies":{"typescript":"^5"}}`)
 	write("tsconfig.json", `{}`)
 	write("go.mod", "module x\n\nrequire (\n\tgithub.com/openai/openai-go v1.2.0\n\tgo.opentelemetry.io/otel/sdk v1.38.0\n)\n")
+	write("otel.go", "package main\n\nimport sdktrace \"go.opentelemetry.io/otel/sdk/trace\"\n")
 	d, err := AppDetector{}.Detect(context.Background(), Target{Kind: KindApp, Location: dir})
 	if err != nil {
 		t.Fatal(err)
@@ -216,6 +217,78 @@ func TestDetectAppDeps(t *testing.T) {
 	}
 	if !reflect.DeepEqual(d.Languages, []string{"go", "typescript"}) {
 		t.Errorf("languages = %v", d.Languages)
+	}
+}
+
+// An OpenTelemetry package in a manifest isn't "already set up": that
+// needs code that imports it (or a launcher that loads it).
+func TestDetectAppOTelNeedsCode(t *testing.T) {
+	otel := func(d Detection) []string {
+		var out []string
+		for _, c := range d.Components {
+			if c.Category == "otel" {
+				out = append(out, c.Name+"@"+c.Evidence)
+			}
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		want  []string
+	}{
+		{"python manifest only", map[string]string{
+			"requirements.txt": "langgraph==1.3.1\nopentelemetry-sdk==1.46.1\n",
+			"app/main.py":      "import langgraph\n# opentelemetry comes later\n",
+		}, nil},
+		{"python import", map[string]string{
+			"requirements.txt": "langgraph==1.3.1\nopentelemetry-sdk==1.46.1\n",
+			"app/telemetry.py": "from opentelemetry import trace\n",
+		}, []string{"opentelemetry-sdk@app/telemetry.py"}},
+		{"python launcher", map[string]string{
+			"requirements.txt": "opentelemetry-distro\nopenai\n",
+			"Dockerfile":       "CMD [\"opentelemetry-instrument\", \"python\", \"main.py\"]\n",
+		}, []string{"opentelemetry-sdk@Dockerfile"}},
+		{"node manifest only", map[string]string{
+			"package.json": `{"dependencies":{"ai":"^5","@opentelemetry/api":"^1"}}`,
+			"index.js":     "import { generateText } from 'ai'\n",
+		}, nil},
+		{"node import", map[string]string{
+			"package.json":      `{"dependencies":{"ai":"^5","@opentelemetry/sdk-node":"^0.300"}}`,
+			"tsconfig.json":     `{}`,
+			"src/instrument.ts": "import { NodeSDK } from '@opentelemetry/sdk-node'\n",
+		}, []string{"opentelemetry-sdk@src/instrument.ts"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for name, s := range tc.files {
+				p := filepath.Join(dir, filepath.FromSlash(name))
+				if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(p, []byte(s), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			d, err := AppDetector{}.Detect(context.Background(), Target{Kind: KindApp, Location: dir})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := otel(d); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("otel components = %v, want %v", got, tc.want)
+			}
+			if tc.want == nil && !strings.Contains(strings.Join(d.Notes, "\n"), "no code sets OpenTelemetry up") {
+				t.Errorf("notes = %v, want one about the unused package", d.Notes)
+			}
+			p, err := DefaultPlanner{}.Plan(context.Background(), d, Options{Tier: TierAuto, RunID: "r", Endpoint: "https://ingestion.eu.bronto.io"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			already := strings.Contains(strings.Join(p.Warnings, "\n"), "already set up")
+			if already != (tc.want != nil) {
+				t.Errorf("already-set-up warning = %v, want %v (warnings %v)", already, tc.want != nil, p.Warnings)
+			}
+		})
 	}
 }
 
