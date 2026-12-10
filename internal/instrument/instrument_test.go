@@ -1,0 +1,387 @@
+package instrument
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"gopkg.in/yaml.v3"
+)
+
+var update = flag.Bool("update", false, "rewrite the golden files")
+
+func golden(t *testing.T, name, got string) {
+	t.Helper()
+	path := filepath.Join("testdata", "golden", name)
+	if *update {
+		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(got), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	want, err := os.ReadFile(path) // #nosec G304 -- test fixture
+	if err != nil {
+		t.Fatalf("%v (run go test ./internal/instrument -update)", err)
+	}
+	if string(want) != got {
+		t.Errorf("%s differs from the golden file; rerun with -update if intended.\n--- got ---\n%s", name, got)
+	}
+}
+
+const testEndpoint = "https://ingestion.eu.bronto.io"
+
+func TestSDKEnvFollowsExportRules(t *testing.T) {
+	e := NewExport(testEndpoint+"/", "support-agent", "shop", "run-1", false)
+	got := map[string]string{}
+	for _, v := range e.Env {
+		got[v.Name] = v.Value
+	}
+	want := map[string]string{
+		"OTEL_EXPORTER_OTLP_ENDPOINT":                       testEndpoint,
+		"OTEL_EXPORTER_OTLP_PROTOCOL":                       "http/protobuf",
+		"OTEL_EXPORTER_OTLP_HEADERS":                        "x-bronto-api-key=${BRONTO_INGEST_KEY}",
+		"OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE": "delta",
+		"OTEL_SEMCONV_STABILITY_OPT_IN":                     "gen_ai_latest_experimental",
+		"OTEL_SERVICE_NAME":                                 "support-agent",
+		"OTEL_RESOURCE_ATTRIBUTES":                          "service.namespace=shop",
+		ContentCaptureEnv:                                   "false",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("env = %v\nwant %v", got, want)
+	}
+	if on := NewExport(testEndpoint, "", "", "", true).Env; on[len(on)-1] != (EnvVar{ContentCaptureEnv, "true"}) {
+		t.Error("capture content on should set the content variable to true")
+	}
+	if e.SmokeResourceAttributes() != "bronto.instrument.run_id=run-1,service.namespace=shop" {
+		t.Errorf("smoke attributes = %q", e.SmokeResourceAttributes())
+	}
+	if IngestionEndpoint("us") != "https://ingestion.us.bronto.io" || SignalEndpoint(testEndpoint+"/", "traces") != testEndpoint+"/v1/traces" {
+		t.Error("endpoint helpers")
+	}
+	if h := Headers("k", ""); len(h) != 1 || h[HeaderAPIKey] != "k" {
+		t.Errorf("Headers without collection = %v", h)
+	}
+}
+
+func testBaseline(content bool) Baseline {
+	e := NewExport(testEndpoint, "", "shop", "run-20261210120000-abcd1234", content)
+	return NewBaseline(e, []int{8080, 8000, 8080}, ComposeCollectorEndpoint())
+}
+
+func TestRenderComposeGolden(t *testing.T) {
+	src, err := os.ReadFile("testdata/compose/docker-compose.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := testBaseline(false)
+	b.OBI.OpenPorts = nil
+	b.OBI.Containers = []string{ComposeContainerGlob("agent"), ComposeContainerGlob("api")}
+	files, err := b.RenderCompose("docker-compose.yml", src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 3 || files[0].Path != "docker-compose.yml" {
+		t.Fatalf("files = %v", files)
+	}
+	for _, f := range files {
+		var v any
+		if err := yaml.Unmarshal([]byte(f.Content), &v); err != nil {
+			t.Fatalf("%s is not valid YAML: %v", f.Path, err)
+		}
+		golden(t, "compose/"+f.Path, f.Content)
+	}
+}
+
+func TestRenderOBIContentOnGolden(t *testing.T) {
+	out, err := testBaseline(true).OBI.Render()
+	if err != nil {
+		t.Fatal(err)
+	}
+	golden(t, "obi-content-on.yaml", out)
+	if !strings.Contains(out, "gen_ai.input.messages") {
+		t.Error("content on should select the message attributes")
+	}
+	off, _ := testBaseline(false).OBI.Render()
+	if strings.Contains(off, "gen_ai.input.messages") {
+		t.Error("content off must not select the message attributes")
+	}
+}
+
+func TestRenderHelmGolden(t *testing.T) {
+	b := testBaseline(false)
+	b.OBI.OpenPorts = nil
+	b.OBI.CollectorEndpoint = HelmCollectorEndpoint()
+	files, err := b.RenderHelm()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		var v map[string]any
+		if err := yaml.Unmarshal([]byte(f.Content), &v); err != nil {
+			t.Fatalf("%s is not valid YAML: %v", f.Path, err)
+		}
+		golden(t, "helm/"+f.Path, f.Content)
+	}
+}
+
+// The collector config must never carry a literal key and must export
+// metrics as delta.
+func TestCollectorConfigRules(t *testing.T) {
+	out, err := testBaseline(false).Collector.Render()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Exporters map[string]struct {
+			Endpoint string            `yaml:"endpoint"`
+			Headers  map[string]string `yaml:"headers"`
+		} `yaml:"exporters"`
+		Service struct {
+			Pipelines map[string]struct {
+				Processors []string `yaml:"processors"`
+			} `yaml:"pipelines"`
+		} `yaml:"service"`
+	}
+	if err := yaml.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatal(err)
+	}
+	ex := doc.Exporters["otlp_http/bronto"]
+	if ex.Endpoint != testEndpoint || ex.Headers["x-bronto-api-key"] != "${env:BRONTO_INGEST_KEY}" {
+		t.Errorf("exporter = %+v", ex)
+	}
+	if procs := doc.Service.Pipelines["metrics"].Processors; !reflect.DeepEqual(procs, []string{"resource/bronto", "transform/bronto_run_id", "cumulative_to_delta", "batch"}) {
+		t.Errorf("metrics processors = %v", procs)
+	}
+	if len(doc.Service.Pipelines) != 3 {
+		t.Errorf("pipelines = %v", doc.Service.Pipelines)
+	}
+	// The run id is never baked in: the collector reads it from the
+	// environment, only for the verify run.
+	if strings.Contains(out, "run-20261210120000-abcd1234") || !strings.Contains(out, `"${env:BRONTO_INSTRUMENT_RUN_ID:-}" != ""`) {
+		t.Errorf("run id tagging must be env-gated:\n%s", out)
+	}
+}
+
+func TestDetectApp(t *testing.T) {
+	d, err := AppDetector{}.Detect(context.Background(), Target{Kind: KindApp, Location: "testdata/app-pydantic"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, c := range d.Components {
+		names = append(names, c.Category+":"+c.Name+":"+c.Playbook)
+	}
+	want := []string{"agent-framework:pydantic-ai:pydantic-ai", "llm-client:anthropic:anthropic-python"}
+	if !reflect.DeepEqual(names, want) {
+		t.Errorf("components = %v, want %v", names, want)
+	}
+	if !reflect.DeepEqual(d.Languages, []string{"python"}) {
+		t.Errorf("languages = %v", d.Languages)
+	}
+	if len(d.Related) != 1 || d.Related[0] != (Target{Kind: KindCompose, Location: "docker-compose.yml"}) {
+		t.Errorf("related = %v", d.Related)
+	}
+}
+
+func TestDetectAppDeps(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, s string) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(s), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("package.json", `{"dependencies":{"ai":"^5","@anthropic-ai/sdk":"^0.60"},"devDependencies":{"typescript":"^5"}}`)
+	write("tsconfig.json", `{}`)
+	write("go.mod", "module x\n\nrequire (\n\tgithub.com/openai/openai-go v1.2.0\n\tgo.opentelemetry.io/otel/sdk v1.38.0\n)\n")
+	d, err := AppDetector{}.Detect(context.Background(), Target{Kind: KindApp, Location: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, c := range d.Components {
+		got = append(got, c.Name+"/"+c.Language)
+	}
+	want := []string{"vercel-ai-sdk/typescript", "anthropic/typescript", "openai/go", "opentelemetry-sdk/go"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("components = %v, want %v", got, want)
+	}
+	if !reflect.DeepEqual(d.Languages, []string{"go", "typescript"}) {
+		t.Errorf("languages = %v", d.Languages)
+	}
+}
+
+func TestDetectCompose(t *testing.T) {
+	d, err := ComposeDetector{}.Detect(context.Background(), Target{Kind: KindCompose, Location: "testdata/compose/docker-compose.yml"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.Services) != 3 {
+		t.Fatalf("services = %+v", d.Services)
+	}
+	agent, api, redis := d.Services[0], d.Services[1], d.Services[2]
+	if agent.Build != "./agent" || !reflect.DeepEqual(agent.Ports, []int{8000}) {
+		t.Errorf("agent = %+v", agent)
+	}
+	var comps []string
+	for _, c := range agent.Components {
+		comps = append(comps, c.Name)
+	}
+	if !reflect.DeepEqual(comps, []string{"langgraph", "anthropic", "openai"}) {
+		t.Errorf("agent components = %v", comps)
+	}
+	if !reflect.DeepEqual(api.Ports, []int{9000}) || len(api.Components) != 1 || api.Components[0].Name != "openai" {
+		t.Errorf("api = %+v", api)
+	}
+	if !reflect.DeepEqual(redis.Ports, []int{6379}) {
+		t.Errorf("redis = %+v", redis)
+	}
+}
+
+func TestDetectComposeErrors(t *testing.T) {
+	dir := t.TempDir()
+	bad := filepath.Join(dir, "compose.yaml")
+	_ = os.WriteFile(bad, []byte("services: {}\n"), 0o600)
+	if _, err := (ComposeDetector{}).Detect(context.Background(), Target{Kind: KindCompose, Location: bad}); err == nil {
+		t.Error("a compose file without services should fail")
+	}
+}
+
+func fakeKubectl(t *testing.T) Kubectl {
+	return func(_ context.Context, args ...string) ([]byte, error) {
+		if !reflect.DeepEqual(args[:3], []string{"--context", "kind-dev", "get"}) {
+			t.Errorf("kubectl args = %v", args)
+		}
+		return os.ReadFile("testdata/cluster.json")
+	}
+}
+
+func TestDetectCluster(t *testing.T) {
+	d, err := ClusterDetector{Kubectl: fakeKubectl(t)}.Detect(context.Background(), Target{Kind: KindCluster, Location: "kind-dev"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.Services) != 2 || d.Services[0].Name != "otel" || d.Services[1].Name != "chat-api" {
+		t.Fatalf("services = %+v", d.Services)
+	}
+	if d.Services[0].Components[0].Category != "otel-collector" || d.Services[1].Components[0].Name != "openai" {
+		t.Errorf("components: %+v", d.Services)
+	}
+}
+
+func planGolden(t *testing.T, name string, d Detection, o Options) Plan {
+	t.Helper()
+	o.Endpoint, o.RunID = testEndpoint, "run-20261210120000-abcd1234"
+	p, err := DefaultPlanner{}.Plan(context.Background(), d, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.MarshalIndent(p, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	golden(t, "plan/"+name+".json", string(b)+"\n")
+	return p
+}
+
+func TestPlanApp(t *testing.T) {
+	d, _ := AppDetector{}.Detect(context.Background(), Target{Kind: KindApp, Location: "testdata/app-pydantic"})
+	p := planGolden(t, "app-auto", d, Options{Tier: TierAuto})
+	if p.Tier != TierFull || p.SchemaVersion != SchemaVersion {
+		t.Errorf("tier = %s", p.Tier)
+	}
+	var playbooks []string
+	for _, s := range p.Steps {
+		if s.Kind == StepAgentEdit {
+			playbooks = append(playbooks, s.Playbook)
+		}
+	}
+	// The anthropic client is covered by the framework's playbook.
+	if !reflect.DeepEqual(playbooks, []string{"pydantic-ai"}) {
+		t.Errorf("agent steps = %v", playbooks)
+	}
+	if p.Verify.Command != "bronto setup verify --run run-20261210120000-abcd1234 --service app-pydantic --expect genai" {
+		t.Errorf("verify command = %q", p.Verify.Command)
+	}
+	if last := p.Steps[len(p.Steps)-1]; last.Kind != StepVerify || last.ID != "04-verify" {
+		t.Errorf("last step = %+v", last)
+	}
+	b := planGolden(t, "app-baseline", d, Options{Tier: TierBaseline})
+	if b.Tier != TierBaseline || b.Steps[0].Command != "bronto setup compose testdata/app-pydantic/docker-compose.yml" {
+		t.Errorf("baseline steps = %+v", b.Steps)
+	}
+}
+
+func TestPlanCompose(t *testing.T) {
+	d, _ := ComposeDetector{}.Detect(context.Background(), Target{Kind: KindCompose, Location: "testdata/compose/docker-compose.yml"})
+	p := planGolden(t, "compose-auto", d, Options{Tier: TierAuto})
+	if p.Tier != TierFull || len(p.Files) != 3 {
+		t.Fatalf("tier %s, %d files", p.Tier, len(p.Files))
+	}
+	if p.Files[0].Action != FileModify || !strings.Contains(p.Files[0].Content, "bronto-obi: # added by bronto setup compose") {
+		t.Errorf("compose file change = %+v", p.Files[0])
+	}
+	if !strings.Contains(p.Files[1].Content, `container_name: '*-agent-[0-9]*'`) || strings.Contains(p.Files[1].Content, "open_ports") {
+		t.Errorf("OBI discovery:\n%s", p.Files[1].Content)
+	}
+	b := planGolden(t, "compose-baseline-content", d, Options{Tier: TierBaseline, CaptureContent: true})
+	for _, s := range b.Steps {
+		if s.Kind == StepAgentEdit {
+			t.Errorf("baseline must not plan code edits: %+v", s)
+		}
+	}
+	if len(b.Verify.NoFields) != 0 || len(b.Warnings) != 2 {
+		t.Errorf("content on: no_fields %v, warnings %v", b.Verify.NoFields, b.Warnings)
+	}
+}
+
+func TestPlanCluster(t *testing.T) {
+	d, _ := ClusterDetector{Kubectl: fakeKubectl(t)}.Detect(context.Background(), Target{Kind: KindCluster, Location: "kind-dev"})
+	p := planGolden(t, "cluster", d, Options{Tier: TierFull})
+	if p.Tier != TierBaseline || len(p.Files) != 2 {
+		t.Errorf("tier %s, files %d", p.Tier, len(p.Files))
+	}
+	if !strings.Contains(p.Steps[2].Command, "--kube-context kind-dev") || !strings.Contains(p.Steps[1].Command, "kubectl --context kind-dev create secret") {
+		t.Errorf("steps = %+v", p.Steps)
+	}
+	if strings.Contains(p.Steps[1].Command, "--from-literal") {
+		t.Error("the key must not go on the command line")
+	}
+	last := p.Steps[len(p.Steps)-1]
+	if last.Command != "kubectl --context kind-dev -n bronto set env deployment/bronto-collector BRONTO_INSTRUMENT_RUN_ID-" {
+		t.Errorf("last step must stop the run id tagging: %+v", last)
+	}
+	for _, s := range p.Steps[1:5] {
+		if s.Automated {
+			t.Errorf("without --apply the install steps are the user's: %+v", s)
+		}
+	}
+	if !clusterPlan(t, true).Steps[2].Automated {
+		t.Error("with Install the install steps are automated")
+	}
+}
+
+func TestParseTier(t *testing.T) {
+	for _, s := range []string{"auto", "baseline", "full"} {
+		if _, err := ParseTier(s); err != nil {
+			t.Errorf("%s: %v", s, err)
+		}
+	}
+	if _, err := ParseTier("deep"); err == nil {
+		t.Error("deep should be refused")
+	}
+}
+
+func TestNotImplementedApplier(t *testing.T) {
+	if _, err := (NotImplementedApplier{}).Apply(context.Background(), Plan{}); !errors.Is(err, ErrNotImplemented) {
+		t.Errorf("err = %v", err)
+	}
+}

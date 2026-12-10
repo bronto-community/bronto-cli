@@ -1,0 +1,81 @@
+# Three uninstrumented agent apps (no OpenTelemetry code) and a mock LLM.
+# `bronto setup compose` adds zero-code instrumentation to this file.
+#
+#   docker compose up -d --build
+#   ./smoke.sh            # one conversation per app
+#
+# The compose service names double as service.name in Bronto, hence the
+# cli-test-instrument- prefix (test-org rule).
+
+name: cli-test-instrument
+
+services:
+  # Fake Anthropic + OpenAI API: canned replies, tool calls, usage. No tokens spent.
+  mock-llm:
+    build:
+      context: ..
+      dockerfile: compose/mock-llm.Dockerfile
+    expose:
+      - "8080"
+
+  # Pydantic AI, Anthropic client (streams over SSE).
+  cli-test-instrument-pydantic-ai:
+    build:
+      context: ..
+      dockerfile: compose/python.Dockerfile
+      args:
+        SAMPLE: py-pydantic-ai
+    environment:
+      ANTHROPIC_BASE_URL: http://mock-llm:8080 # plain HTTP to the mock
+      ANTHROPIC_API_KEY: mock-key
+    ports:
+      - "18001:8000"
+    depends_on: [mock-llm]
+
+  # LangGraph, OpenAI client.
+  cli-test-instrument-langgraph:
+    build:
+      context: ..
+      dockerfile: compose/python.Dockerfile
+      args:
+        SAMPLE: py-langgraph
+    environment:
+      - OPENAI_BASE_URL=http://mock-llm:8080/v1
+      - OPENAI_API_KEY=mock-key
+    ports:
+      - "18002:8000"
+    depends_on: [mock-llm]
+
+  # Vercel AI SDK (TypeScript), OpenAI provider.
+  cli-test-instrument-vercel-ai-sdk:
+    build:
+      context: ..
+      dockerfile: compose/node.Dockerfile
+    env_file: vercel.env
+    ports:
+      - "18003:8000"
+    depends_on: [mock-llm]
+
+  bronto-obi: # added by bronto setup compose
+    image: otel/ebpf-instrument:v1.0.0
+    pid: host
+    privileged: true
+    volumes:
+      - ./bronto/obi.yaml:/etc/obi/obi.yaml:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    environment:
+      OTEL_EBPF_CONFIG_PATH: /etc/obi/obi.yaml
+    depends_on:
+      - bronto-collector
+    restart: unless-stopped
+
+  bronto-collector: # added by bronto setup compose
+    image: otel/opentelemetry-collector-contrib:0.166.0
+    command:
+      - --config=/etc/otelcol-contrib/config.yaml
+    volumes:
+      - ./bronto/collector.yaml:/etc/otelcol-contrib/config.yaml:ro
+    environment:
+      BRONTO_INGEST_KEY: ${BRONTO_INGEST_KEY:?set BRONTO_INGEST_KEY (shell or .env) to a Bronto ingestion key}
+      BRONTO_INSTRUMENT_RUN_ID: ${BRONTO_INSTRUMENT_RUN_ID:-}
+    restart: unless-stopped

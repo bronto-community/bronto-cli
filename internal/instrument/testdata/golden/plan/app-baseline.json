@@ -1,0 +1,192 @@
+{
+  "schema_version": "bronto.instrument.plan/v1alpha1",
+  "run_id": "run-20261210120000-abcd1234",
+  "target": {
+    "kind": "app",
+    "location": "testdata/app-pydantic"
+  },
+  "tier": "baseline",
+  "capture_content": false,
+  "pr": false,
+  "export": {
+    "endpoint": "https://ingestion.eu.bronto.io",
+    "protocol": "http/protobuf",
+    "headers": {
+      "x-bronto-api-key": "${BRONTO_INGEST_KEY}"
+    },
+    "key_env": "BRONTO_INGEST_KEY",
+    "service_name": "app-pydantic",
+    "run_id": "run-20261210120000-abcd1234",
+    "capture_content": false,
+    "env": [
+      {
+        "name": "OTEL_EXPORTER_OTLP_ENDPOINT",
+        "value": "https://ingestion.eu.bronto.io"
+      },
+      {
+        "name": "OTEL_EXPORTER_OTLP_PROTOCOL",
+        "value": "http/protobuf"
+      },
+      {
+        "name": "OTEL_EXPORTER_OTLP_HEADERS",
+        "value": "x-bronto-api-key=${BRONTO_INGEST_KEY}"
+      },
+      {
+        "name": "OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE",
+        "value": "delta"
+      },
+      {
+        "name": "OTEL_SEMCONV_STABILITY_OPT_IN",
+        "value": "gen_ai_latest_experimental"
+      },
+      {
+        "name": "OTEL_SERVICE_NAME",
+        "value": "app-pydantic"
+      },
+      {
+        "name": "OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT",
+        "value": "false"
+      }
+    ]
+  },
+  "detection": {
+    "target": {
+      "kind": "app",
+      "location": "testdata/app-pydantic"
+    },
+    "languages": [
+      "python"
+    ],
+    "components": [
+      {
+        "name": "pydantic-ai",
+        "category": "agent-framework",
+        "language": "python",
+        "evidence": "pyproject.toml",
+        "playbook": "pydantic-ai"
+      },
+      {
+        "name": "anthropic",
+        "category": "llm-client",
+        "language": "python",
+        "evidence": "pyproject.toml",
+        "playbook": "anthropic-python"
+      }
+    ],
+    "related": [
+      {
+        "kind": "compose",
+        "location": "docker-compose.yml"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "id": "01-run",
+      "kind": "run",
+      "tier": "baseline",
+      "summary": "The baseline tier runs OBI next to the services: plan it on the compose file",
+      "command": "bronto setup compose testdata/app-pydantic/docker-compose.yml",
+      "automated": false
+    },
+    {
+      "id": "02-set_env",
+      "kind": "set_env",
+      "tier": "baseline",
+      "summary": "If the service already emits OpenTelemetry, point it at Bronto with these variables",
+      "service": "app-pydantic",
+      "env": [
+        {
+          "name": "OTEL_EXPORTER_OTLP_ENDPOINT",
+          "value": "https://ingestion.eu.bronto.io"
+        },
+        {
+          "name": "OTEL_EXPORTER_OTLP_PROTOCOL",
+          "value": "http/protobuf"
+        },
+        {
+          "name": "OTEL_EXPORTER_OTLP_HEADERS",
+          "value": "x-bronto-api-key=${BRONTO_INGEST_KEY}"
+        },
+        {
+          "name": "OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE",
+          "value": "delta"
+        },
+        {
+          "name": "OTEL_SEMCONV_STABILITY_OPT_IN",
+          "value": "gen_ai_latest_experimental"
+        },
+        {
+          "name": "OTEL_SERVICE_NAME",
+          "value": "app-pydantic"
+        },
+        {
+          "name": "OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT",
+          "value": "false"
+        }
+      ],
+      "automated": false
+    },
+    {
+      "id": "03-run",
+      "kind": "run",
+      "tier": "baseline",
+      "summary": "Run the service once (a smoke run) with the run id as a resource attribute, so verify finds this run",
+      "service": "app-pydantic",
+      "env": [
+        {
+          "name": "OTEL_RESOURCE_ATTRIBUTES",
+          "value": "bronto.instrument.run_id=run-20261210120000-abcd1234"
+        }
+      ],
+      "automated": false
+    },
+    {
+      "id": "04-verify",
+      "kind": "verify",
+      "tier": "baseline",
+      "summary": "Check that the run's telemetry arrived in Bronto",
+      "command": "bronto setup verify --run run-20261210120000-abcd1234 --service app-pydantic --expect genai",
+      "automated": true
+    }
+  ],
+  "files": [],
+  "verify": {
+    "command": "bronto setup verify --run run-20261210120000-abcd1234 --service app-pydantic --expect genai",
+    "service": "app-pydantic",
+    "run_id": "run-20261210120000-abcd1234",
+    "expect": [
+      "traces",
+      "genai"
+    ],
+    "spans": [
+      {
+        "operation": "invoke_agent",
+        "min": 1,
+        "required": false
+      },
+      {
+        "operation": "chat",
+        "min": 1,
+        "required": true,
+        "attributes": [
+          "gen_ai.request.model",
+          "gen_ai.usage.input_tokens",
+          "gen_ai.usage.output_tokens"
+        ]
+      },
+      {
+        "operation": "execute_tool",
+        "min": 1,
+        "required": false,
+        "attributes": [
+          "gen_ai.tool.name"
+        ]
+      }
+    ],
+    "no_fields": [
+      "gen_ai.input.messages",
+      "gen_ai.output.messages"
+    ]
+  }
+}

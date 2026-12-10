@@ -95,6 +95,36 @@ BRONTO_MCP_URL=http://localhost:8080/mcp bronto mcp add codex --name bronto-loca
 
 The URL must be `https`, or `http` for `localhost`, with no query string. Project config can't set it.
 
+## Instrument an application, a compose stack or a cluster
+
+<Note>
+**Preview.** `setup compose` and `setup cluster` apply their plans; `setup app` plans only, so run it with `--dry-run`.
+</Note>
+
+`bronto setup <agent>` connects a coding agent. To make your own application send telemetry to Bronto, plan it with one of these:
+
+```sh
+bronto setup app --dry-run                          # a directory: frameworks and LLM clients, code changes for a coding agent
+bronto setup compose docker-compose.yml --yes       # adds OBI with GenAI capture plus a collector to the file
+bronto setup cluster --out ./gitops --yes           # Helm values for OBI and a collector (a local branch in a git repo)
+bronto setup cluster kind-dev --apply --yes         # also installs them with helm
+bronto setup app --dry-run --json                   # the plan as JSON, for a coding agent to carry out
+```
+
+- **Tiers:** `--tier baseline` is zero-code: [OBI](https://opentelemetry.io/docs/zero-code/obi/) (OpenTelemetry eBPF Instrumentation) sees every LLM, tool and MCP call over HTTP, with tokens, and sends them through an OpenTelemetry Collector to Bronto. `--tier full` is code instrumentation a coding agent makes by following the framework's playbook, so one agent run becomes one trace. `--tier auto` (the default) picks full for code with an agent framework or LLM client, baseline for the rest.
+- **Content:** prompts, completions and tool arguments are sent only with `--capture-content`.
+- **Export:** generated settings send OTLP/HTTP to your region's ingestion endpoint with the `x-bronto-api-key` header, delta metrics and the latest GenAI semantic conventions. The key is read from `BRONTO_INGEST_KEY`, never written into a file.
+- **Compose:** the two services go at the end of your file's `services`; the rest of the file, comments included, stays as it is, and applying again replaces them. Their configuration goes to `bronto/` next to the file. OBI runs privileged, with the host's PID namespace and the Docker socket, and needs Linux with BTF; Docker Desktop's VM works.
+- **Cluster:** `--out` in a git repository commits the values to a new local branch and writes a pull request description; your working tree is untouched and nothing is pushed. `--apply` stores `BRONTO_INGEST_KEY` as secret `bronto/bronto-ingest` and installs the pinned upstream charts.
+- **Run id:** each plan has a run id. Tag a smoke run with the resource attribute `bronto.instrument.run_id` and check it. For compose and cluster, the collector adds it to everything while `BRONTO_INSTRUMENT_RUN_ID` is set: set it for the smoke run (`--apply` does this on the cluster), then remove it as the plan's last step.
+
+```sh
+bronto setup verify --run <run id> --expect genai
+bronto setup verify --service <service> --since 1h -o json
+```
+
+With `--service` or `--run`, `bronto setup verify` checks the spans that already arrived, and with `--expect genai` it also checks for `invoke_agent`, `chat` and `execute_tool` spans, `gen_ai.request.model` and token usage. It prints each check with a fix hint and exits `0` when healthy, `1` when something needs attention and `6` when no data has arrived yet; `--wait` polls until data arrives.
+
 ## Troubleshooting
 
 **Codex sends nothing from its conversations, even after a restart.** Codex 0.173 runs conversations in a background app-server daemon that keeps running when you close Codex, and the daemon reads its telemetry settings only when it starts. Typical signs:

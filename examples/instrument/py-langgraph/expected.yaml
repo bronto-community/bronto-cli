@@ -1,0 +1,17 @@
+# What `reference/` must produce for one smoke run (target state of an instrumented agent).
+service_name_prefix: cli-test-instrument-langgraph
+resource_attributes:
+  bronto.instrument.run_id: "<run id>"
+spans:
+  agent_run:            # "invoke_agent" (gen_ai.operation.name=invoke_agent)
+    min: 1
+  chat:                 # "chat gpt-5-mini", one per model call: tool-call turn + final turn
+    min: 2
+    attributes: [gen_ai.request.model, gen_ai.usage.input_tokens, gen_ai.usage.output_tokens]
+  tool:                 # "execute_tool lookup_order"
+    min: 1
+    attributes: [gen_ai.tool.name]
+logs:
+  min: 1
+  require_trace_id: true
+content_capture: off    # no message text; see the playbook for structure-only attributes

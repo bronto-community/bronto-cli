@@ -1,0 +1,477 @@
+package instrument
+
+import (
+	"bytes"
+	"fmt"
+	"sort"
+	"strconv"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+)
+
+// The baseline tier: OBI (OpenTelemetry eBPF Instrumentation) with GenAI
+// capture, sending to an OpenTelemetry Collector (contrib) that exports to
+// Bronto. This is the route Bronto's OBI docs take, plus GenAI. Keys follow
+// OBI's v1 configuration reference (devdocs/config/CONFIG.md in
+// open-telemetry/opentelemetry-ebpf-instrumentation), which OBI 1.0 still
+// reads.
+
+// Pinned images. Bump them deliberately: the golden files show the change.
+const (
+	OBIImage           = "otel/ebpf-instrument:v1.0.0"
+	CollectorImageRepo = "otel/opentelemetry-collector-contrib"
+	CollectorImageTag  = "0.166.0"
+	CollectorImage     = CollectorImageRepo + ":" + CollectorImageTag
+
+	// Names of what the renderers create.
+	CollectorName   = "bronto-collector"
+	OBIName         = "bronto-obi"
+	HelmNamespace   = "bronto"
+	HelmSecretName  = "bronto-ingest"
+	HelmSecretKey   = "api-key"
+	exporterName    = "otlp_http/bronto" // "otlphttp" is a deprecated alias since 0.16x
+	runIDProcessor  = "transform/bronto_run_id"
+	obiConfigPath   = "/etc/obi/obi.yaml"
+	collectorConfig = "/etc/otelcol-contrib/config.yaml"
+)
+
+// DefaultGenAIProviders are the OBI GenAI payload parsers turned on: the
+// providers OBI documents, plus MCP. Each defaults to off in OBI.
+var DefaultGenAIProviders = []string{"anthropic", "bedrock", "gemini", "mcp", "ollama", "openai", "openai_compatible", "qwen"}
+
+// contentAttributes are the GenAI attributes that carry prompts,
+// completions and tool definitions. OBI's own GenAI test config selects
+// them explicitly, so they are only selected with content capture on.
+var contentAttributes = []string{"gen_ai.input.messages", "gen_ai.output.messages", "gen_ai.system_instructions", "gen_ai.tool.definitions"}
+
+// Baseline is the whole zero-code setup for one target.
+type Baseline struct {
+	Export    Export
+	OBI       OBIConfig
+	Collector CollectorConfig
+}
+
+// OBIConfig is OBI's configuration file, as a model.
+type OBIConfig struct {
+	// Containers limits instrumentation to containers whose name matches
+	// one of these globs (OBI's discovery.instrument container_name; OBI
+	// reads container names from the Docker socket). It wins over
+	// OpenPorts.
+	Containers []string
+	// OpenPorts limits instrumentation to processes listening on these
+	// ports (OBI's discovery.instrument open_ports); empty instruments every
+	// process OBI can see.
+	OpenPorts []int
+	// GenAIProviders are the payload parsers to turn on.
+	GenAIProviders []string
+	// CaptureContent also selects the message-content attributes.
+	CaptureContent bool
+	// CollectorEndpoint is where OBI sends OTLP/HTTP (the collector).
+	CollectorEndpoint string
+}
+
+// CollectorConfig is the collector's pipeline, as a model.
+//
+// The run id is not part of it: the collector sets
+// bronto.instrument.run_id only while its RunIDEnv variable is set (for the
+// verify run), so the generated file carries no run id and permanent
+// telemetry isn't tagged.
+type CollectorConfig struct {
+	Endpoint         string // Bronto ingestion base URL
+	ServiceNamespace string // inserted when a resource has none
+}
+
+// NewBaseline builds the model from an export and the services found.
+func NewBaseline(e Export, ports []int, collectorEndpoint string) Baseline {
+	return Baseline{
+		Export: e,
+		OBI: OBIConfig{
+			OpenPorts: ports, GenAIProviders: DefaultGenAIProviders,
+			CaptureContent: e.CaptureContent, CollectorEndpoint: collectorEndpoint,
+		},
+		Collector: CollectorConfig{Endpoint: e.Endpoint, ServiceNamespace: e.ServiceNamespace},
+	}
+}
+
+// m is an ordered YAML mapping: yaml.v3 sorts Go maps, and generated files
+// read better in a fixed, meaningful order.
+type m []kv
+
+type kv struct {
+	k string
+	v any
+}
+
+func (o m) MarshalYAML() (any, error) {
+	n := &yaml.Node{Kind: yaml.MappingNode}
+	for _, e := range o {
+		var val yaml.Node
+		if err := val.Encode(e.v); err != nil {
+			return nil, err
+		}
+		n.Content = append(n.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: e.k}, &val)
+	}
+	return n, nil
+}
+
+// OBIDocument is OBI's configuration file content as an ordered mapping.
+func (c OBIConfig) document() m {
+	var doc m
+	switch {
+	case len(c.Containers) > 0:
+		sel := make([]m, 0, len(c.Containers))
+		for _, g := range c.Containers {
+			sel = append(sel, m{{"container_name", g}})
+		}
+		doc = append(doc, kv{"discovery", m{{"instrument", sel}}})
+	case len(c.OpenPorts) > 0:
+		doc = append(doc, kv{"discovery", m{{"instrument", []m{{{"open_ports", portList(c.OpenPorts)}}}}}})
+	}
+	doc = append(doc,
+		kv{"otel_traces_export", m{
+			{"endpoint", c.CollectorEndpoint},
+			{"protocol", Protocol},
+			{"instrumentations", []string{"http", "grpc", "sql", "redis", "kafka", "genai"}},
+		}},
+		kv{"otel_metrics_export", m{
+			{"endpoint", c.CollectorEndpoint},
+			{"protocol", Protocol},
+			{"instrumentations", []string{"*"}},
+		}},
+	)
+	providers := make(m, 0, len(c.GenAIProviders))
+	for _, p := range c.GenAIProviders {
+		providers = append(providers, kv{p, m{{"enabled", true}}})
+	}
+	doc = append(doc, kv{"ebpf", m{
+		// Cross-service traces: Bronto's OBI docs ask for all.
+		{"context_propagation", "all"},
+		// Payload parsing needs a buffer; OBI's default is 0.
+		{"buffer_sizes", m{{"http", 65536}}},
+		{"payload_extraction", m{{"http", m{{"genai", providers}}}}},
+	}})
+	if c.CaptureContent {
+		doc = append(doc, kv{"attributes", m{{"select", m{{"traces", m{{"include", contentAttributes}}}}}}})
+	}
+	return doc
+}
+
+// RenderOBIConfig is OBI's YAML configuration file.
+func (c OBIConfig) Render() (string, error) {
+	return encode("OBI configuration, generated by bronto setup. GenAI capture on; message content "+onOff(c.CaptureContent)+".", c.document())
+}
+
+func (c CollectorConfig) document() m {
+	var resource []m
+	if c.ServiceNamespace != "" {
+		resource = append(resource, m{{"key", "service.namespace"}, {"value", c.ServiceNamespace}, {"action", "insert"}})
+	}
+	processors := m{}
+	pre := []string{}
+	if len(resource) > 0 {
+		processors = append(processors, kv{"resource/bronto", m{{"attributes", resource}}})
+		pre = append(pre, "resource/bronto")
+	}
+	// Tag telemetry with the run id only while RunIDEnv is set: start the
+	// collector with it for the verify run, then without it.
+	runID := "${env:" + RunIDEnv + ":-}"
+	tag := []string{`set(resource.attributes["` + RunIDAttribute + `"], "` + runID + `") where "` + runID + `" != ""`}
+	processors = append(processors, kv{runIDProcessor, m{
+		{"error_mode", "ignore"},
+		{"trace_statements", tag},
+		{"metric_statements", tag},
+		{"log_statements", tag},
+	}})
+	pre = append(pre, runIDProcessor)
+	processors = append(processors,
+		kv{"cumulative_to_delta", m{}},
+		kv{"batch", m{}},
+	)
+	pipeline := func(extra ...string) m {
+		procs := append(append(append([]string{}, pre...), extra...), "batch")
+		return m{{"receivers", []string{"otlp"}}, {"processors", procs}, {"exporters", []string{exporterName}}}
+	}
+	return m{
+		{"receivers", m{{"otlp", m{{"protocols", m{
+			{"grpc", m{{"endpoint", "0.0.0.0:4317"}}},
+			{"http", m{{"endpoint", "0.0.0.0:4318"}}},
+		}}}}}},
+		{"processors", processors},
+		{"exporters", m{{exporterName, m{
+			{"endpoint", strings.TrimRight(c.Endpoint, "/")},
+			{"headers", m{{HeaderAPIKey, KeyPlaceholderCollector}}},
+		}}}},
+		{"service", m{{"pipelines", m{
+			{"traces", pipeline()},
+			// Bronto recommends delta temporality.
+			{"metrics", pipeline("cumulative_to_delta")},
+			{"logs", pipeline()},
+		}}}},
+	}
+}
+
+// Render is the collector's YAML configuration file.
+func (c CollectorConfig) Render() (string, error) {
+	return encode("OpenTelemetry Collector (contrib) configuration, generated by bronto setup. Exports OTLP/HTTP to Bronto; the key comes from "+IngestKeyEnv+".", c.document())
+}
+
+// RenderedFile is a generated file, by path relative to the target dir.
+type RenderedFile struct {
+	Path    string
+	Content string
+}
+
+// Compose output paths, relative to the compose file's directory.
+const (
+	ComposeOBIFile      = "bronto/obi.yaml"
+	ComposeCollectorCfg = "bronto/collector.yaml"
+)
+
+// ComposeContainerGlob is the OBI container_name selector for a compose
+// service: Compose names containers <project>-<service>-<n>.
+func ComposeContainerGlob(service string) string { return "*-" + service + "-[0-9]*" }
+
+// composeServices are the services the baseline adds to a compose file.
+func (b Baseline) composeServices() []composeService {
+	return []composeService{
+		{OBIName, m{
+			{"image", OBIImage},
+			// eBPF needs the host's PID namespace and privileges. On Docker
+			// Desktop the "host" is its Linux VM.
+			{"pid", "host"},
+			{"privileged", true},
+			{"volumes", []string{
+				"./" + ComposeOBIFile + ":" + obiConfigPath + ":ro",
+				// Container names for discovery, and compose service names
+				// as service.name.
+				"/var/run/docker.sock:/var/run/docker.sock:ro",
+			}},
+			{"environment", m{{"OTEL_EBPF_CONFIG_PATH", obiConfigPath}}},
+			{"depends_on", []string{CollectorName}},
+			{"restart", "unless-stopped"},
+		}},
+		{CollectorName, m{
+			{"image", CollectorImage},
+			{"command", []string{"--config=" + collectorConfig}},
+			{"volumes", []string{"./" + ComposeCollectorCfg + ":" + collectorConfig + ":ro"}},
+			{"environment", m{
+				// From the shell or the .env file next to the compose
+				// file; never written into this file.
+				{IngestKeyEnv, "${" + IngestKeyEnv + ":?set " + IngestKeyEnv + " (shell or .env) to a Bronto ingestion key}"},
+				// Set only for a verify run: tags telemetry with the run id.
+				{RunIDEnv, "${" + RunIDEnv + ":-}"},
+			}},
+			{"restart", "unless-stopped"},
+		}},
+	}
+}
+
+// RenderCompose renders the baseline for Docker Compose: composeFile (its
+// path relative to the compose directory) patched with src's content to
+// add OBI and the collector, plus the OBI and collector configuration
+// files those services mount. The ingestion key stays a reference
+// (${BRONTO_INGEST_KEY}) in every file.
+func (b Baseline) RenderCompose(composeFile string, src []byte) ([]RenderedFile, error) {
+	obi, err := b.OBI.Render()
+	if err != nil {
+		return nil, err
+	}
+	col, err := b.Collector.Render()
+	if err != nil {
+		return nil, err
+	}
+	patched, err := patchCompose(src, b.composeServices())
+	if err != nil {
+		return nil, err
+	}
+	return []RenderedFile{
+		{composeFile, patched},
+		{ComposeOBIFile, obi},
+		{ComposeCollectorCfg, col},
+	}, nil
+}
+
+// Helm output paths.
+const (
+	HelmOBIValues       = "bronto/obi-values.yaml"
+	HelmCollectorValues = "bronto/collector-values.yaml"
+)
+
+// The upstream charts, pinned. Bump them deliberately.
+const (
+	HelmRepoURL           = "https://open-telemetry.github.io/opentelemetry-helm-charts"
+	CollectorChart        = "opentelemetry-collector"
+	CollectorChartVersion = "0.184.3"
+	OBIChart              = "opentelemetry-ebpf-instrumentation"
+	OBIChartVersion       = "0.16.7"
+)
+
+// HelmRelease is one chart the cluster baseline installs.
+type HelmRelease struct {
+	Name, Chart, Version string
+	Values               string // values file, relative to the output directory
+}
+
+// HelmReleases are the releases in install order: the collector first, so
+// OBI has somewhere to send.
+func HelmReleases() []HelmRelease {
+	return []HelmRelease{
+		{CollectorName, CollectorChart, CollectorChartVersion, HelmCollectorValues},
+		{OBIName, OBIChart, OBIChartVersion, HelmOBIValues},
+	}
+}
+
+// HelmInstallArgs is the helm command line that installs r with values
+// from valuesPath. --repo avoids changing the user's helm repositories.
+func HelmInstallArgs(r HelmRelease, kubeContext, valuesPath string) []string {
+	args := []string{"helm", "upgrade", "--install", r.Name, r.Chart, "--repo", HelmRepoURL, "--version", r.Version,
+		"-n", HelmNamespace, "--create-namespace", "-f", valuesPath, "--wait", "--timeout", "5m"}
+	if kubeContext != "" {
+		args = append(args, "--kube-context", kubeContext)
+	}
+	return args
+}
+
+// KubectlArgs is a kubectl command line for kubeContext ("" is the
+// current context).
+func KubectlArgs(kubeContext string, args ...string) []string {
+	out := []string{"kubectl"}
+	if kubeContext != "" {
+		out = append(out, "--context", kubeContext)
+	}
+	return append(out, args...)
+}
+
+// SetRunIDArgs sets RunIDEnv on the collector, so it tags telemetry with
+// runID; an empty runID removes it again.
+func SetRunIDArgs(kubeContext, runID string) []string {
+	v := RunIDEnv + "-"
+	if runID != "" {
+		v = RunIDEnv + "=" + runID
+	}
+	return KubectlArgs(kubeContext, "-n", HelmNamespace, "set", "env", "deployment/"+CollectorName, v)
+}
+
+// SecretCommand is how a user stores the key as the collector's secret
+// without putting it on a command line.
+func SecretCommand(kubeContext string) string {
+	return ShellJoin(KubectlArgs(kubeContext, "create", "namespace", HelmNamespace)) + ` && printf %s "$` + IngestKeyEnv + `" | ` + ShellJoin(KubectlArgs(kubeContext, "create", "secret", "generic", HelmSecretName,
+		"-n", HelmNamespace, "--from-file="+HelmSecretKey+"=/dev/stdin"))
+}
+
+// SecretManifest is the namespace and the Secret holding the ingestion key,
+// for kubectl apply -f - (the key goes over stdin, never on a command line).
+func SecretManifest(key string) ([]byte, error) {
+	ns := m{{"apiVersion", "v1"}, {"kind", "Namespace"}, {"metadata", m{{"name", HelmNamespace}}}}
+	sec := m{{"apiVersion", "v1"}, {"kind", "Secret"}, {"type", "Opaque"},
+		{"metadata", m{{"name", HelmSecretName}, {"namespace", HelmNamespace}}},
+		{"stringData", m{{HelmSecretKey, key}}}}
+	var b bytes.Buffer
+	for i, doc := range []m{ns, sec} {
+		if i > 0 {
+			b.WriteString("---\n")
+		}
+		out, err := yaml.Marshal(doc)
+		if err != nil {
+			return nil, err
+		}
+		b.Write(out)
+	}
+	return b.Bytes(), nil
+}
+
+// ShellJoin renders argv for a shell, quoting what needs it.
+func ShellJoin(argv []string) string {
+	out := make([]string, len(argv))
+	for i, a := range argv {
+		if a == "" || strings.ContainsAny(a, " \t\n'\"$`\\*?[]{}()<>|&;#~!") {
+			a = "'" + strings.ReplaceAll(a, "'", `'\''`) + "'"
+		}
+		out[i] = a
+	}
+	return strings.Join(out, " ")
+}
+
+// RenderHelm renders the baseline for Kubernetes as values for the
+// upstream charts open-telemetry/opentelemetry-ebpf-instrumentation and
+// open-telemetry/opentelemetry-collector, in namespace HelmNamespace.
+func (b Baseline) RenderHelm() ([]RenderedFile, error) {
+	rel := HelmReleases()
+	obiValues := m{
+		{"privileged", true},
+		{"contextPropagation", m{{"enabled", true}}},
+		{"config", m{{"data", b.OBI.document()}}},
+	}
+	obi, err := encode("Values for open-telemetry/"+OBIChart+" "+OBIChartVersion+", generated by bronto setup cluster.\n"+
+		ShellJoin(HelmInstallArgs(rel[1], "", HelmOBIValues)), obiValues)
+	if err != nil {
+		return nil, err
+	}
+	colValues := m{
+		{"mode", "deployment"},
+		// The service is then bronto-collector.<namespace>, as OBI expects.
+		{"fullnameOverride", CollectorName},
+		{"image", m{{"repository", CollectorImageRepo}, {"tag", CollectorImageTag}}},
+		{"command", m{{"name", "otelcol-contrib"}}},
+		{"extraEnvs", []m{{
+			{"name", IngestKeyEnv},
+			{"valueFrom", m{{"secretKeyRef", m{{"name", HelmSecretName}, {"key", HelmSecretKey}}}}},
+		}}},
+		{"config", b.Collector.document()},
+	}
+	col, err := encode("Values for open-telemetry/"+CollectorChart+" "+CollectorChartVersion+", generated by bronto setup cluster.\n"+
+		SecretCommand("")+"\n"+
+		ShellJoin(HelmInstallArgs(rel[0], "", HelmCollectorValues))+"\n"+
+		"The collector tags telemetry with "+RunIDAttribute+" only while "+RunIDEnv+" is set (bronto setup verify runs).", colValues)
+	if err != nil {
+		return nil, err
+	}
+	return []RenderedFile{{HelmOBIValues, obi}, {HelmCollectorValues, col}}, nil
+}
+
+// HelmCollectorEndpoint is the in-cluster OTLP/HTTP URL of the collector
+// RenderHelm installs.
+func HelmCollectorEndpoint() string {
+	return "http://" + CollectorName + "." + HelmNamespace + ".svc.cluster.local:4318"
+}
+
+// ComposeCollectorEndpoint is the collector's URL on the compose network.
+func ComposeCollectorEndpoint() string { return "http://" + CollectorName + ":4318" }
+
+func encode(header string, doc any) (string, error) {
+	var buf bytes.Buffer
+	for _, line := range strings.Split(header, "\n") {
+		buf.WriteString("# " + line + "\n")
+	}
+	enc := yaml.NewEncoder(&buf)
+	enc.SetIndent(2)
+	if err := enc.Encode(doc); err != nil {
+		return "", fmt.Errorf("render yaml: %w", err)
+	}
+	if err := enc.Close(); err != nil {
+		return "", err
+	}
+	return buf.String(), nil
+}
+
+// portList renders ports as OBI's open_ports value: "8000,8080".
+func portList(ports []int) string {
+	ps := append([]int{}, ports...)
+	sort.Ints(ps)
+	out := make([]string, 0, len(ps))
+	for i, p := range ps {
+		if i > 0 && p == ps[i-1] {
+			continue
+		}
+		out = append(out, strconv.Itoa(p))
+	}
+	return strings.Join(out, ",")
+}
+
+func onOff(b bool) string {
+	if b {
+		return "on"
+	}
+	return "off"
+}

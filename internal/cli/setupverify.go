@@ -17,6 +17,7 @@ import (
 	"github.com/bronto-community/bronto-cli/internal/api"
 	"github.com/bronto-community/bronto-cli/internal/bronto"
 	"github.com/bronto-community/bronto-cli/internal/clierr"
+	"github.com/bronto-community/bronto-cli/internal/instrument"
 	"github.com/bronto-community/bronto-cli/internal/timerange"
 	"github.com/pelletier/go-toml/v2"
 	"github.com/spf13/cobra"
@@ -45,24 +46,57 @@ type verifyResult struct {
 
 func newSetupVerifyCmd() *cobra.Command {
 	var timeout time.Duration
+	var check checkOptions
 	cmd := &cobra.Command{
-		Use:   "verify <agent>",
-		Short: "Send a test record with an agent's telemetry settings and wait until it is searchable in Bronto",
-		Long: "Reads the agent's telemetry settings the way the agent does, running its headers helper\n" +
-			"(which reads the key from the OS keychain), sends one OTLP log record with them, then searches\n" +
-			"Bronto until the record appears, and says which collection and dataset it landed in. It\n" +
-			"doesn't run the agent, so also check bronto setup status for settings elsewhere that may take\n" +
-			"precedence.",
-		Example:   "  bronto setup verify claude-code\n  bronto setup verify codex --wait 5m",
-		Args:      cobra.ExactArgs(1),
+		Use:   "verify [agent]",
+		Short: "Check that telemetry reaches Bronto: an agent's test record, or a service's or run's spans",
+		Long: "With an agent: reads the agent's telemetry settings the way the agent does, running its\n" +
+			"headers helper (which reads the key from the OS keychain), sends one OTLP log record with\n" +
+			"them, then searches Bronto until the record appears, and says which collection and dataset\n" +
+			"it landed in. It doesn't run the agent, so also check bronto setup status for settings\n" +
+			"elsewhere that may take precedence.\n\n" +
+			"With --service or --run (and no agent): checks the telemetry an instrumented service has\n" +
+			"already sent. --run matches the resource attribute bronto.instrument.run_id that bronto\n" +
+			"setup app, compose and cluster tag a smoke run with. --expect genai also checks for GenAI\n" +
+			"spans (invoke_agent, chat, execute_tool) and gen_ai.request.model and gen_ai.usage.*;\n" +
+			"--expect no-content checks that no message content arrived. Prints a report with a fix\n" +
+			"hint for each failed check and exits 0 when healthy, 1 when something needs attention and\n" +
+			"6 when no data has arrived yet (--wait polls until it does).",
+		Example: "  bronto setup verify claude-code\n  bronto setup verify codex --wait 5m\n" +
+			"  bronto setup verify --run run-20261210120000-abcd1234 --expect genai\n" +
+			"  bronto setup verify --service support-agent --since 1h -o json",
+		Args:      cobra.MaximumNArgs(1),
 		ValidArgs: []string{"claude-code", "codex"},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := checkAgent(args[0]); err != nil {
+			checkMode := check.service != "" || check.runID != ""
+			switch {
+			case checkMode && len(args) == 1:
+				return clierr.New("usage_conflicting_flags", "pass an agent or --service/--run, not both").
+					WithHint("bronto setup verify <agent> checks an agent's settings; --service and --run check a service's telemetry.")
+			case !checkMode && len(args) == 0:
+				return clierr.New("usage_invalid_args", "nothing to verify").
+					WithHint("Pass an agent (bronto setup verify claude-code), or --service <name> or --run <id>.")
+			case !checkMode && (len(check.expect) > 0 || cmd.Flags().Changed("since")):
+				return clierr.New("usage_invalid_flags", "--expect and --since need --service or --run")
+			}
+			if err := validateExpect(check.expect); err != nil {
 				return err
+			}
+			if !checkMode {
+				if err := checkAgent(args[0]); err != nil {
+					return err
+				}
 			}
 			app, err := NewApp(cmd)
 			if err != nil {
 				return err
+			}
+			if checkMode {
+				// Check mode only reads; --dry-run changes nothing.
+				if cmd.Flags().Changed("wait") {
+					check.wait = timeout
+				}
+				return runCheck(cmd.Context(), app, check)
 			}
 			// Verifying is sending: there is no plan to show, and the headers
 			// helper would already read the key.
@@ -73,7 +107,12 @@ func newSetupVerifyCmd() *cobra.Command {
 			return runVerify(cmd.Context(), app, args[0], timeout)
 		},
 	}
-	cmd.Flags().DurationVar(&timeout, "wait", 2*time.Minute, "how long to wait for the record to be searchable")
+	cmd.Flags().DurationVar(&timeout, "wait", 2*time.Minute, "how long to wait for the record (with --service/--run: for any spans; default no wait) to be searchable")
+	cmd.Flags().StringVar(&check.service, "service", "", "check the telemetry of this service.name")
+	cmd.Flags().StringVar(&check.runID, "run", "", "check the telemetry tagged with this "+instrument.RunIDAttribute)
+	cmd.Flags().StringSliceVar(&check.expect, "expect", nil, "also check for: genai (GenAI spans and attributes), no-content (no message content); repeatable")
+	cmd.Flags().StringVar(&check.since, "since", "1h", "with --service/--run: how far back to look")
+	_ = cmd.RegisterFlagCompletionFunc("expect", cobra.FixedCompletions([]string{"genai", "no-content"}, cobra.ShellCompDirectiveNoFileComp))
 	return cmd
 }
 
