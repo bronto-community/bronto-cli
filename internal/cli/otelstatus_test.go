@@ -115,7 +115,7 @@ func TestCodexManagedTelemetryKeepsItsScope(t *testing.T) {
 func TestClaudeCodeSettingsEnvIsNotTheEnvironment(t *testing.T) {
 	settings := []byte(`{"env":{"OTEL_EXPORTER_OTLP_ENDPOINT":"https://ingestion.eu.bronto.io","CLAUDE_CODE_ENABLE_TELEMETRY":"1"}}`)
 	read := func(p string) ([]byte, error) {
-		if strings.HasSuffix(p, "/.claude/settings.json") {
+		if strings.HasSuffix(filepath.ToSlash(p), "/.claude/settings.json") {
 			return settings, nil
 		}
 		return nil, os.ErrNotExist
