@@ -229,3 +229,47 @@ func TestMCPAddWithAKey(t *testing.T) {
 		t.Fatal("remove kept the stored MCP key")
 	}
 }
+
+// A rerun narrows a keyed config others can read even when the entry is
+// unchanged, and remove deletes the stored key even when the entry is gone,
+// reporting a failed delete.
+func TestMCPKeyPermissionsAndCleanup(t *testing.T) {
+	clear(fakeMCPKeys)
+	api := &mcpKeysAPI{}
+	srv := httptest.NewServer(api)
+	t.Cleanup(srv.Close)
+	home := t.TempDir()
+	env := map[string]string{"BRONTO_BASE_URL": srv.URL, "BRONTO_API_KEY": "test-key", "BRONTO_CONFIG_DIR": filepath.Join(home, ".bronto-config")}
+	if _, err := runMCP(t, home, env, "mcp", "add", "codex", "--auth", "key", "--yes"); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(home, ".codex", "config.toml")
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(path, 0o644); err != nil { // #nosec G302 -- the loose mode under test
+			t.Fatal(err)
+		}
+		if _, err := runMCP(t, home, env, "mcp", "add", "codex", "--auth", "key", "--yes"); err != nil {
+			t.Fatal(err)
+		}
+		if info, _ := os.Stat(path); info.Mode().Perm() != 0o600 {
+			t.Fatalf("an unchanged keyed entry left the file at %v", info.Mode().Perm())
+		}
+	}
+	// The entry is gone (removed by hand); the stored key isn't.
+	if err := os.WriteFile(path, []byte("model = 'x'\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := mcpKeyDelete
+	t.Cleanup(func() { mcpKeyDelete = old })
+	mcpKeyDelete = func(string) error { return fmt.Errorf("credentials file is read-only") }
+	if _, err := runMCP(t, home, env, "mcp", "remove", "codex", "--yes"); err == nil {
+		t.Fatal("a failed key delete was reported as success")
+	}
+	mcpKeyDelete = old
+	if _, err := runMCP(t, home, env, "mcp", "remove", "codex", "--yes"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := fakeMCPKeys["codex"]; ok {
+		t.Fatal("remove kept the stored MCP key when the entry was already gone")
+	}
+}

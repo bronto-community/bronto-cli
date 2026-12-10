@@ -147,7 +147,7 @@ func runSetup(cmd *cobra.Command, agent, name string, yes bool, opts telemetryOp
 	if err != nil {
 		return err
 	}
-	changes := []fileChange{m.Change}
+	changes := m.changes()
 	if key != nil {
 		changes = append(changes, key.change())
 	}
@@ -164,9 +164,6 @@ func runSetup(cmd *cobra.Command, agent, name string, yes bool, opts telemetryOp
 	}
 	if err := m.apply(cmd.Context()); err != nil {
 		return err
-	}
-	if opts.remove {
-		_ = mcpKeyDelete(agent)
 	}
 	if err := t.apply(cmd.Context()); err != nil {
 		if m.Change.Action != "none" {

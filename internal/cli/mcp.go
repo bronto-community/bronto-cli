@@ -219,7 +219,7 @@ func newMCPCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			changes := []fileChange{m.Change}
+			changes := m.changes()
 			if key != nil {
 				changes = append(changes, key.change())
 			}
@@ -235,7 +235,6 @@ func newMCPCmd() *cobra.Command {
 			}
 			switch {
 			case verb == "remove":
-				_ = mcpKeyDelete(args[0])
 			case key != nil && m.Change.Action != "none":
 				app.Notef("%s sends its MCP key to Bronto: there's nothing to sign in to. Restart it to load %s.\n", agentDisplayName(args[0]), server)
 			default:
@@ -269,6 +268,22 @@ type mcpChange struct {
 	// key, with --auth key: the API key the entry sends. A key still to be
 	// created is created by the caller and set here before apply.
 	key *mcpKeyPlan
+	// tighten: the file holds a key and others can read it, so apply makes
+	// it owner-only even when the entry is unchanged.
+	tighten bool
+	// dropKey: remove deletes the stored MCP key, entry present or not.
+	dropKey bool
+	extra   []fileChange
+}
+
+// changes is the plan to show: the entry, then permissions and the stored key.
+func (m *mcpChange) changes() []fileChange {
+	return append([]fileChange{m.Change}, m.extra...)
+}
+
+// mcpEntryHasKey reports whether an entry snapshot sends a Bronto MCP key.
+func mcpEntryHasKey(snapshot string) bool {
+	return strings.Contains(strings.ToUpper(snapshot), strings.ToUpper(mcpKeyHeader))
 }
 
 func (m *mcpChange) headers() map[string]string {
@@ -314,10 +329,41 @@ func planMCPWith(agent, server, url, verb string, key *mcpKeyPlan) (*mcpChange, 
 	if m.binary != "" && m.Change.Action != "none" {
 		m.Change.Note += "; run " + strings.Join(append([]string{strings.TrimSuffix(filepath.Base(m.binary), filepath.Ext(m.binary))}, m.args...), " ")
 	}
+	// An unchanged entry that holds a key, in a file others can read.
+	if !m.remove && m.Change.Action == "none" && mcpEntryHasKey(m.planned) && runtime.GOOS != "windows" && looseMode(m.path) {
+		m.tighten = true
+		m.extra = append(m.extra, fileChange{File: m.path, Action: "replace", Before: "readable by others", After: "readable only by you",
+			Note: "the " + server + " entry holds an MCP API key"})
+	}
+	if m.remove {
+		if k, err := mcpKeyLoad(agent); err == nil && k != "" {
+			m.dropKey = true
+			m.extra = append(m.extra, fileChange{File: "Bronto MCP API key", Action: "remove", Before: "stored", After: "absent",
+				Note: "deleted from the keychain or credentials file"})
+		}
+	}
 	return m, nil
 }
 
 func (m *mcpChange) apply(ctx context.Context) error {
+	if err := m.applyEntry(ctx); err != nil {
+		return err
+	}
+	if m.tighten {
+		if err := os.Chmod(m.path, 0o600); err != nil {
+			return planFileError(m.path, err)
+		}
+	}
+	if m.dropKey {
+		if err := mcpKeyDelete(m.agent); err != nil {
+			return clierr.New("config_io_error", "the MCP entry was removed, but its stored key couldn't be deleted: "+err.Error()).
+				WithHint("Rerun the remove to try again.")
+		}
+	}
+	return nil
+}
+
+func (m *mcpChange) applyEntry(ctx context.Context) error {
 	if m.Change.Action == "none" {
 		return nil
 	}
