@@ -142,6 +142,18 @@ func TestClaudeCodeSettingsEnvIsNotTheEnvironment(t *testing.T) {
 	if got := inEnv(inspectOTel("home", "work", "", "linux", "claude-code", env, read, none)); len(got) != 1 || got[0] != "OTEL_EXPORTER_OTLP_HEADERS" {
 		t.Fatalf("inside Claude Code: environment = %v", got)
 	}
+
+	// Two different keys look the same once redacted: the environment's is
+	// still reported, and the settings' own one isn't.
+	settings = []byte(`{"env":{"OTEL_EXPORTER_OTLP_HEADERS":"x-bronto-api-key=settings-key"}}`)
+	env = map[string]string{"CLAUDECODE": "1", "OTEL_EXPORTER_OTLP_HEADERS": "x-bronto-api-key=other-key"}
+	if got := inEnv(inspectOTel("home", "work", "", "linux", "claude-code", env, read, none)); len(got) != 1 {
+		t.Fatalf("another key: environment = %v", got)
+	}
+	env["OTEL_EXPORTER_OTLP_HEADERS"] = "x-bronto-api-key=settings-key"
+	if got := inEnv(inspectOTel("home", "work", "", "linux", "claude-code", env, read, none)); len(got) != 0 {
+		t.Fatalf("the settings' key: environment = %v", got)
+	}
 }
 
 func TestStatusReadAndParseErrorsContinue(t *testing.T) {
