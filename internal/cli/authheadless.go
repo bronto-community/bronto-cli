@@ -230,6 +230,13 @@ func runHeadlessSignup(cmd *cobra.Command, b browserLoginOpts, o headlessSignupO
 			termsafe.Text(u.Email), shortDuration(wait))
 	}
 	token, err := signupWait(ctx, app, cg, pool, u.Email, password, wait)
+	if errors.Is(err, errSignupNotOurs) {
+		// A password left from an earlier attempt that never created this
+		// account (it was there already): drop it, and don't try it again.
+		_ = secrets.Delete(pwAccount)
+		return clierr.New("auth_account_exists", "an account for "+u.Email+" may already exist").
+			WithHint("Sign in with 'bronto auth login --browser', or sign up with another address.")
+	}
 	if err != nil {
 		return err
 	}
@@ -288,6 +295,10 @@ func signupWait(ctx context.Context, app *App, cg signupCognito, pool auth.Passw
 				app.Notef("Email verified. Setting up your organization (this can take a few minutes)...\n")
 			}
 			interval = signupProvisionInterval
+		case auth.IsCognitoError(err, "NotAuthorizedException"):
+			// The stored password isn't this account's: it belongs to an
+			// account that existed already, not to this sign-up.
+			return "", errSignupNotOurs
 		default:
 			return "", signupError(err)
 		}
@@ -313,6 +324,9 @@ var e164 = regexp.MustCompile(`^\+[1-9][0-9]{6,14}$`)
 func isGenericSignupRefusal(err error) bool {
 	return strings.Contains(auth.TriggerMessage(err, "PreSignUp"), "issue provisioning your account")
 }
+
+// errSignupNotOurs is a sign-in refused with the sign-up's own password.
+var errSignupNotOurs = errors.New("the sign-up's password doesn't sign in to this account")
 
 func signupTimeout(wait time.Duration) error {
 	return clierr.New("timeout", "the email was not verified within "+shortDuration(wait)).

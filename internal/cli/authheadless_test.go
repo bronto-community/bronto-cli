@@ -224,6 +224,28 @@ func TestHeadlessSignupResumes(t *testing.T) {
 	}
 }
 
+// A password left from an earlier attempt, for an email whose account was
+// there already, is refused at sign-in: that's an existing account, not a
+// sign-up to finish, so the leftover is dropped instead of retried.
+func TestHeadlessSignupDropsAPasswordThatIsntTheAccounts(t *testing.T) {
+	pool := &fakePool{
+		signUpErr: &auth.CognitoError{Type: "UsernameExistsException"},
+		signIns:   []error{&auth.CognitoError{Type: "NotAuthorizedException", Message: "Incorrect username or password."}},
+	}
+	keys := headlessEnv(t, pool)
+	if _, err := secrets.Store(signupPasswordAccount("default", "ada@example.com"), "left-over"); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := runCLI(t, headlessArgs...)
+	_ = wantCLIErr(t, err, "auth_account_exists", 3)
+	if _, _, err := secrets.Get(signupPasswordAccount("default", "ada@example.com")); err == nil {
+		t.Error("kept the leftover password")
+	}
+	if len(pool.signInPw) != 1 || len(keys.created) != 0 {
+		t.Fatalf("sign-ins %d, keys %d", len(pool.signInPw), len(keys.created))
+	}
+}
+
 func TestHeadlessSignupRefusesAProfileInUse(t *testing.T) {
 	pool := &fakePool{}
 	headlessEnv(t, pool)
