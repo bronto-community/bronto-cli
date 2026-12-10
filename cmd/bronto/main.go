@@ -64,6 +64,11 @@ func exitStatus(ctx context.Context, err error) (int, bool) {
 	if errors.As(err, &pe) {
 		return pe.Code, false
 	}
+	// A report already printed says why (bronto setup verify's check mode).
+	var st *cli.StatusExit
+	if errors.As(err, &st) {
+		return st.Code, false
+	}
 	var se *cli.ShutdownError
 	if errors.As(err, &se) {
 		return clierr.ExitCode(se.Err), true
@@ -83,6 +88,10 @@ func errorType(ctx context.Context, err error) string {
 	var pe *cli.PluginExit
 	if errors.As(err, &pe) {
 		return "plugin_exit"
+	}
+	var st *cli.StatusExit
+	if errors.As(err, &st) {
+		return "status_" + st.Status
 	}
 	var se *cli.ShutdownError
 	if !errors.As(err, &se) && (ctx.Err() != nil || errors.Is(err, context.Canceled)) {

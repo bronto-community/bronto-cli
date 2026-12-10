@@ -1,0 +1,76 @@
+# Three uninstrumented agent apps (no OpenTelemetry code), a mock LLM, and
+# a traffic loop that uses the apps. `bronto setup compose` adds zero-code
+# instrumentation to this file, starts the stack and shows each app's first
+# GenAI call:
+#
+#   bronto setup compose
+#
+# The compose service names double as service.name in Bronto, hence the
+# cli-test-instrument- prefix (test-org rule).
+
+name: cli-test-instrument
+
+services:
+  # Fake Anthropic + OpenAI API: canned replies, tool calls, usage. No tokens spent.
+  mock-llm:
+    build:
+      context: ..
+      dockerfile: compose/mock-llm.Dockerfile
+    expose:
+      - "8080"
+
+  # Pydantic AI, Anthropic client (streams over SSE).
+  cli-test-instrument-pydantic-ai:
+    build:
+      context: ..
+      dockerfile: compose/python.Dockerfile
+      args:
+        SAMPLE: py-pydantic-ai
+    environment:
+      ANTHROPIC_BASE_URL: http://mock-llm:8080 # plain HTTP to the mock
+      ANTHROPIC_API_KEY: mock-key
+    ports:
+      - "18001:8000"
+    depends_on: [mock-llm]
+
+  # LangGraph, OpenAI client.
+  cli-test-instrument-langgraph:
+    build:
+      context: ..
+      dockerfile: compose/python.Dockerfile
+      args:
+        SAMPLE: py-langgraph
+    environment:
+      - OPENAI_BASE_URL=http://mock-llm:8080/v1
+      - OPENAI_API_KEY=mock-key
+    ports:
+      - "18002:8000"
+    depends_on: [mock-llm]
+
+  # Vercel AI SDK (TypeScript), OpenAI provider.
+  cli-test-instrument-vercel-ai-sdk:
+    build:
+      context: ..
+      dockerfile: compose/node.Dockerfile
+    env_file: vercel.env
+    ports:
+      - "18003:8000"
+    depends_on: [mock-llm]
+
+  # Uses the apps like a person would: one conversation with each, every
+  # TRAFFIC_INTERVAL seconds (default 10). Plain curl, no AI SDK, so it
+  # gets no OBI.
+  traffic:
+    image: curlimages/curl:8.11.1
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        while true; do
+          for app in cli-test-instrument-pydantic-ai cli-test-instrument-langgraph cli-test-instrument-vercel-ai-sdk; do
+            curl -fsS -m 60 -o /dev/null -X POST "http://$$app:8000/run" || echo "traffic: $$app didn't answer"
+          done
+          sleep "$${TRAFFIC_INTERVAL:-10}"
+        done
+    environment:
+      TRAFFIC_INTERVAL: ${TRAFFIC_INTERVAL:-10}
+    depends_on: [cli-test-instrument-pydantic-ai, cli-test-instrument-langgraph, cli-test-instrument-vercel-ai-sdk]

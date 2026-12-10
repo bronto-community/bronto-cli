@@ -1,0 +1,216 @@
+{
+  "schema_version": "bronto.instrument.plan/v1alpha1",
+  "target": {
+    "kind": "compose",
+    "location": "testdata/compose/docker-compose.yml"
+  },
+  "tier": "baseline",
+  "capture_content": false,
+  "pr": false,
+  "export": {
+    "endpoint": "https://ingestion.eu.bronto.io",
+    "protocol": "http/protobuf",
+    "headers": {
+      "x-bronto-api-key": "${BRONTO_INGEST_KEY}"
+    },
+    "key_env": "BRONTO_INGEST_KEY",
+    "capture_content": false,
+    "env": [
+      {
+        "name": "OTEL_EXPORTER_OTLP_ENDPOINT",
+        "value": "https://ingestion.eu.bronto.io"
+      },
+      {
+        "name": "OTEL_EXPORTER_OTLP_PROTOCOL",
+        "value": "http/protobuf"
+      },
+      {
+        "name": "OTEL_EXPORTER_OTLP_HEADERS",
+        "value": "x-bronto-api-key=${BRONTO_INGEST_KEY}"
+      },
+      {
+        "name": "OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE",
+        "value": "delta"
+      },
+      {
+        "name": "OTEL_SEMCONV_STABILITY_OPT_IN",
+        "value": "gen_ai_latest_experimental"
+      },
+      {
+        "name": "OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT",
+        "value": "false"
+      }
+    ]
+  },
+  "detection": {
+    "target": {
+      "kind": "compose",
+      "location": "testdata/compose/docker-compose.yml"
+    },
+    "languages": [
+      "python"
+    ],
+    "services": [
+      {
+        "name": "agent",
+        "build": "./agent",
+        "ports": [
+          8000
+        ],
+        "components": [
+          {
+            "name": "langgraph",
+            "category": "agent-framework",
+            "language": "python",
+            "evidence": "agent/requirements.txt",
+            "playbook": "langgraph"
+          },
+          {
+            "name": "anthropic",
+            "category": "llm-client",
+            "evidence": "environment ANTHROPIC_API_KEY"
+          },
+          {
+            "name": "openai",
+            "category": "llm-client",
+            "language": "python",
+            "evidence": "agent/requirements.txt",
+            "playbook": "openai-python"
+          }
+        ]
+      },
+      {
+        "name": "api",
+        "image": "ghcr.io/example/api:1.4",
+        "ports": [
+          9000
+        ],
+        "components": [
+          {
+            "name": "openai",
+            "category": "llm-client",
+            "evidence": "environment OPENAI_API_KEY"
+          }
+        ]
+      },
+      {
+        "name": "redis",
+        "image": "redis:7",
+        "ports": [
+          6379
+        ]
+      }
+    ]
+  },
+  "steps": [
+    {
+      "id": "01-write_file",
+      "kind": "write_file",
+      "tier": "baseline",
+      "summary": "Add OBI and the collector to the compose file, and write their configuration",
+      "files": [
+        "docker-compose.yml",
+        "bronto/obi.yaml",
+        "bronto/collector.yaml"
+      ],
+      "automated": true
+    },
+    {
+      "id": "02-set_env",
+      "kind": "set_env",
+      "tier": "baseline",
+      "summary": "Put the ingestion key in the shell or in .env next to the compose file (never in the compose file)",
+      "service": "bronto-collector",
+      "env": [
+        {
+          "name": "BRONTO_INGEST_KEY",
+          "value": "\u003cingestion key\u003e"
+        }
+      ],
+      "automated": false
+    },
+    {
+      "id": "03-run",
+      "kind": "run",
+      "tier": "baseline",
+      "summary": "Start the stack (bronto setup compose offers to, unless --no-up)",
+      "command": "docker compose -f docker-compose.yml up -d",
+      "automated": true
+    },
+    {
+      "id": "04-run",
+      "kind": "run",
+      "tier": "baseline",
+      "summary": "Use the app: make requests that reach an LLM",
+      "automated": false
+    },
+    {
+      "id": "05-verify",
+      "kind": "verify",
+      "tier": "baseline",
+      "summary": "Wait for each service's first GenAI spans in Bronto",
+      "command": "bronto setup verify --service agent,api --expect genai",
+      "automated": true
+    }
+  ],
+  "files": [
+    {
+      "path": "docker-compose.yml",
+      "action": "modify",
+      "summary": "add bronto-obi-agent, bronto-obi-api (privileged, in their service's PID and network namespace, no Docker socket) and bronto-collector",
+      "content": "# A small stack: an agent built from local code, an API that calls OpenAI, and redis.\nservices:\n  agent:\n    build:\n      context: ./agent\n    ports:\n      - \"8000:8000\"\n    environment:\n      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}\n  api:\n    image: ghcr.io/example/api:1.4\n    ports:\n      - \"127.0.0.1:8080:9000/tcp\"\n    environment:\n      - OPENAI_API_KEY=${OPENAI_API_KEY}\n      - LOG_LEVEL=info\n  redis:\n    image: redis:7\n    expose:\n      - 6379\n\n  bronto-obi-agent: # added by bronto setup compose\n    image: otel/ebpf-instrument:v1.0.0\n    # Shares this service's PID and network namespaces: OBI sees only its processes,\n    # needs no Docker socket, and reaches bronto-collector over the service's network.\n    pid: service:agent\n    network_mode: service:agent\n    # eBPF needs privileges. Where the kernel allows it, privileged: false with\n    # cap_add: [SYS_ADMIN] (or OBI's finer-grained capabilities) works too.\n    privileged: true\n    volumes:\n      - ./bronto/obi.yaml:/etc/obi/obi.yaml:ro\n    environment:\n      OTEL_EBPF_CONFIG_PATH: /etc/obi/obi.yaml\n      OTEL_SERVICE_NAME: agent\n      OTEL_EBPF_OPEN_PORT: \"8000\"\n    depends_on:\n      - agent\n      - bronto-collector\n    restart: unless-stopped\n\n  bronto-obi-api: # added by bronto setup compose\n    image: otel/ebpf-instrument:v1.0.0\n    # Shares this service's PID and network namespaces: OBI sees only its processes,\n    # needs no Docker socket, and reaches bronto-collector over the service's network.\n    pid: service:api\n    network_mode: service:api\n    # eBPF needs privileges. Where the kernel allows it, privileged: false with\n    # cap_add: [SYS_ADMIN] (or OBI's finer-grained capabilities) works too.\n    privileged: true\n    volumes:\n      - ./bronto/obi.yaml:/etc/obi/obi.yaml:ro\n    environment:\n      OTEL_EBPF_CONFIG_PATH: /etc/obi/obi.yaml\n      OTEL_SERVICE_NAME: api\n      OTEL_EBPF_OPEN_PORT: \"9000\"\n    depends_on:\n      - api\n      - bronto-collector\n    restart: unless-stopped\n\n  bronto-collector: # added by bronto setup compose\n    image: otel/opentelemetry-collector-contrib:0.166.0\n    command:\n      - --config=/etc/otelcol-contrib/config.yaml\n    volumes:\n      - ./bronto/collector.yaml:/etc/otelcol-contrib/config.yaml:ro\n    environment:\n      BRONTO_INGEST_KEY: ${BRONTO_INGEST_KEY:?set BRONTO_INGEST_KEY (shell or .env) to a Bronto ingestion key}\n    restart: unless-stopped\n"
+    },
+    {
+      "path": "bronto/obi.yaml",
+      "action": "create",
+      "summary": "OBI configuration (GenAI capture on), shared by the sidecars",
+      "content": "# OBI configuration, generated by bronto setup. GenAI capture on; message content off.\notel_traces_export:\n  endpoint: http://bronto-collector:4318\n  protocol: http/protobuf\n  instrumentations:\n    - http\n    - grpc\n    - sql\n    - redis\n    - kafka\n    - genai\notel_metrics_export:\n  endpoint: http://bronto-collector:4318\n  protocol: http/protobuf\n  instrumentations:\n    - '*'\nebpf:\n  context_propagation: all\n  buffer_sizes:\n    http: 65536\n  payload_extraction:\n    http:\n      genai:\n        anthropic:\n          enabled: true\n        bedrock:\n          enabled: true\n        gemini:\n          enabled: true\n        mcp:\n          enabled: true\n        ollama:\n          enabled: true\n        openai:\n          enabled: true\n        openai_compatible:\n          enabled: true\n        qwen:\n          enabled: true\n"
+    },
+    {
+      "path": "bronto/collector.yaml",
+      "action": "create",
+      "summary": "collector configuration (exports to Bronto)",
+      "content": "# OpenTelemetry Collector (contrib) configuration, generated by bronto setup. Exports OTLP/HTTP to Bronto; the key comes from BRONTO_INGEST_KEY.\nreceivers:\n  otlp:\n    protocols:\n      grpc:\n        endpoint: 0.0.0.0:4317\n      http:\n        endpoint: 0.0.0.0:4318\nprocessors:\n  cumulative_to_delta: {}\n  batch: {}\nexporters:\n  otlp_http/bronto:\n    endpoint: https://ingestion.eu.bronto.io\n    headers:\n      x-bronto-api-key: ${env:BRONTO_INGEST_KEY}\nservice:\n  pipelines:\n    traces:\n      receivers:\n        - otlp\n      processors:\n        - batch\n      exporters:\n        - otlp_http/bronto\n    metrics:\n      receivers:\n        - otlp\n      processors:\n        - cumulative_to_delta\n        - batch\n      exporters:\n        - otlp_http/bronto\n    logs:\n      receivers:\n        - otlp\n      processors:\n        - batch\n      exporters:\n        - otlp_http/bronto\n"
+    }
+  ],
+  "verify": {
+    "command": "bronto setup verify --service agent,api --expect genai",
+    "services": [
+      "agent",
+      "api"
+    ],
+    "expect": [
+      "traces",
+      "genai"
+    ],
+    "spans": [
+      {
+        "operation": "invoke_agent",
+        "min": 1,
+        "required": false
+      },
+      {
+        "operation": "chat",
+        "min": 1,
+        "required": true,
+        "attributes": [
+          "gen_ai.request.model",
+          "gen_ai.usage.input_tokens",
+          "gen_ai.usage.output_tokens"
+        ]
+      },
+      {
+        "operation": "execute_tool",
+        "min": 1,
+        "required": false,
+        "attributes": [
+          "gen_ai.tool.name"
+        ]
+      }
+    ],
+    "no_fields": [
+      "gen_ai.input.messages",
+      "gen_ai.output.messages"
+    ]
+  }
+}

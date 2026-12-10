@@ -35,6 +35,8 @@ func newSetupCmd() *cobra.Command {
 			"  bronto setup codex --content --config tool_result.max_bytes=8192\n" +
 			"  bronto setup codex --trial\n" +
 			"  bronto setup verify claude-code\n" +
+			"  bronto setup app --dry-run\n" +
+			"  bronto setup verify --run <run id> --expect genai\n" +
 			"  bronto setup status\n" +
 			"  bronto setup remove claude-code",
 		Args: func(cmd *cobra.Command, args []string) error {
@@ -86,7 +88,8 @@ func newSetupCmd() *cobra.Command {
 	}
 	remove.Flags().StringVar(&removeName, "name", "", "MCP server name (default from the MCP URL, e.g. bronto-eu)")
 	remove.Flags().BoolVar(&removeYes, "yes", false, "apply the displayed plan without prompting")
-	cmd.AddCommand(newSetupStatusCmd(), remove, newSetupHeadersCmd(), newSetupVerifyCmd())
+	cmd.AddCommand(newSetupStatusCmd(), remove, newSetupHeadersCmd(), newSetupVerifyCmd(),
+		newSetupAppCmd(), newSetupComposeCmd(), newSetupClusterCmd())
 	return cmd
 }
 

@@ -1,0 +1,48 @@
+name: Setup instrument e2e
+
+# End-to-end check for `bronto setup compose`: OBI (eBPF) sidecars instrument the
+# uninstrumented samples, and `setup compose --wait` must see each one's first GenAI
+# spans in the test org. Runs examples/instrument/compose/ci-e2e.sh.
+on:
+  pull_request:
+    paths:
+      - 'internal/instrument/**'
+      - 'internal/cli/setup*.go'
+      - 'examples/instrument/**'
+      - '.github/workflows/setup-instrument-e2e.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    environment: bronto-it
+    timeout-minutes: 30
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      # The script prints kernel/BTF/Docker diagnostics first, checks the collector's
+      # local trace export (no credentials) and, when the secrets exist, has
+      # `bronto setup compose` wait for the GenAI spans in the test org. Secrets only
+      # reach this step.
+      - name: Run compose e2e
+        env:
+          BRONTO_IT_MGMT_KEY: ${{ secrets.BRONTO_IT_MGMT_KEY }}
+          BRONTO_IT_INGEST_KEY: ${{ secrets.BRONTO_IT_INGEST_KEY }}
+          BRONTO_IT_ORG_ID: ${{ vars.BRONTO_IT_ORG_ID }}
+          BRONTO_IT_REGION: ${{ vars.BRONTO_IT_REGION || 'eu' }}
+        run: examples/instrument/compose/ci-e2e.sh

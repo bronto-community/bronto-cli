@@ -1,0 +1,484 @@
+package instrument
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+)
+
+// NewRunID returns a run id: run-<yyyymmddhhmmss>-<4 random hex bytes>.
+func NewRunID(now time.Time) string {
+	b := make([]byte, 4)
+	_, _ = rand.Read(b)
+	return "run-" + now.UTC().Format("20060102150405") + "-" + hex.EncodeToString(b)
+}
+
+// DefaultPlanner plans every target kind.
+type DefaultPlanner struct{}
+
+// genAISpans are what the full tier must produce: one agent run as a trace.
+func genAISpans(full bool) []SpanExpectation {
+	return []SpanExpectation{
+		{Operation: "invoke_agent", Min: 1, Required: full},
+		{Operation: "chat", Min: 1, Required: true, Attributes: []string{"gen_ai.request.model", "gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens"}},
+		{Operation: "execute_tool", Min: 1, Required: false, Attributes: []string{"gen_ai.tool.name"}},
+	}
+}
+
+func (DefaultPlanner) Plan(_ context.Context, d Detection, o Options) (Plan, error) {
+	if o.Tier == "" {
+		o.Tier = TierAuto
+	}
+	if o.Endpoint == "" {
+		return Plan{}, fmt.Errorf("no ingestion endpoint")
+	}
+	p := Plan{
+		SchemaVersion: SchemaVersion, RunID: o.RunID, Target: d.Target, CaptureContent: o.CaptureContent,
+		PR: o.PR, Detection: d, Steps: []Step{}, Files: []FileChange{},
+	}
+	var err error
+	switch d.Target.Kind {
+	case KindApp:
+		planApp(&p, d, o)
+	case KindCompose:
+		err = planCompose(&p, d, o)
+	case KindCluster:
+		err = planCluster(&p, d, o)
+	default:
+		err = fmt.Errorf("unknown target kind %q", d.Target.Kind)
+	}
+	if err != nil {
+		return Plan{}, err
+	}
+	if o.CaptureContent {
+		p.Warnings = append(p.Warnings, "Message content (prompts, completions, tool arguments) will be sent to Bronto. It can hold personal or secret data.")
+	} else {
+		p.Verify.NoFields = []string{"gen_ai.input.messages", "gen_ai.output.messages"}
+	}
+	for i := range p.Steps {
+		p.Steps[i].ID = fmt.Sprintf("%02d-%s", i+1, p.Steps[i].Kind)
+	}
+	return p, nil
+}
+
+func verifyCommand(v VerifyExpectations) string {
+	cmd := "bronto setup verify"
+	if v.RunID != "" {
+		cmd += " --run " + v.RunID
+	}
+	switch {
+	case v.Service != "":
+		cmd += " --service " + v.Service
+	case len(v.Services) > 0:
+		cmd += " --service " + strings.Join(v.Services, ",")
+	}
+	for _, e := range v.Expect {
+		if e != "traces" {
+			cmd += " --expect " + e
+		}
+	}
+	return cmd
+}
+
+func appServiceName(d Detection) string {
+	base := filepath.Base(filepath.Clean(d.Target.Location))
+	if d.Target.Remote {
+		base = filepath.Base(d.Target.Location)
+	}
+	if base == "." || base == "/" || base == "" {
+		base = "app"
+	}
+	return strings.ToLower(base)
+}
+
+func planApp(p *Plan, d Detection, o Options) {
+	service := appServiceName(d)
+	agentCode := d.HasCategory("agent-framework") || d.HasCategory("llm-client")
+	tier := o.Tier
+	if tier == TierAuto {
+		tier = TierBaseline
+		if agentCode {
+			tier = TierFull
+		}
+	}
+	p.Tier = tier
+	p.Export = NewExport(o.Endpoint, service, o.ServiceNamespace, o.RunID, o.CaptureContent)
+	switch tier {
+	case TierFull:
+		if !agentCode {
+			p.Warnings = append(p.Warnings, "No agent framework or LLM client found; the full tier has nothing to follow. Check the detection, or use --tier baseline.")
+		}
+		if d.HasCategory("otel") {
+			p.Warnings = append(p.Warnings, "OpenTelemetry is already set up in this code: add the Bronto exporter next to the existing one, never replace it.")
+		}
+		frameworks := 0
+		for _, c := range d.Components {
+			if c.Category == "agent-framework" {
+				frameworks++
+			}
+		}
+		for _, c := range d.Components {
+			// An LLM client under an agent framework is covered by the
+			// framework's playbook (which says what to do about the
+			// client's own spans, to avoid duplicates).
+			if c.Category == "otel" || c.Category == "llm-client" && frameworks > 0 {
+				continue
+			}
+			p.Steps = append(p.Steps, Step{
+				Kind: StepAgentEdit, Tier: TierFull, Service: service, Playbook: c.Playbook, Files: []string{c.Evidence},
+				Summary: "Instrument " + c.Name + " (" + c.Language + ") with GenAI semantic conventions; message content " + onOff(o.CaptureContent),
+			})
+		}
+		p.Steps = append(p.Steps, Step{
+			Kind: StepSetEnv, Tier: TierFull, Service: service, Env: p.Export.Env,
+			Summary: "Export OTLP/HTTP to Bronto where the service runs; the key comes from " + IngestKeyEnv,
+		})
+		p.Verify = VerifyExpectations{Service: service, Services: []string{service}, RunID: o.RunID, Expect: []string{"traces", "genai"}, Spans: genAISpans(true)}
+	case TierBaseline:
+		related := []string{}
+		for _, r := range d.Related {
+			if r.Kind == KindCompose {
+				related = append(related, "bronto setup compose "+filepath.ToSlash(filepath.Join(d.Target.Location, r.Location)))
+			}
+		}
+		if len(related) > 0 {
+			p.Steps = append(p.Steps, Step{
+				Kind: StepRun, Tier: TierBaseline, Command: related[0],
+				Summary: "The baseline tier runs OBI next to the services: plan it on the compose file",
+			})
+		} else {
+			p.Warnings = append(p.Warnings, "The baseline tier needs a runtime to attach OBI to (a compose file or a cluster). Use bronto setup compose or bronto setup cluster, or --tier full for code instrumentation.")
+		}
+		p.Steps = append(p.Steps, Step{
+			Kind: StepSetEnv, Tier: TierBaseline, Service: service, Env: p.Export.Env,
+			Summary: "If the service already emits OpenTelemetry, point it at Bronto with these variables",
+		})
+		p.Verify = VerifyExpectations{Service: service, Services: []string{service}, RunID: o.RunID, Expect: []string{"traces", "genai"}, Spans: genAISpans(false)}
+	}
+	if o.RunID != "" {
+		p.Steps = append(p.Steps, Step{
+			Kind: StepRun, Tier: tier, Service: service, Env: []EnvVar{{"OTEL_RESOURCE_ATTRIBUTES", p.Export.SmokeResourceAttributes()}},
+			Summary: "Run the service once (a smoke run) with the run id as a resource attribute, so verify finds this run",
+		})
+	} else {
+		p.Steps = append(p.Steps, Step{Kind: StepRun, Tier: tier, Service: service, Summary: "Run the service and use it: make a request that reaches an LLM"})
+	}
+	p.Verify.Command = verifyCommand(p.Verify)
+	p.Steps = append(p.Steps, Step{Kind: StepVerify, Tier: tier, Command: p.Verify.Command, Automated: true, Summary: "Wait for the service's GenAI spans in Bronto"})
+}
+
+// instrumentable reports whether OBI should instrument a service: not
+// telemetry infrastructure.
+func (s Service) instrumentable() bool {
+	return !s.hasCategory("otel-collector") && !s.hasCategory("obi") && !IsOBIService(s.Name) && s.Name != CollectorName
+}
+
+// aiService reports whether detection found an agent framework or an LLM
+// client in a service.
+func (s Service) aiService() bool {
+	return s.hasCategory("agent-framework") || s.hasCategory("llm-client")
+}
+
+// composeSidecars are the per-service OBI sidecars: one per instrumentable
+// AI service, minus those skip names (full tier). When detection found no
+// AI service, every instrumentable service gets one (all reports so).
+func composeSidecars(d Detection, skip map[string]bool) (out []OBISidecar, all bool) {
+	pick := func(ai bool) {
+		for _, s := range d.Services {
+			if s.instrumentable() && !skip[s.Name] && (!ai || s.aiService()) {
+				out = append(out, OBISidecar{Service: s.Name, Ports: s.Ports})
+			}
+		}
+	}
+	pick(true)
+	if len(out) == 0 {
+		hasAI := false
+		for _, s := range d.Services {
+			hasAI = hasAI || s.instrumentable() && s.aiService()
+		}
+		if !hasAI {
+			pick(false)
+			all = len(out) > 0
+		}
+	}
+	return out, all
+}
+
+// composeContainers are OBI's container_name selectors for the compose
+// services it should instrument.
+func composeContainers(d Detection) []string {
+	var out []string
+	for _, s := range d.Services {
+		if !s.instrumentable() {
+			continue
+		}
+		if s.ContainerName != "" {
+			out = append(out, s.ContainerName)
+		} else {
+			out = append(out, ComposeContainerGlob(s.Name))
+		}
+	}
+	return out
+}
+
+func serviceNames(d Detection) []string {
+	var out []string
+	for _, s := range d.Services {
+		if s.instrumentable() {
+			out = append(out, s.Name)
+		}
+	}
+	return out
+}
+
+func contains(list []string, s string) bool {
+	for _, x := range list {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
+func (s Service) hasCategory(c string) bool {
+	for _, x := range s.Components {
+		if x.Category == c {
+			return true
+		}
+	}
+	return false
+}
+
+// fullTierServices are the services auto puts on the full tier: built
+// from local code with an agent framework in it.
+func fullTierServices(d Detection) []Service {
+	var out []Service
+	for _, s := range d.Services {
+		if s.Build == "" {
+			continue
+		}
+		for _, c := range s.Components {
+			if c.Category == "agent-framework" {
+				out = append(out, s)
+				break
+			}
+		}
+	}
+	return out
+}
+
+func baselineWarnings(p *Plan, d Detection) {
+	for _, s := range d.Services {
+		if IsOBIService(s.Name) || s.Name == CollectorName {
+			continue // ours, from an earlier run: replaced
+		}
+		if s.hasCategory("obi") {
+			p.Warnings = append(p.Warnings, "Service "+s.Name+" already runs OBI (or Beyla): two eBPF instrumenters double every span. Remove one.")
+		}
+		if s.hasCategory("otel-collector") {
+			p.Warnings = append(p.Warnings, "Service "+s.Name+" is an OpenTelemetry Collector already: consider adding the Bronto exporter to it instead of running a second collector.")
+		}
+	}
+	if p.CaptureContent {
+		p.Warnings = append(p.Warnings, "OBI's content attribute selection (attributes.select.traces.include) is unconfirmed against OBI 1.0; check that content arrives.")
+	}
+}
+
+func planCompose(p *Plan, d Detection, o Options) error {
+	// Auto is the baseline: setup compose's job is zero-code
+	// instrumentation that works as soon as the stack runs. --tier full
+	// moves services built from local code with an agent framework to code
+	// changes instead.
+	tier := o.Tier
+	full := fullTierServices(d)
+	if tier == TierAuto {
+		tier = TierBaseline
+	}
+	p.Tier = tier
+	p.Export = NewExport(o.Endpoint, "", o.ServiceNamespace, o.RunID, o.CaptureContent)
+	b := NewBaseline(p.Export, nil, ComposeCollectorEndpoint())
+	// Full-tier services are instrumented in code; an OBI sidecar next to
+	// them would record their LLM calls twice.
+	skip := map[string]bool{}
+	if tier == TierFull {
+		for _, s := range full {
+			skip[s.Name] = true
+		}
+	}
+	var obiSummary, cfgSummary string
+	// The services the CLI waits for after applying: those OBI covers
+	// with GenAI capture (a sidecar each, or the shared OBI).
+	// With --tier full, also the services the code changes cover.
+	picked, _ := composeSidecars(d, skip)
+	watched := make([]string, 0, len(picked))
+	for _, sc := range picked {
+		watched = append(watched, sc.Service)
+	}
+	for name := range skip {
+		watched = append(watched, name)
+	}
+	sort.Strings(watched[len(picked):])
+	if o.SharedOBI {
+		b.Shared = true
+		b.OBI.Containers = composeContainers(d)
+		obiSummary = "add " + OBIName + " (privileged, host PID namespace, mounts the Docker socket) and " + CollectorName
+		cfgSummary = "OBI configuration (GenAI capture on): the containers of " + strings.Join(serviceNames(d), ", ")
+		p.Warnings = append(p.Warnings, "--shared-obi: "+OBIName+" mounts the Docker socket (/var/run/docker.sock), which gives it full control of Docker on this host, and runs privileged in the host's PID namespace. Without --shared-obi each service gets its own OBI sidecar that needs neither.")
+	} else {
+		sidecars, all := composeSidecars(d, skip)
+		b.Sidecars = sidecars
+		names := make([]string, 0, len(sidecars))
+		for _, sc := range sidecars {
+			names = append(names, OBISidecarName(sc.Service))
+		}
+		if len(names) == 0 {
+			obiSummary = "add " + CollectorName
+		} else {
+			obiSummary = "add " + strings.Join(names, ", ") + " (privileged, in their service's PID and network namespace, no Docker socket) and " + CollectorName
+		}
+		cfgSummary = "OBI configuration (GenAI capture on), shared by the sidecars"
+		if all {
+			p.Warnings = append(p.Warnings, "No agent framework or LLM client found in any service: every service gets an OBI sidecar. Remove the sidecars of services that never call an LLM.")
+		}
+		for _, sc := range sidecars {
+			for _, s := range d.Services {
+				if s.Name != sc.Service {
+					continue
+				}
+				if s.NetworkMode != "" {
+					p.Warnings = append(p.Warnings, "Service "+s.Name+" uses network_mode "+s.NetworkMode+": its OBI sidecar shares that network and may not reach "+CollectorName+" by name. Use --shared-obi, or put "+s.Name+" on the compose network.")
+				} else if len(s.Networks) > 0 && !contains(s.Networks, "default") {
+					p.Warnings = append(p.Warnings, "Service "+s.Name+" isn't on the default compose network ("+strings.Join(s.Networks, ", ")+"): add those networks to "+CollectorName+", so the OBI sidecar reaches it.")
+				}
+			}
+		}
+	}
+	composeFile := filepath.Base(d.Target.Location)
+	files, err := b.RenderCompose(composeFile, d.Source)
+	if err != nil {
+		return err
+	}
+	var paths []string
+	for _, f := range files {
+		fc := FileChange{Path: f.Path, Action: FileCreate, Content: f.Content}
+		switch f.Path {
+		case composeFile:
+			fc.Action = FileModify
+			fc.Summary = obiSummary
+		case ComposeOBIFile:
+			fc.Summary = cfgSummary
+		case ComposeCollectorCfg:
+			fc.Summary = "collector configuration (exports to Bronto)"
+		}
+		p.Files = append(p.Files, fc)
+		paths = append(paths, f.Path)
+	}
+	baselineWarnings(p, d)
+	p.Steps = append(p.Steps,
+		Step{Kind: StepWriteFile, Tier: TierBaseline, Files: paths, Automated: true, Summary: "Add OBI and the collector to the compose file, and write their configuration"},
+		Step{Kind: StepSetEnv, Tier: TierBaseline, Service: CollectorName, Env: []EnvVar{{IngestKeyEnv, "<ingestion key>"}},
+			Summary: "Put the ingestion key in the shell or in .env next to the compose file (never in the compose file)"},
+	)
+	if tier == TierFull {
+		for _, s := range full {
+			for _, c := range s.Components {
+				if c.Category != "agent-framework" {
+					continue
+				}
+				p.Steps = append(p.Steps, Step{
+					Kind: StepAgentEdit, Tier: TierFull, Service: s.Name, Playbook: c.Playbook, Files: []string{c.Evidence},
+					Summary: "Instrument " + c.Name + " in service " + s.Name + " (full tier); send to " + CollectorName + " or straight to Bronto",
+				})
+			}
+			if o.SharedOBI {
+				p.Warnings = append(p.Warnings, "Service "+s.Name+" moves to the full tier: exclude it from OBI's GenAI capture, or its LLM calls show up twice.")
+			} else {
+				p.Warnings = append(p.Warnings, "Service "+s.Name+" moves to the full tier: it gets no OBI sidecar, so its LLM calls aren't recorded twice.")
+			}
+		}
+	}
+	up := ShellJoin(ComposeUpArgs(composeFile, o.ComposeDefaultFile))
+	if o.RunID != "" {
+		p.Steps = append(p.Steps, Step{
+			Kind: StepRun, Tier: TierBaseline, Command: RunIDEnv + "=" + o.RunID + " " + up, Env: []EnvVar{{RunIDEnv, o.RunID}}, Automated: true,
+			Summary: "Start the stack with the run id set, so the collector tags this run",
+		})
+	} else {
+		p.Steps = append(p.Steps, Step{Kind: StepRun, Tier: TierBaseline, Command: up, Automated: true, Summary: "Start the stack (bronto setup compose offers to, unless --no-up)"})
+	}
+	p.Steps = append(p.Steps, Step{Kind: StepRun, Tier: TierBaseline, Summary: "Use the app: make requests that reach an LLM"})
+	p.Verify = VerifyExpectations{Services: watched, RunID: o.RunID, Expect: []string{"traces", "genai"}, Spans: genAISpans(tier == TierFull)}
+	p.Verify.Command = verifyCommand(p.Verify)
+	p.Steps = append(p.Steps, Step{Kind: StepVerify, Tier: tier, Command: p.Verify.Command, Automated: true, Summary: "Wait for each service's first GenAI spans in Bronto"})
+	if o.RunID != "" {
+		p.Steps = append(p.Steps, Step{Kind: StepRun, Tier: TierBaseline, Command: up, Summary: "Recreate the collector without " + RunIDEnv + ", so later telemetry isn't tagged with the run id"})
+	}
+	return nil
+}
+
+// ComposeUpArgs starts a compose stack from its directory. When the file
+// is the one docker compose picks there by default, it is left implicit,
+// so the user's override file (docker-compose.override.yml) applies too,
+// as with their own docker compose up.
+func ComposeUpArgs(composeFile string, isDefault bool) []string {
+	if isDefault {
+		return []string{"docker", "compose", "up", "-d"}
+	}
+	return []string{"docker", "compose", "-f", composeFile, "up", "-d"}
+}
+
+func planCluster(p *Plan, d Detection, o Options) error {
+	p.Tier = TierBaseline
+	if o.Tier == TierFull {
+		p.Warnings = append(p.Warnings, "The full tier changes code, which a cluster doesn't hold: run bronto setup app on each agent service's repository. Planning the baseline here.")
+	}
+	p.Export = NewExport(o.Endpoint, "", o.ServiceNamespace, o.RunID, o.CaptureContent)
+	b := NewBaseline(p.Export, nil, HelmCollectorEndpoint())
+	files, err := b.RenderHelm()
+	if err != nil {
+		return err
+	}
+	var paths []string
+	for _, f := range files {
+		p.Files = append(p.Files, FileChange{Path: f.Path, Action: FileCreate, Content: f.Content, Summary: map[string]string{
+			HelmOBIValues:       "Helm values: OBI DaemonSet (GenAI capture on)",
+			HelmCollectorValues: "Helm values: collector (exports to Bronto)",
+		}[f.Path]})
+		paths = append(paths, f.Path)
+	}
+	baselineWarnings(p, d)
+	kctx := d.Target.Location
+	write := "Write the Helm values for OBI and the collector (into --out; in a git repository, as a commit on a new local branch with a pull request description)"
+	p.Steps = append(p.Steps,
+		Step{Kind: StepWriteFile, Tier: TierBaseline, Files: paths, Automated: true, Summary: write},
+		Step{Kind: StepRun, Tier: TierBaseline, Command: SecretCommand(kctx), Automated: o.Install,
+			Summary: "Store the ingestion key as secret " + HelmNamespace + "/" + HelmSecretName},
+	)
+	for _, r := range HelmReleases() {
+		p.Steps = append(p.Steps, Step{Kind: StepRun, Tier: TierBaseline, Command: ShellJoin(HelmInstallArgs(r, kctx, r.Values)), Automated: o.Install,
+			Summary: "Install " + r.Name + " (chart " + r.Chart + " " + r.Version + "), or merge the values into the GitOps repository that defines the cluster"})
+	}
+	if o.RunID != "" {
+		p.Steps = append(p.Steps, Step{Kind: StepRun, Tier: TierBaseline, Command: ShellJoin(SetRunIDArgs(kctx, o.RunID)), Automated: o.Install,
+			Summary: "Tag telemetry with the run id for the verify run"})
+	}
+	p.Steps = append(p.Steps, Step{Kind: StepRun, Tier: TierBaseline, Summary: "Use the apps: make requests that reach an LLM, after OBI has started on the node"})
+	var watched []string
+	for _, s := range d.Services {
+		if s.instrumentable() && s.aiService() {
+			watched = append(watched, s.Name)
+		}
+	}
+	p.Verify = VerifyExpectations{Services: watched, RunID: o.RunID, Expect: []string{"traces", "genai"}, Spans: genAISpans(false)}
+	p.Verify.Command = verifyCommand(p.Verify)
+	p.Steps = append(p.Steps, Step{Kind: StepVerify, Tier: TierBaseline, Command: p.Verify.Command, Automated: true, Summary: "Wait for GenAI spans in Bronto"})
+	if o.RunID != "" {
+		p.Steps = append(p.Steps, Step{Kind: StepRun, Tier: TierBaseline, Command: ShellJoin(SetRunIDArgs(kctx, "")), Summary: "Stop tagging telemetry with the run id"})
+	}
+	return nil
+}

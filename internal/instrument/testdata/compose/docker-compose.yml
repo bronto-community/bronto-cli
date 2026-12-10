@@ -1,0 +1,20 @@
+# A small stack: an agent built from local code, an API that calls OpenAI, and redis.
+services:
+  agent:
+    build:
+      context: ./agent
+    ports:
+      - "8000:8000"
+    environment:
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
+  api:
+    image: ghcr.io/example/api:1.4
+    ports:
+      - "127.0.0.1:8080:9000/tcp"
+    environment:
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - LOG_LEVEL=info
+  redis:
+    image: redis:7
+    expose:
+      - 6379

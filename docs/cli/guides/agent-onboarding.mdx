@@ -95,6 +95,48 @@ BRONTO_MCP_URL=http://localhost:8080/mcp bronto mcp add codex --name bronto-loca
 
 The URL must be `https`, or `http` for `localhost`, with no query string. Project config can't set it.
 
+## Instrument an application, a compose stack or a cluster
+
+<Note>
+**Preview.** `setup compose` and `setup cluster` apply their plans; `setup app` lists the code changes for you or your coding agent, or hands its full tier to Claude Code with `--agent` (prototype).
+</Note>
+
+`bronto setup <agent>` connects a coding agent. To make your own application send telemetry to Bronto, plan it with one of these:
+
+```sh
+bronto setup compose                                # adds OBI with GenAI capture plus a collector, starts the stack, waits for GenAI calls
+bronto setup cluster kind-dev --apply               # installs OBI and a collector with helm, waits for GenAI calls
+bronto setup cluster --out ./gitops --yes           # only writes the Helm values (a local branch in a git repo)
+bronto setup app                                    # a directory: the code changes for you or your coding agent
+bronto setup app --dry-run --json                   # the plan as JSON, for a coding agent to carry out
+bronto setup app --agent claude --yes               # Claude Code makes the code changes, then bronto checks a smoke run
+```
+
+- **Tiers:** `--tier baseline` is zero-code: [OBI](https://opentelemetry.io/docs/zero-code/obi/) (OpenTelemetry eBPF Instrumentation) sees every LLM, tool and MCP call over HTTP, with tokens, and sends them through an OpenTelemetry Collector to Bronto. `--tier full` is code instrumentation a coding agent makes by following the framework's playbook, so one agent run becomes one trace. `--tier auto` (the default) picks full for an app directory with an agent framework or LLM client, and baseline for compose stacks and clusters.
+- **Content:** prompts, completions and tool arguments are sent only with `--capture-content`.
+- **Export:** generated settings send OTLP/HTTP to your region's ingestion endpoint with the `x-bronto-api-key` header, delta metrics and the latest GenAI semantic conventions. The key is read from `BRONTO_INGEST_KEY`, never written into a file.
+- **Compose:** the two services go at the end of your file's `services`; the rest of the file, comments included, stays as it is, and applying again replaces them. Their configuration goes to `bronto/` next to the file. OBI runs privileged, with the host's PID namespace and the Docker socket, and needs Linux with BTF; Docker Desktop's VM works.
+- **Compose, after applying:** it offers to start the stack (`docker compose up -d`; `--yes` starts it, `--no-up` skips it). It needs `BRONTO_INGEST_KEY` in your shell or in `.env` next to the compose file.
+- **App, with `--agent claude`:** Claude Code runs headless with the plan and Bronto's playbook for the framework, limited to editing files in the directory and running the `--smoke` command (default `./smoke.sh`), and capped by `--max-turns` and `--max-budget-usd`. The bronto CLI then runs the smoke command once with Bronto export (it needs `BRONTO_INGEST_KEY`) and prints the verify report. `--agent none` prints the prompt instead, for an agent you run yourself.
+- **Cluster:** `--out` in a git repository commits the values to a new local branch and writes a pull request description; your working tree is untouched and nothing is pushed. `--apply` stores `BRONTO_INGEST_KEY` as secret `bronto/bronto-ingest` and installs the pinned upstream charts.
+- **Waiting for data:** in a terminal, setup then waits for each service's first GenAI call and prints it as it arrives, then a link to the data:
+
+  ```text
+  Waiting for GenAI calls… use your app (Ctrl-C to stop; check later with `bronto setup verify`)
+    ✓ support-agent   chat claude-sonnet-5-5   812 tokens  1.2 s
+    ✓ research-agent  chat gpt-5-mini          430 tokens  0.9 s
+  Data is in Bronto → https://app.eu.bronto.io/org/…
+  ```
+
+  It waits up to 10 minutes (`--wait 5m` changes that, `--no-wait` skips it). In scripts and with `-o json` it waits only with `--wait`, and exits `0` when every service arrived, `1` when only some did and `6` when none did. Ctrl-C stops waiting and exits `0`: the setup itself is done.
+
+```sh
+bronto setup verify
+bronto setup verify --service support-agent,research-agent --since 1h -o json
+```
+
+Without flags, `bronto setup verify` checks the services the last `setup app`, `compose` or `cluster` instrumented, since it ran. It remembers them in `last-setup.json` next to the CLI's config file (no secrets). With `--service`, it checks those services instead. With `--expect genai` (the default for the last setup) it also checks for `invoke_agent`, `chat` and `execute_tool` spans, `gen_ai.request.model` and token usage. It prints each check with a fix hint and exits `0` when healthy, `1` when something needs attention and `6` when no data has arrived yet; `--wait` polls until data arrives.
+
 ## Troubleshooting
 
 **Codex sends nothing from its conversations, even after a restart.** Codex 0.173 runs conversations in a background app-server daemon that keeps running when you close Codex, and the daemon reads its telemetry settings only when it starts. Typical signs:

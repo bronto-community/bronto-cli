@@ -60,6 +60,21 @@ func TestExitStatusPluginExitPassesCodeThroughUnrendered(t *testing.T) {
 	}
 }
 
+// TestExitStatusStatusExitIsUnrendered pins setup verify's check mode: the
+// report is printed already, so 1 (needs attention) and 2 (no data) pass
+// through without an error envelope.
+func TestExitStatusStatusExitIsUnrendered(t *testing.T) {
+	for _, c := range []int{1, 2} {
+		code, render := exitStatus(context.Background(), &cli.StatusExit{Code: c, Status: "x"})
+		if code != c || render {
+			t.Fatalf("exitStatus(StatusExit{%d}) = (%d, %v), want (%d, false)", c, code, render, c)
+		}
+	}
+	if got := errorType(context.Background(), &cli.StatusExit{Code: 6, Status: "no_data"}); got != "status_no_data" {
+		t.Errorf("errorType = %q", got)
+	}
+}
+
 // TestExitStatusShutdownErrorRendersAfterInterrupt pins that a failure in
 // the clean-up after Ctrl-C (send's final flush) is reported with its own
 // exit code, not swallowed into a silent 130.

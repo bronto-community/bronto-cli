@@ -136,31 +136,34 @@ var endpointProbes = map[string][][]string{
 // unprobedCommands can't be driven in-process; their inventory entries are
 // maintained by hand.
 var unprobedCommands = map[string]string{
-	"bronto setup":        "creates an ingestion key only after confirmation; covered by mocked key and setup tests",
-	"bronto setup verify": "sends a test record to ingestion, then searches; covered by mocked verify tests",
-	"bronto repl":         "requires a terminal (GET /logs, /top-keys and POST /search are inventoried by hand)",
-	"bronto auth login":   "stores the key in the OS keychain (its region probe, GET /logs, is inventoried by hand)",
-	"bronto login":        "alias for auth login",
-	"bronto api":          "generic passthrough to any path",
-	"bronto send":         "ingestion host, a separate API not described by the spec",
+	"bronto setup":         "creates an ingestion key only after confirmation; covered by mocked key and setup tests",
+	"bronto setup verify":  "sends a test record to ingestion, then searches; covered by mocked verify tests",
+	"bronto setup cluster": "runs kubectl get, which a probe can't count on; makes no API request (setupinstrument_test.go)",
+	"bronto repl":          "requires a terminal (GET /logs, /top-keys and POST /search are inventoried by hand)",
+	"bronto auth login":    "stores the key in the OS keychain (its region probe, GET /logs, is inventoried by hand)",
+	"bronto login":         "alias for auth login",
+	"bronto api":           "generic passthrough to any path",
+	"bronto send":          "ingestion host, a separate API not described by the spec",
 }
 
 // commandsWithoutSpecEndpoints are probed too, and must make no request.
 var commandsWithoutSpecEndpoints = map[string][]string{
-	"bronto setup remove": {"setup", "remove", "cursor", "--dry-run"},
-	"bronto setup status": {"setup", "status", "cursor"},
-	"bronto mcp add":      {"mcp", "add", "claude-code", "--dry-run"},
-	"bronto mcp remove":   {"mcp", "remove", "claude-code", "--dry-run"},
-	"bronto mcp print":    {"mcp", "print", "codex"},
-	"bronto mcp status":   {"mcp", "status", "codex"},
-	"bronto auth logout":  {"auth", "logout"},
-	"bronto auth switch":  {"auth", "switch", "nope"},
-	"bronto auth token":   {"auth", "token"},
-	"bronto config get":   {"config", "get", "region"},
-	"bronto config list":  {"config", "list"},
-	"bronto config set":   {"config", "set", "region", "eu"},
-	"bronto version":      {"version"},
-	"bronto plugins list": {"plugins", "list"},
+	"bronto setup remove":  {"setup", "remove", "cursor", "--dry-run"},
+	"bronto setup status":  {"setup", "status", "cursor"},
+	"bronto setup app":     {"setup", "app", "../instrument/testdata/app-pydantic", "--dry-run"},
+	"bronto setup compose": {"setup", "compose", "../instrument/testdata/compose/docker-compose.yml", "--dry-run"},
+	"bronto mcp add":       {"mcp", "add", "claude-code", "--dry-run"},
+	"bronto mcp remove":    {"mcp", "remove", "claude-code", "--dry-run"},
+	"bronto mcp print":     {"mcp", "print", "codex"},
+	"bronto mcp status":    {"mcp", "status", "codex"},
+	"bronto auth logout":   {"auth", "logout"},
+	"bronto auth switch":   {"auth", "switch", "nope"},
+	"bronto auth token":    {"auth", "token"},
+	"bronto config get":    {"config", "get", "region"},
+	"bronto config list":   {"config", "list"},
+	"bronto config set":    {"config", "set", "region", "eu"},
+	"bronto version":       {"version"},
+	"bronto plugins list":  {"plugins", "list"},
 }
 
 const (

@@ -1,0 +1,9 @@
+# CI-only override, used by ci-e2e.sh next to the file `bronto setup compose` patches.
+services:
+  bronto-collector:
+    command:
+      - --config=/etc/otelcol-contrib/config.yaml
+      - --config=/etc/otelcol-contrib/ci.yaml
+    volumes:
+      - ./ci-collector.yaml:/etc/otelcol-contrib/ci.yaml:ro
+      - ./ci-out:/ci-out

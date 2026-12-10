@@ -75,9 +75,21 @@ var flagClasses = map[string]argClass{
 	"trial":         argValue, // a length: 30d, 12h
 	"values":        argValue, // a field name, like group-by
 	"window":        argValue,
+	// setup app|compose|cluster and setup verify
+	"tier":      argValue,
+	"expect":    argValue,
+	"run":       argValue, // a generated run id
+	"run-id":    argValue,
+	"namespace": argValue, // service.namespace
+	// setup app --agent
+	"agent":        argValue, // claude or none
+	"model":        argValue,
+	"service-name": argValue,
+	"smoke":        argName, // a shell command
 
 	"bucket":     argName, // S3 bucket name
 	"config-dir": argName, // local path
+	"out":        argName, // local path (setup cluster)
 	"download":   argName, // local path
 	"exclude":    argName, // regex
 	"filename":   argName, // local path
@@ -137,6 +149,9 @@ var argPlaceholders = map[string]argClass{
 	"template":       argValue,
 	"trace-id":       argValue,
 	"widget":         argValue,
+	"context":        argName, // a kubeconfig context
+	"dir":            argName, // local path
+	"file":           argName, // local path
 
 	"entity":   argName, // id or name
 	"message":  argName,

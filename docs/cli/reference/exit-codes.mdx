@@ -15,11 +15,18 @@ icon: "octagon-alert"
 | `3` | auth error: missing, invalid, or under-privileged API key | no, fix the credentials |
 | `4` | not found | no |
 | `5` | rate limited or timed out | yes for reads and rate limits; after a timed-out write, check whether it landed first |
+| `6` | `bronto setup verify` (check mode), or `bronto setup app`/`compose`/`cluster` waiting with `--wait`: no data has arrived yet | yes, after a wait |
 | `130` | interrupted by Ctrl-C or SIGTERM | |
 
 Long-running commands such as `bronto tail` and `bronto send` also exit `130` when you stop
 them. If `send` can't deliver its last batch after the interrupt, it reports that error
 and exits with its code instead.
+
+`bronto setup verify` without an agent exits `1` when a check needs attention and `6` when no
+data has arrived yet, after printing its report, with no error envelope. `bronto setup app`,
+`compose` and `cluster` do the same after waiting for GenAI calls: `1` when only some services
+sent one, `6` when none did. Stopping that wait with Ctrl-C exits `0`, since the setup is done. `6` is used by no other
+command, so it never collides with a usage error (`2`, with an envelope on stderr).
 
 When `bronto` runs an [exec plugin](/cli/extend/plugins), the plugin's own exit code passes
 through unchanged.
@@ -124,6 +131,7 @@ Every code `bronto` emits is listed below. Scripts should match on `code`.
 | `usage_invalid_tag` | 2 | a `bronto send --tag` isn't `key=value` with a non-empty key |
 | `usage_missing_message` | 2 | an event sent with `bronto send` has no `message` field |
 | `usage_missing_question` | 2 | `bronto ask` got an empty question |
+| `usage_missing_ingest_key` | 2 | `bronto setup cluster --apply` or `setup app --agent claude` without `BRONTO_INGEST_KEY` set: the collector's secret or the smoke run needs an ingestion key |
 | `usage_key_required` | 2 | `bronto auth login` without a terminal or `--key-stdin` |
 | `usage_repl_requires_tty` | 2 | `bronto repl` with piped input or output |
 | `config_ask_not_configured` | 2 | `bronto ask` without `ask_url` |
@@ -151,6 +159,10 @@ Every code `bronto` emits is listed below. Scripts should match on `code`.
 | `telemetry_send_failed` | 1 | `bronto setup verify`: ingestion answered with an error other than 401 or 403 |
 | `telemetry_not_received` | 1 | `bronto setup verify`: ingestion accepted the test record, but it wasn't searchable before `--wait` |
 | `telemetry_misrouted` | 1 | `bronto setup verify`: the test record landed in a different collection than the agent's |
+| `instrument_detect_failed` | 1 | `bronto setup app`, `compose` or `cluster` couldn't read the target: an invalid compose file, or `kubectl` missing or failing |
+| `instrument_plan_failed` | 1 | `bronto setup app`, `compose` or `cluster` couldn't build a plan from what it found |
+| `instrument_apply_failed` | 1 | `bronto setup compose` or `cluster` couldn't carry out the plan: a file couldn't be written, or `git`, `kubectl`, `helm` or `docker compose up` failed. What was already done is listed on stderr; applying again replaces it |
+| `instrument_agent_failed` | 1 | `bronto setup app --agent claude`: the coding agent could not be started, ended without a result, was denied file edits, or changed no files |
 | `api_unexpected_response` | 1 | the API answered with a body the command can't read |
 | `query_unknown_field` | 1 | `bronto query check --strict` found unknown fields |
 | `monitor_check_failed` | 1 | `bronto monitors check` found problems |

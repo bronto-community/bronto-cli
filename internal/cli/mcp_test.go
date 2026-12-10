@@ -457,6 +457,14 @@ func TestMCPURLsShownWithoutSecrets(t *testing.T) {
 
 func runMCP(t *testing.T, home string, env map[string]string, args ...string) (string, error) {
 	t.Helper()
+	// A shell that exports OTEL_* (an agent session, a collector) must not
+	// change what setup detects.
+	for _, e := range os.Environ() {
+		if k, _, _ := strings.Cut(e, "="); strings.HasPrefix(k, "OTEL_") {
+			t.Setenv(k, "") // registers the restore
+			_ = os.Unsetenv(k)
+		}
+	}
 	t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	t.Setenv("BRONTO_MCP_URL", "https://mcp.eu.bronto.io/mcp")

@@ -1,0 +1,608 @@
+package instrument
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"gopkg.in/yaml.v3"
+)
+
+var update = flag.Bool("update", false, "rewrite the golden files")
+
+func golden(t *testing.T, name, got string) {
+	t.Helper()
+	path := filepath.Join("testdata", "golden", name)
+	if *update {
+		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(got), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	want, err := os.ReadFile(path) // #nosec G304 -- test fixture
+	if err != nil {
+		t.Fatalf("%v (run go test ./internal/instrument -update)", err)
+	}
+	if string(want) != got {
+		t.Errorf("%s differs from the golden file; rerun with -update if intended.\n--- got ---\n%s", name, got)
+	}
+}
+
+const testEndpoint = "https://ingestion.eu.bronto.io"
+
+func TestSDKEnvFollowsExportRules(t *testing.T) {
+	e := NewExport(testEndpoint+"/", "support-agent", "shop", "run-1", false)
+	got := map[string]string{}
+	for _, v := range e.Env {
+		got[v.Name] = v.Value
+	}
+	want := map[string]string{
+		"OTEL_EXPORTER_OTLP_ENDPOINT":                       testEndpoint,
+		"OTEL_EXPORTER_OTLP_PROTOCOL":                       "http/protobuf",
+		"OTEL_EXPORTER_OTLP_HEADERS":                        "x-bronto-api-key=${BRONTO_INGEST_KEY}",
+		"OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE": "delta",
+		"OTEL_SEMCONV_STABILITY_OPT_IN":                     "gen_ai_latest_experimental",
+		"OTEL_SERVICE_NAME":                                 "support-agent",
+		"OTEL_RESOURCE_ATTRIBUTES":                          "service.namespace=shop",
+		ContentCaptureEnv:                                   "false",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("env = %v\nwant %v", got, want)
+	}
+	if on := NewExport(testEndpoint, "", "", "", true).Env; on[len(on)-1] != (EnvVar{ContentCaptureEnv, "true"}) {
+		t.Error("capture content on should set the content variable to true")
+	}
+	if e.SmokeResourceAttributes() != "bronto.instrument.run_id=run-1,service.namespace=shop" {
+		t.Errorf("smoke attributes = %q", e.SmokeResourceAttributes())
+	}
+	if IngestionEndpoint("us") != "https://ingestion.us.bronto.io" || SignalEndpoint(testEndpoint+"/", "traces") != testEndpoint+"/v1/traces" {
+		t.Error("endpoint helpers")
+	}
+	if h := Headers("k", ""); len(h) != 1 || h[HeaderAPIKey] != "k" {
+		t.Errorf("Headers without collection = %v", h)
+	}
+}
+
+func testBaseline(content bool) Baseline {
+	e := NewExport(testEndpoint, "", "shop", "", content)
+	return NewBaseline(e, []int{8080, 8000, 8080}, ComposeCollectorEndpoint())
+}
+
+func TestRenderComposeGolden(t *testing.T) {
+	src, err := os.ReadFile("testdata/compose/docker-compose.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for dir, shared := range map[string]bool{"compose": false, "compose-shared": true} {
+		b := testBaseline(false)
+		b.OBI.OpenPorts = nil
+		if shared {
+			b.Shared = true
+			b.OBI.Containers = []string{ComposeContainerGlob("agent"), ComposeContainerGlob("api")}
+		} else {
+			b.Sidecars = []OBISidecar{{Service: "agent", Ports: []int{8000}}, {Service: "api", Ports: []int{9000}}}
+		}
+		files, err := b.RenderCompose("docker-compose.yml", src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(files) != 3 || files[0].Path != "docker-compose.yml" {
+			t.Fatalf("files = %v", files)
+		}
+		for _, f := range files {
+			var v any
+			if err := yaml.Unmarshal([]byte(f.Content), &v); err != nil {
+				t.Fatalf("%s is not valid YAML: %v", f.Path, err)
+			}
+			golden(t, dir+"/"+f.Path, f.Content)
+		}
+		if got := strings.Contains(files[0].Content, "docker.sock"); got != shared {
+			t.Errorf("%s: mounts the Docker socket = %v, want %v", dir, got, shared)
+		}
+	}
+}
+
+func TestRenderOBIContentOnGolden(t *testing.T) {
+	out, err := testBaseline(true).OBI.Render()
+	if err != nil {
+		t.Fatal(err)
+	}
+	golden(t, "obi-content-on.yaml", out)
+	if !strings.Contains(out, "gen_ai.input.messages") {
+		t.Error("content on should select the message attributes")
+	}
+	off, _ := testBaseline(false).OBI.Render()
+	if strings.Contains(off, "gen_ai.input.messages") {
+		t.Error("content off must not select the message attributes")
+	}
+}
+
+func TestRenderHelmGolden(t *testing.T) {
+	b := testBaseline(false)
+	b.OBI.OpenPorts = nil
+	b.OBI.CollectorEndpoint = HelmCollectorEndpoint()
+	files, err := b.RenderHelm()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		var v map[string]any
+		if err := yaml.Unmarshal([]byte(f.Content), &v); err != nil {
+			t.Fatalf("%s is not valid YAML: %v", f.Path, err)
+		}
+		golden(t, "helm/"+f.Path, f.Content)
+	}
+}
+
+// The collector config must never carry a literal key and must export
+// metrics as delta.
+func TestCollectorConfigRules(t *testing.T) {
+	out, err := testBaseline(false).Collector.Render()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Exporters map[string]struct {
+			Endpoint string            `yaml:"endpoint"`
+			Headers  map[string]string `yaml:"headers"`
+		} `yaml:"exporters"`
+		Service struct {
+			Pipelines map[string]struct {
+				Processors []string `yaml:"processors"`
+			} `yaml:"pipelines"`
+		} `yaml:"service"`
+	}
+	if err := yaml.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatal(err)
+	}
+	ex := doc.Exporters["otlp_http/bronto"]
+	if ex.Endpoint != testEndpoint || ex.Headers["x-bronto-api-key"] != "${env:BRONTO_INGEST_KEY}" {
+		t.Errorf("exporter = %+v", ex)
+	}
+	if procs := doc.Service.Pipelines["metrics"].Processors; !reflect.DeepEqual(procs, []string{"resource/bronto", "cumulative_to_delta", "batch"}) {
+		t.Errorf("metrics processors = %v", procs)
+	}
+	if len(doc.Service.Pipelines) != 3 {
+		t.Errorf("pipelines = %v", doc.Service.Pipelines)
+	}
+	// Without a run id (every user's setup) nothing mentions run ids.
+	if strings.Contains(out, "run_id") || strings.Contains(out, RunIDEnv) {
+		t.Errorf("no run-id plumbing without a run id:\n%s", out)
+	}
+}
+
+// With the hidden --run-id (CI), the collector tags telemetry, env-gated:
+// the run id itself is never baked into a file.
+func TestRunIDPlumbingOnlyWithRunID(t *testing.T) {
+	src, err := os.ReadFile("testdata/compose/docker-compose.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, runID := range []string{"", "run-ci-1"} {
+		b := NewBaseline(NewExport(testEndpoint, "", "", runID, false), nil, ComposeCollectorEndpoint())
+		b.Sidecars = []OBISidecar{{Service: "agent", Ports: []int{8000}}}
+		files, err := b.RenderCompose("docker-compose.yml", src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		helm, err := b.RenderHelm()
+		if err != nil {
+			t.Fatal(err)
+		}
+		all := ""
+		for _, f := range append(files, helm...) {
+			all += f.Content
+		}
+		if strings.Contains(all, "run-ci-1") {
+			t.Errorf("run id %q baked into a file", runID)
+		}
+		tagged := strings.Contains(all, `"${env:BRONTO_INSTRUMENT_RUN_ID:-}" != ""`) && strings.Contains(all, "BRONTO_INSTRUMENT_RUN_ID: ${BRONTO_INSTRUMENT_RUN_ID:-}")
+		if tagged != (runID != "") || runID == "" && strings.Contains(all, "run_id") {
+			t.Errorf("run id %q: tagged = %v\n%s", runID, tagged, all)
+		}
+	}
+}
+
+func TestDetectApp(t *testing.T) {
+	d, err := AppDetector{}.Detect(context.Background(), Target{Kind: KindApp, Location: "testdata/app-pydantic"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, c := range d.Components {
+		names = append(names, c.Category+":"+c.Name+":"+c.Playbook)
+	}
+	want := []string{"agent-framework:pydantic-ai:pydantic-ai", "llm-client:anthropic:anthropic-python"}
+	if !reflect.DeepEqual(names, want) {
+		t.Errorf("components = %v, want %v", names, want)
+	}
+	if !reflect.DeepEqual(d.Languages, []string{"python"}) {
+		t.Errorf("languages = %v", d.Languages)
+	}
+	if len(d.Related) != 1 || d.Related[0] != (Target{Kind: KindCompose, Location: "docker-compose.yml"}) {
+		t.Errorf("related = %v", d.Related)
+	}
+}
+
+func TestDetectAppDeps(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, s string) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(s), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("package.json", `{"dependencies":{"ai":"^5","@anthropic-ai/sdk":"^0.60"},"devDependencies":{"typescript":"^5"}}`)
+	write("tsconfig.json", `{}`)
+	write("go.mod", "module x\n\nrequire (\n\tgithub.com/openai/openai-go v1.2.0\n\tgo.opentelemetry.io/otel/sdk v1.38.0\n)\n")
+	write("otel.go", "package main\n\nimport sdktrace \"go.opentelemetry.io/otel/sdk/trace\"\n")
+	d, err := AppDetector{}.Detect(context.Background(), Target{Kind: KindApp, Location: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, c := range d.Components {
+		got = append(got, c.Name+"/"+c.Language)
+	}
+	want := []string{"vercel-ai-sdk/typescript", "anthropic/typescript", "openai/go", "opentelemetry-sdk/go"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("components = %v, want %v", got, want)
+	}
+	if !reflect.DeepEqual(d.Languages, []string{"go", "typescript"}) {
+		t.Errorf("languages = %v", d.Languages)
+	}
+}
+
+// An OpenTelemetry package in a manifest isn't "already set up": that
+// needs code that imports it (or a launcher that loads it).
+func TestDetectAppOTelNeedsCode(t *testing.T) {
+	otel := func(d Detection) []string {
+		var out []string
+		for _, c := range d.Components {
+			if c.Category == "otel" {
+				out = append(out, c.Name+"@"+c.Evidence)
+			}
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		want  []string
+	}{
+		{"python manifest only", map[string]string{
+			"requirements.txt": "langgraph==1.3.1\nopentelemetry-sdk==1.46.1\n",
+			"app/main.py":      "import langgraph\n# opentelemetry comes later\n",
+		}, nil},
+		{"python import", map[string]string{
+			"requirements.txt": "langgraph==1.3.1\nopentelemetry-sdk==1.46.1\n",
+			"app/telemetry.py": "from opentelemetry import trace\n",
+		}, []string{"opentelemetry-sdk@app/telemetry.py"}},
+		{"python launcher", map[string]string{
+			"requirements.txt": "opentelemetry-distro\nopenai\n",
+			"Dockerfile":       "CMD [\"opentelemetry-instrument\", \"python\", \"main.py\"]\n",
+		}, []string{"opentelemetry-sdk@Dockerfile"}},
+		{"node manifest only", map[string]string{
+			"package.json": `{"dependencies":{"ai":"^5","@opentelemetry/api":"^1"}}`,
+			"index.js":     "import { generateText } from 'ai'\n",
+		}, nil},
+		{"node import", map[string]string{
+			"package.json":      `{"dependencies":{"ai":"^5","@opentelemetry/sdk-node":"^0.300"}}`,
+			"tsconfig.json":     `{}`,
+			"src/instrument.ts": "import { NodeSDK } from '@opentelemetry/sdk-node'\n",
+		}, []string{"opentelemetry-sdk@src/instrument.ts"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for name, s := range tc.files {
+				p := filepath.Join(dir, filepath.FromSlash(name))
+				if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(p, []byte(s), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			d, err := AppDetector{}.Detect(context.Background(), Target{Kind: KindApp, Location: dir})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := otel(d); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("otel components = %v, want %v", got, tc.want)
+			}
+			if tc.want == nil && !strings.Contains(strings.Join(d.Notes, "\n"), "no code sets OpenTelemetry up") {
+				t.Errorf("notes = %v, want one about the unused package", d.Notes)
+			}
+			p, err := DefaultPlanner{}.Plan(context.Background(), d, Options{Tier: TierAuto, RunID: "r", Endpoint: "https://ingestion.eu.bronto.io"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			already := strings.Contains(strings.Join(p.Warnings, "\n"), "already set up")
+			if already != (tc.want != nil) {
+				t.Errorf("already-set-up warning = %v, want %v (warnings %v)", already, tc.want != nil, p.Warnings)
+			}
+		})
+	}
+}
+
+func TestDetectCompose(t *testing.T) {
+	d, err := ComposeDetector{}.Detect(context.Background(), Target{Kind: KindCompose, Location: "testdata/compose/docker-compose.yml"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.Services) != 3 {
+		t.Fatalf("services = %+v", d.Services)
+	}
+	agent, api, redis := d.Services[0], d.Services[1], d.Services[2]
+	if agent.Build != "./agent" || !reflect.DeepEqual(agent.Ports, []int{8000}) {
+		t.Errorf("agent = %+v", agent)
+	}
+	var comps []string
+	for _, c := range agent.Components {
+		comps = append(comps, c.Name)
+	}
+	if !reflect.DeepEqual(comps, []string{"langgraph", "anthropic", "openai"}) {
+		t.Errorf("agent components = %v", comps)
+	}
+	if !reflect.DeepEqual(api.Ports, []int{9000}) || len(api.Components) != 1 || api.Components[0].Name != "openai" {
+		t.Errorf("api = %+v", api)
+	}
+	if !reflect.DeepEqual(redis.Ports, []int{6379}) {
+		t.Errorf("redis = %+v", redis)
+	}
+}
+
+func TestDetectComposeErrors(t *testing.T) {
+	dir := t.TempDir()
+	bad := filepath.Join(dir, "compose.yaml")
+	_ = os.WriteFile(bad, []byte("services: {}\n"), 0o600)
+	if _, err := (ComposeDetector{}).Detect(context.Background(), Target{Kind: KindCompose, Location: bad}); err == nil {
+		t.Error("a compose file without services should fail")
+	}
+}
+
+func fakeKubectl(t *testing.T) Kubectl {
+	return func(_ context.Context, args ...string) ([]byte, error) {
+		if !reflect.DeepEqual(args[:3], []string{"--context", "kind-dev", "get"}) {
+			t.Errorf("kubectl args = %v", args)
+		}
+		return os.ReadFile("testdata/cluster.json")
+	}
+}
+
+func TestDetectCluster(t *testing.T) {
+	d, err := ClusterDetector{Kubectl: fakeKubectl(t)}.Detect(context.Background(), Target{Kind: KindCluster, Location: "kind-dev"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.Services) != 2 || d.Services[0].Name != "otel" || d.Services[1].Name != "chat-api" {
+		t.Fatalf("services = %+v", d.Services)
+	}
+	if d.Services[0].Components[0].Category != "otel-collector" || d.Services[1].Components[0].Name != "openai" {
+		t.Errorf("components: %+v", d.Services)
+	}
+}
+
+func planGolden(t *testing.T, name string, d Detection, o Options) Plan {
+	t.Helper()
+	o.Endpoint = testEndpoint
+	p, err := DefaultPlanner{}.Plan(context.Background(), d, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.MarshalIndent(p, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	golden(t, "plan/"+name+".json", string(b)+"\n")
+	return p
+}
+
+func TestPlanApp(t *testing.T) {
+	d, _ := AppDetector{}.Detect(context.Background(), Target{Kind: KindApp, Location: "testdata/app-pydantic"})
+	p := planGolden(t, "app-auto", d, Options{Tier: TierAuto})
+	if p.Tier != TierFull || p.SchemaVersion != SchemaVersion {
+		t.Errorf("tier = %s", p.Tier)
+	}
+	var playbooks []string
+	for _, s := range p.Steps {
+		if s.Kind == StepAgentEdit {
+			playbooks = append(playbooks, s.Playbook)
+		}
+	}
+	// The anthropic client is covered by the framework's playbook.
+	if !reflect.DeepEqual(playbooks, []string{"pydantic-ai"}) {
+		t.Errorf("agent steps = %v", playbooks)
+	}
+	if p.Verify.Command != "bronto setup verify --service app-pydantic --expect genai" {
+		t.Errorf("verify command = %q", p.Verify.Command)
+	}
+	if last := p.Steps[len(p.Steps)-1]; last.Kind != StepVerify || last.ID != "04-verify" {
+		t.Errorf("last step = %+v", last)
+	}
+	b := planGolden(t, "app-baseline", d, Options{Tier: TierBaseline})
+	if b.Tier != TierBaseline || b.Steps[0].Command != "bronto setup compose testdata/app-pydantic/docker-compose.yml" {
+		t.Errorf("baseline steps = %+v", b.Steps)
+	}
+}
+
+func TestPlanCompose(t *testing.T) {
+	d, _ := ComposeDetector{}.Detect(context.Background(), Target{Kind: KindCompose, Location: "testdata/compose/docker-compose.yml"})
+	// Auto is the baseline: a sidecar for agent and api, none for redis
+	// (no LLM).
+	a := planGolden(t, "compose-auto", d, Options{Tier: TierAuto})
+	if a.Tier != TierBaseline || !reflect.DeepEqual(a.Verify.Services, []string{"agent", "api"}) || !strings.Contains(a.Files[0].Content, "bronto-obi-agent:") {
+		t.Errorf("auto: tier %s, services %v", a.Tier, a.Verify.Services)
+	}
+	p := planGolden(t, "compose-full", d, Options{Tier: TierFull})
+	if p.Tier != TierFull || len(p.Files) != 3 {
+		t.Fatalf("tier %s, %d files", p.Tier, len(p.Files))
+	}
+	// Full: agent moves to code changes (no sidecar), api gets one, redis
+	// none; setup waits for both.
+	if c := p.Files[0].Content; p.Files[0].Action != FileModify || !strings.Contains(c, "bronto-obi-api: # added by bronto setup compose") ||
+		strings.Contains(c, "bronto-obi-agent") || strings.Contains(c, "bronto-obi-redis") || strings.Contains(c, "docker.sock") || strings.Contains(c, "\n  bronto-obi:") {
+		t.Errorf("compose file change = %+v", p.Files[0])
+	}
+	if !reflect.DeepEqual(p.Verify.Services, []string{"api", "agent"}) {
+		t.Errorf("full: services %v", p.Verify.Services)
+	}
+	if strings.Contains(p.Files[1].Content, "discovery") {
+		t.Errorf("sidecars discover by their own environment, not the shared file:\n%s", p.Files[1].Content)
+	}
+	b := planGolden(t, "compose-baseline-content", d, Options{Tier: TierBaseline, CaptureContent: true})
+	if c := b.Files[0].Content; !strings.Contains(c, "bronto-obi-agent:") || !strings.Contains(c, "bronto-obi-api:") || strings.Contains(c, "bronto-obi-redis") {
+		t.Errorf("baseline sidecars:\n%s", c)
+	}
+	for _, s := range b.Steps {
+		if s.Kind == StepAgentEdit {
+			t.Errorf("baseline must not plan code edits: %+v", s)
+		}
+	}
+	if len(b.Verify.NoFields) != 0 || len(b.Warnings) != 2 {
+		t.Errorf("content on: no_fields %v, warnings %v", b.Verify.NoFields, b.Warnings)
+	}
+}
+
+func TestPlanComposeSharedOBI(t *testing.T) {
+	d, _ := ComposeDetector{}.Detect(context.Background(), Target{Kind: KindCompose, Location: "testdata/compose/docker-compose.yml"})
+	p := planGolden(t, "compose-shared", d, Options{Tier: TierBaseline, SharedOBI: true})
+	if !strings.Contains(p.Files[0].Content, "\n  bronto-obi: # added by bronto setup compose") || !strings.Contains(p.Files[0].Summary, "Docker socket") {
+		t.Errorf("compose file change = %+v", p.Files[0])
+	}
+	if !strings.Contains(p.Files[1].Content, `container_name: '*-agent-[0-9]*'`) || strings.Contains(p.Files[1].Content, "open_ports") {
+		t.Errorf("OBI discovery:\n%s", p.Files[1].Content)
+	}
+	if len(p.Warnings) == 0 || !strings.Contains(p.Warnings[0], "Docker socket") {
+		t.Errorf("the plan must say it mounts the Docker socket: %v", p.Warnings)
+	}
+}
+
+// Services that share a build context get only what their Dockerfile
+// copies: the example's apps each see their own sample, and the mock LLM
+// (no AI SDK) sees nothing and gets no OBI.
+func TestComposeDetectionFollowsDockerfile(t *testing.T) {
+	d, err := ComposeDetector{}.Detect(context.Background(), Target{Kind: KindCompose, Location: "../../examples/instrument/compose/docker-compose.yml"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string][]string{}
+	for _, s := range d.Services {
+		got[s.Name] = []string{}
+		for _, c := range s.Components {
+			got[s.Name] = append(got[s.Name], c.Name)
+		}
+	}
+	want := map[string][]string{
+		"mock-llm":                          {},
+		"traffic":                           {},
+		"cli-test-instrument-langgraph":     {"langchain", "langgraph", "openai"},
+		"cli-test-instrument-pydantic-ai":   {"pydantic-ai", "anthropic"},
+		"cli-test-instrument-vercel-ai-sdk": {"vercel-ai-sdk"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("components = %v\nwant %v", got, want)
+	}
+	sidecars, all := composeSidecars(d, nil)
+	if len(sidecars) != 3 || all {
+		t.Errorf("sidecars = %+v (all %v)", sidecars, all)
+	}
+	for _, sc := range sidecars {
+		if sc.Service == "mock-llm" {
+			t.Error("mock-llm has no AI SDK and must not get OBI")
+		}
+	}
+}
+
+func TestDockerfileSources(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, body string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("svc/a.py", "")
+	write("svc/b.py", "")
+	write("Dockerfile", "FROM python AS build\nARG SAMPLE\nARG OTHER=lib\nCOPY ${SAMPLE}/requirements.txt \\\n  /tmp/\nCOPY --from=build /x /y\nCOPY [\"$OTHER/\", \"/lib/\"]\nADD https://example.com/f /f\nCOPY svc/*.py /app/\n")
+	got := dockerfileSources(dir, "Dockerfile", map[string]string{"SAMPLE": "app"})
+	if want := []string{"app/requirements.txt", "lib", "svc/a.py", "svc/b.py"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("sources = %v, want %v", got, want)
+	}
+	for name, body := range map[string]string{
+		"whole context":  "FROM x\nCOPY . /app\n",
+		"unresolved arg": "FROM x\nARG SAMPLE\nCOPY $SAMPLE /app\n",
+		"no copy":        "FROM x\nRUN true\n",
+	} {
+		write("D", body)
+		if got := dockerfileSources(dir, "D", nil); got != nil {
+			t.Errorf("%s: sources = %v, want the whole context (nil)", name, got)
+		}
+	}
+	if dockerfileSources(dir, "missing", nil) != nil {
+		t.Error("no Dockerfile means the whole context")
+	}
+}
+
+func TestPlanCluster(t *testing.T) {
+	d, _ := ClusterDetector{Kubectl: fakeKubectl(t)}.Detect(context.Background(), Target{Kind: KindCluster, Location: "kind-dev"})
+	p := planGolden(t, "cluster", d, Options{Tier: TierFull})
+	if p.Tier != TierBaseline || len(p.Files) != 2 {
+		t.Errorf("tier %s, files %d", p.Tier, len(p.Files))
+	}
+	if !strings.Contains(p.Steps[2].Command, "--kube-context kind-dev") || !strings.Contains(p.Steps[1].Command, "kubectl --context kind-dev create secret") {
+		t.Errorf("steps = %+v", p.Steps)
+	}
+	if strings.Contains(p.Steps[1].Command, "--from-literal") {
+		t.Error("the key must not go on the command line")
+	}
+	last := p.Steps[len(p.Steps)-1]
+	if last.Kind != StepVerify || last.Command != "bronto setup verify --service chat-api --expect genai" {
+		t.Errorf("last step must wait for the AI workloads: %+v", last)
+	}
+	for _, s := range p.Steps {
+		if strings.Contains(s.Command, RunIDEnv) {
+			t.Errorf("no run-id step without a run id: %+v", s)
+		}
+	}
+	o := Options{Tier: TierBaseline, Endpoint: testEndpoint, RunID: "run-ci"}
+	if r, _ := (DefaultPlanner{}).Plan(context.Background(), d, o); r.Steps[len(r.Steps)-1].Command != "kubectl --context kind-dev -n bronto set env deployment/bronto-collector BRONTO_INSTRUMENT_RUN_ID-" {
+		t.Errorf("with a run id the last step stops the tagging: %+v", r.Steps[len(r.Steps)-1])
+	}
+	for _, s := range p.Steps[1:4] {
+		if s.Automated {
+			t.Errorf("without --apply the install steps are the user's: %+v", s)
+		}
+	}
+	if !clusterPlan(t, true).Steps[2].Automated {
+		t.Error("with Install the install steps are automated")
+	}
+}
+
+func TestParseTier(t *testing.T) {
+	for _, s := range []string{"auto", "baseline", "full"} {
+		if _, err := ParseTier(s); err != nil {
+			t.Errorf("%s: %v", s, err)
+		}
+	}
+	if _, err := ParseTier("deep"); err == nil {
+		t.Error("deep should be refused")
+	}
+}
+
+func TestNotImplementedApplier(t *testing.T) {
+	if _, err := (NotImplementedApplier{}).Apply(context.Background(), Plan{}); !errors.Is(err, ErrNotImplemented) {
+		t.Errorf("err = %v", err)
+	}
+}
