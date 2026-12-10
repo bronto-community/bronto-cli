@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 )
 
 // Cmd is a program to run.
@@ -16,6 +17,7 @@ type Cmd struct {
 	Argv  []string
 	Stdin []byte
 	Env   []string // added to the inherited environment
+	Dir   string   // working directory ("" = the current one)
 }
 
 // Exec runs a program and returns its stdout. The cli package passes one
@@ -110,10 +112,14 @@ type ClusterApplier struct {
 
 var branchUnsafe = regexp.MustCompile(`[^A-Za-z0-9._/-]+`)
 
-// BranchName is the local branch a cluster plan is committed to.
-func BranchName(runID string) string {
-	return "bronto/instrument-cluster-" + branchUnsafe.ReplaceAllString(runID, "-")
+// BranchName is the local branch a cluster plan is committed to, named
+// after id: the run id when there is one, else the time.
+func BranchName(id string) string {
+	return "bronto/instrument-cluster-" + branchUnsafe.ReplaceAllString(id, "-")
 }
+
+// branchNow is the clock BranchName falls back to; a var for tests.
+var branchNow = time.Now
 
 func (a ClusterApplier) Apply(ctx context.Context, p Plan) (ApplyResult, error) {
 	var res ApplyResult
@@ -167,9 +173,13 @@ func (a ClusterApplier) commit(ctx context.Context, p Plan, top string, files []
 	if _, err := git(nil, nil, "rev-parse", "--verify", "HEAD"); err != nil {
 		return errors.New(top + " has no commits yet: commit something first, or pass a directory outside a git repository")
 	}
-	branch := BranchName(p.RunID)
+	id := p.RunID
+	if id == "" {
+		id = branchNow().UTC().Format("20060102-150405")
+	}
+	branch := BranchName(id)
 	if _, err := git(nil, nil, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch); err == nil {
-		return errors.New("branch " + branch + " already exists: pass --run-id to use another")
+		return errors.New("branch " + branch + " already exists: delete it, or rerun in a second")
 	}
 	gitDir, err := git(nil, nil, "rev-parse", "--absolute-git-dir")
 	if err != nil {

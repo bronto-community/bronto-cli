@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
@@ -45,6 +46,7 @@ var (
 	serviceEq = regexp.MustCompile(`Resource:service\.name = '([^']*)'`)
 	runEq     = regexp.MustCompile(`Resource:bronto\.instrument\.run_id = '([^']*)'`)
 	notNull   = regexp.MustCompile(`(Span:\S+) IS NOT NULL`)
+	opEq      = regexp.MustCompile(`Span:gen_ai\.operation\.name = '([^']*)'`)
 )
 
 func (f *fakeQuerier) match(where string) []map[string]any {
@@ -52,8 +54,16 @@ func (f *fakeQuerier) match(where string) []map[string]any {
 		return nil
 	}
 	var out []map[string]any
+	services := map[string]bool{}
+	for _, m := range serviceEq.FindAllStringSubmatch(where, -1) {
+		services[m[1]] = true
+	}
+	op := opEq.FindStringSubmatch(where)
 	for _, row := range f.rows {
-		if m := serviceEq.FindStringSubmatch(where); m != nil && row["Resource:service.name"] != m[1] {
+		if svc, _ := row["Resource:service.name"].(string); len(services) > 0 && !services[svc] {
+			continue
+		}
+		if op != nil && row["Span:gen_ai.operation.name"] != op[1] {
 			continue
 		}
 		ok := true
@@ -175,7 +185,7 @@ func TestRunChecksRecordedRunOneQuery(t *testing.T) {
 
 	// Per service: the same single read, filtered.
 	q = &fakeQuerier{rows: loadRows(t, recordedRun), runID: run, logs: 3}
-	r, err = RunChecks(context.Background(), q, CheckRequest{Service: "cli-test-instrument-langgraph", RunID: run, Expect: []string{"genai"}}, "Last 1 hour")
+	r, err = RunChecks(context.Background(), q, CheckRequest{Services: []string{"cli-test-instrument-langgraph"}, RunID: run, Expect: []string{"genai"}}, "Last 1 hour")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,7 +207,7 @@ func TestRunChecksNeedsAttention(t *testing.T) {
 		{"Resource:service.name": "api", "Span:name": "GET /"},
 	}
 	q := &fakeQuerier{rows: rows}
-	r, err := RunChecks(context.Background(), q, CheckRequest{Service: "api", Expect: []string{"genai"}}, "Last 1 hour")
+	r, err := RunChecks(context.Background(), q, CheckRequest{Services: []string{"api"}, Expect: []string{"genai"}}, "Last 1 hour")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +230,7 @@ func TestRunChecksNeedsAttention(t *testing.T) {
 
 func TestRunChecksResponseModelOnly(t *testing.T) {
 	q := &fakeQuerier{rows: []map[string]any{{"Resource:service.name": "api", "Span:gen_ai.operation.name": "chat", "Span:gen_ai.response.model": "m"}}}
-	r, _ := RunChecks(context.Background(), q, CheckRequest{Service: "api", Expect: []string{"genai"}}, "Last 1 hour")
+	r, _ := RunChecks(context.Background(), q, CheckRequest{Services: []string{"api"}, Expect: []string{"genai"}}, "Last 1 hour")
 	if d := checksByName(r)["genai:gen_ai.request.model"].Detail; d != "none found (gen_ai.response.model is set on 1 span)" {
 		t.Errorf("detail = %q", d)
 	}
@@ -228,7 +238,7 @@ func TestRunChecksResponseModelOnly(t *testing.T) {
 
 func TestRunChecksContentPresent(t *testing.T) {
 	q := &fakeQuerier{rows: []map[string]any{{"Resource:service.name": "api", "Span:gen_ai.operation.name": "chat", "Span:gen_ai.output.messages": "[...]"}}}
-	r, _ := RunChecks(context.Background(), q, CheckRequest{Service: "api", NoFields: []string{"gen_ai.output.messages"}}, "Last 1 hour")
+	r, _ := RunChecks(context.Background(), q, CheckRequest{Services: []string{"api"}, NoFields: []string{"gen_ai.output.messages"}}, "Last 1 hour")
 	c := checksByName(r)["absent:gen_ai.output.messages"]
 	if c.OK || r.Status != NeedsAttention || *c.Count != 1 {
 		t.Errorf("content check = %+v (status %s)", c, r.Status)
@@ -245,7 +255,7 @@ func TestRunChecksPastTheLimit(t *testing.T) {
 	rows = append(rows, map[string]any{"Resource:service.name": "busy", "Span:gen_ai.operation.name": "chat", "Span:gen_ai.request.model": "m",
 		"Span:gen_ai.usage.input_tokens": "1", "Span:gen_ai.usage.output_tokens": "2"})
 	q := &fakeQuerier{rows: rows}
-	r, err := RunChecks(context.Background(), q, CheckRequest{Service: "busy", Expect: []string{"genai"}}, "Last 1 hour")
+	r, err := RunChecks(context.Background(), q, CheckRequest{Services: []string{"busy"}, Expect: []string{"genai"}}, "Last 1 hour")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -263,7 +273,7 @@ func TestRunChecksPastTheLimit(t *testing.T) {
 
 func TestRunChecksQueryError(t *testing.T) {
 	q := &fakeQuerier{err: errors.New("boom")}
-	if _, err := RunChecks(context.Background(), q, CheckRequest{Service: "x"}, "Last 1 hour"); err == nil {
+	if _, err := RunChecks(context.Background(), q, CheckRequest{Services: []string{"x"}}, "Last 1 hour"); err == nil {
 		t.Error("a failed query must be an error")
 	}
 }
@@ -271,5 +281,31 @@ func TestRunChecksQueryError(t *testing.T) {
 func TestHealthExitCodes(t *testing.T) {
 	if Healthy.ExitCode() != 0 || NeedsAttention.ExitCode() != 1 || NoData.ExitCode() != 6 {
 		t.Error("exit codes")
+	}
+}
+
+// Several services: one search for all of them, and a required check per
+// service, so one silent service makes the report need attention.
+func TestRunChecksSeveralServices(t *testing.T) {
+	q := &fakeQuerier{rows: []map[string]any{
+		chatRow("a", "m", 1, 1, 1),
+		{"Resource:service.name": "b", "Span:name": "GET /"},
+	}}
+	r, err := RunChecks(context.Background(), q, CheckRequest{Services: []string{"a", "b", "c"}, Expect: []string{"genai"}}, "since 10:00")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := map[string]Check{}
+	for _, ch := range r.Checks {
+		c[ch.Check] = ch
+	}
+	if c["service:a"].Detail != "1 span, 1 chat span" || !c["service:a"].OK || c["service:b"].OK || c["service:c"].OK || !strings.Contains(c["service:b"].Detail, "no chat span") || c["service:c"].Detail != "no spans yet" {
+		t.Errorf("service checks = %+v", r.Checks)
+	}
+	if r.Status != NeedsAttention || r.Service != "" || !reflect.DeepEqual(r.ExpectedServices, []string{"a", "b", "c"}) {
+		t.Errorf("report = %+v", r)
+	}
+	if q.spans != 1 || !strings.HasPrefix(q.wheres[0], "(Resource:service.name = 'a' OR ") {
+		t.Errorf("wheres = %q", q.wheres)
 	}
 }

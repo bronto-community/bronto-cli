@@ -3,12 +3,17 @@ package agent
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -34,8 +39,14 @@ type ClaudeOptions struct {
 
 // AllowedTools are the only tools the agent gets: read and search, edit
 // and write under the working directory, and the smoke command.
-func AllowedTools(smoke string) []string {
-	tools := []string{"Read", "Glob", "Grep", "Edit(./**)", "Write(./**)"}
+//
+// dir is the resolved target. The edit rules use its absolute path with
+// Claude Code's "//" prefix (a single "/" anchors at the settings source,
+// "./" at the current directory, which does not match once symlinks like
+// /tmp -> /private/tmp are resolved).
+func AllowedTools(dir, smoke string) []string {
+	glob := "/" + filepath.ToSlash(dir) + "/**" // "/" + "/abs/path" gives the "//" anchor
+	tools := []string{"Read", "Glob", "Grep", "Edit(" + glob + ")", "Write(" + glob + ")"}
 	if smoke != "" {
 		tools = append(tools, "Bash("+smoke+")", "Bash("+smoke+":*)")
 	}
@@ -55,7 +66,7 @@ func ClaudeArgs(o ClaudeOptions) []string {
 		"--strict-mcp-config",
 		"--no-session-persistence",
 	}
-	for _, t := range AllowedTools(o.Smoke) {
+	for _, t := range AllowedTools(o.Dir, o.Smoke) {
 		args = append(args, "--allowedTools", t)
 	}
 	args = append(args, "--disallowedTools", "WebFetch", "--disallowedTools", "WebSearch")
@@ -76,18 +87,20 @@ func ClaudeArgs(o ClaudeOptions) []string {
 
 // Result is what a run reported in its final stream event.
 type Result struct {
-	Subtype           string        `json:"subtype"` // success, error_max_turns, error_max_budget_usd, ...
-	IsError           bool          `json:"is_error"`
-	Turns             int           `json:"turns"`
-	CostUSD           float64       `json:"cost_usd"`
-	InputTokens       int           `json:"input_tokens"`
-	OutputTokens      int           `json:"output_tokens"`
-	CacheReadTokens   int           `json:"cache_read_tokens"`
-	CacheCreateTokens int           `json:"cache_creation_tokens"`
-	PermissionDenials int           `json:"permission_denials"`
-	Summary           string        `json:"summary"`
-	ToolCalls         int           `json:"tool_calls"`
-	Wall              time.Duration `json:"wall_ns"`
+	Subtype           string  `json:"subtype"` // success, error_max_turns, error_max_budget_usd, ...
+	IsError           bool    `json:"is_error"`
+	Turns             int     `json:"turns"`
+	CostUSD           float64 `json:"cost_usd"`
+	InputTokens       int     `json:"input_tokens"`
+	OutputTokens      int     `json:"output_tokens"`
+	CacheReadTokens   int     `json:"cache_read_tokens"`
+	CacheCreateTokens int     `json:"cache_creation_tokens"`
+	PermissionDenials int     `json:"permission_denials"`
+	// DeniedEdits are the file edits and writes that were denied.
+	DeniedEdits []string      `json:"denied_edits,omitempty"`
+	Summary     string        `json:"summary"`
+	ToolCalls   int           `json:"tool_calls"`
+	Wall        time.Duration `json:"wall_ns"`
 }
 
 // streamEvent is the subset of Claude Code's stream-json events we read.
@@ -96,17 +109,25 @@ type streamEvent struct {
 	Subtype string `json:"subtype"`
 	Message struct {
 		Content []struct {
-			Type  string          `json:"type"`
-			Name  string          `json:"name"`
-			Input json.RawMessage `json:"input"`
+			Type      string          `json:"type"`
+			ID        string          `json:"id"`
+			Name      string          `json:"name"`
+			Input     json.RawMessage `json:"input"`
+			ToolUseID string          `json:"tool_use_id"`
+			IsError   bool            `json:"is_error"`
+			Content   json.RawMessage `json:"content"`
 		} `json:"content"`
 	} `json:"message"`
-	IsError           bool              `json:"is_error"`
-	NumTurns          int               `json:"num_turns"`
-	TotalCostUSD      float64           `json:"total_cost_usd"`
-	Result            string            `json:"result"`
-	PermissionDenials []json.RawMessage `json:"permission_denials"`
-	Usage             struct {
+	IsError           bool    `json:"is_error"`
+	NumTurns          int     `json:"num_turns"`
+	TotalCostUSD      float64 `json:"total_cost_usd"`
+	Result            string  `json:"result"`
+	PermissionDenials []struct {
+		ToolName  string          `json:"tool_name"`
+		ToolUseID string          `json:"tool_use_id"`
+		ToolInput json.RawMessage `json:"tool_input"`
+	} `json:"permission_denials"`
+	Usage struct {
 		InputTokens              int `json:"input_tokens"`
 		OutputTokens             int `json:"output_tokens"`
 		CacheReadInputTokens     int `json:"cache_read_input_tokens"`
@@ -119,6 +140,9 @@ type streamEvent struct {
 func ParseStream(r io.Reader, progress io.Writer) (Result, error) {
 	var res Result
 	found := false
+	type call struct{ name, detail string }
+	calls := map[string]call{}
+	denied := map[string]string{} // tool_use_id -> "Tool path"
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 1024*1024), 16*1024*1024)
 	for sc.Scan() {
@@ -131,9 +155,16 @@ func ParseStream(r io.Reader, progress io.Writer) (Result, error) {
 			for _, c := range ev.Message.Content {
 				if c.Type == "tool_use" {
 					res.ToolCalls++
+					calls[c.ID] = call{c.Name, toolDetail(c.Input)}
 					if progress != nil {
-						_, _ = fmt.Fprintf(progress, "  agent: %s %s\n", c.Name, toolDetail(c.Input))
+						_, _ = fmt.Fprintf(progress, "  agent: tries %s %s\n", c.Name, toolDetail(c.Input))
 					}
+				}
+			}
+		case "user":
+			for _, c := range ev.Message.Content {
+				if c.Type == "tool_result" && c.IsError && isEditTool(calls[c.ToolUseID].name) && looksDenied(c.Content) {
+					denied[c.ToolUseID] = calls[c.ToolUseID].name + " " + calls[c.ToolUseID].detail
 				}
 			}
 		case "result":
@@ -142,15 +173,43 @@ func ParseStream(r io.Reader, progress io.Writer) (Result, error) {
 			res.InputTokens, res.OutputTokens = ev.Usage.InputTokens, ev.Usage.OutputTokens
 			res.CacheReadTokens, res.CacheCreateTokens = ev.Usage.CacheReadInputTokens, ev.Usage.CacheCreationInputTokens
 			res.PermissionDenials = len(ev.PermissionDenials)
+			for i, d := range ev.PermissionDenials {
+				if !isEditTool(d.ToolName) {
+					continue
+				}
+				id := d.ToolUseID
+				if id == "" {
+					id = "denial-" + strconv.Itoa(i)
+				}
+				denied[id] = d.ToolName + " " + toolDetail(d.ToolInput)
+			}
 		}
 	}
 	if err := sc.Err(); err != nil {
 		return res, err
 	}
+	for _, d := range denied {
+		res.DeniedEdits = append(res.DeniedEdits, strings.TrimSpace(d))
+	}
+	sort.Strings(res.DeniedEdits)
 	if !found {
 		return res, errors.New("the agent ended without a result")
 	}
 	return res, nil
+}
+
+func isEditTool(name string) bool {
+	switch name {
+	case "Edit", "Write", "MultiEdit", "NotebookEdit":
+		return true
+	}
+	return false
+}
+
+// looksDenied is whether a tool_result's content is a permission refusal.
+func looksDenied(raw json.RawMessage) bool {
+	t := strings.ToLower(string(raw))
+	return strings.Contains(t, "permission") || strings.Contains(t, "denied")
 }
 
 // toolDetail is the file or command a tool call is about.
@@ -219,4 +278,62 @@ func RunClaude(ctx context.Context, o ClaudeOptions, prompt string, progress, st
 	}
 	// claude exits non-zero when a cap ends the run; the result says so.
 	return res, nil
+}
+
+// ResolveDir is the absolute path of dir with symlinks resolved, so the
+// agent's working directory and its edit rules name the same real path.
+func ResolveDir(dir string) (string, error) {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(abs)
+}
+
+// Snapshot maps each file under dir (outside VCS, virtualenv, dependency
+// and cache directories) to a hash of its content.
+func Snapshot(dir string) (map[string]string, error) {
+	snap := map[string]string{}
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			switch d.Name() {
+			case ".git", ".venv", "venv", "node_modules", "__pycache__", ".mypy_cache", ".pytest_cache":
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		b, err := os.ReadFile(path) // #nosec G304,G122 -- walking the user's target directory
+		if err != nil {
+			return err
+		}
+		sum := sha256.Sum256(b)
+		rel, _ := filepath.Rel(dir, path)
+		snap[filepath.ToSlash(rel)] = hex.EncodeToString(sum[:])
+		return nil
+	})
+	return snap, err
+}
+
+// ChangedFiles lists the files added, changed or removed between two
+// snapshots, sorted.
+func ChangedFiles(before, after map[string]string) []string {
+	var out []string
+	for f, h := range after {
+		if before[f] != h {
+			out = append(out, f)
+		}
+	}
+	for f := range before {
+		if _, ok := after[f]; !ok {
+			out = append(out, f)
+		}
+	}
+	sort.Strings(out)
+	return out
 }

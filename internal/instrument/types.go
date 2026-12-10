@@ -188,8 +188,11 @@ type SpanExpectation struct {
 
 // VerifyExpectations is what bronto setup verify checks after apply.
 type VerifyExpectations struct {
-	Command  string            `json:"command"`
-	Service  string            `json:"service,omitempty"`
+	Command string `json:"command"`
+	Service string `json:"service,omitempty"`
+	// Services are the service.name values this plan instruments, which
+	// bronto setup waits for after applying (empty: any service).
+	Services []string          `json:"services,omitempty"`
 	RunID    string            `json:"run_id,omitempty"`
 	Expect   []string          `json:"expect"` // traces, genai
 	Spans    []SpanExpectation `json:"spans,omitempty"`
@@ -199,8 +202,10 @@ type VerifyExpectations struct {
 // Plan is the contract between the CLI and whoever applies it (the CLI
 // itself for automated steps, a coding agent for the rest). See SCHEMA.md.
 type Plan struct {
-	SchemaVersion  string             `json:"schema_version"`
-	RunID          string             `json:"run_id"`
+	SchemaVersion string `json:"schema_version"`
+	// RunID is set only by the hidden --run-id flag (CI and tests): it
+	// tags a run so verify can tell it apart.
+	RunID          string             `json:"run_id,omitempty"`
 	Target         Target             `json:"target"`
 	Tier           Tier               `json:"tier"`
 	CaptureContent bool               `json:"capture_content"`
@@ -218,7 +223,11 @@ type Options struct {
 	Tier           Tier
 	CaptureContent bool
 	PR             bool
-	RunID          string
+	// RunID, when set (the hidden --run-id flag, for CI and tests), tags
+	// the verify run: the smoke run's resource attributes, and the
+	// collector's env-gated run-id processor. Empty: no run-id plumbing in
+	// any generated file or step.
+	RunID string
 	// Endpoint is the Bronto ingestion base URL for the account's region
 	// (or its configured ingest_url).
 	Endpoint string
@@ -228,6 +237,9 @@ type Options struct {
 	// Install: the CLI installs into the cluster itself (setup cluster
 	// --apply), so the install steps are automated.
 	Install bool
+	// ComposeDefaultFile: the compose file is the one docker compose picks
+	// in its directory by default, so the up command leaves it implicit.
+	ComposeDefaultFile bool
 	// SharedOBI: compose gets one OBI for every container (host PID
 	// namespace, Docker socket) instead of a sidecar per service.
 	SharedOBI bool

@@ -73,7 +73,7 @@ func TestSDKEnvFollowsExportRules(t *testing.T) {
 }
 
 func testBaseline(content bool) Baseline {
-	e := NewExport(testEndpoint, "", "shop", "run-20261210120000-abcd1234", content)
+	e := NewExport(testEndpoint, "", "shop", "", content)
 	return NewBaseline(e, []int{8080, 8000, 8080}, ComposeCollectorEndpoint())
 }
 
@@ -86,6 +86,7 @@ func TestRenderComposeGolden(t *testing.T) {
 		b := testBaseline(false)
 		b.OBI.OpenPorts = nil
 		if shared {
+			b.Shared = true
 			b.OBI.Containers = []string{ComposeContainerGlob("agent"), ComposeContainerGlob("api")}
 		} else {
 			b.Sidecars = []OBISidecar{{Service: "agent", Ports: []int{8000}}, {Service: "api", Ports: []int{9000}}}
@@ -167,16 +168,47 @@ func TestCollectorConfigRules(t *testing.T) {
 	if ex.Endpoint != testEndpoint || ex.Headers["x-bronto-api-key"] != "${env:BRONTO_INGEST_KEY}" {
 		t.Errorf("exporter = %+v", ex)
 	}
-	if procs := doc.Service.Pipelines["metrics"].Processors; !reflect.DeepEqual(procs, []string{"resource/bronto", "transform/bronto_run_id", "cumulative_to_delta", "batch"}) {
+	if procs := doc.Service.Pipelines["metrics"].Processors; !reflect.DeepEqual(procs, []string{"resource/bronto", "cumulative_to_delta", "batch"}) {
 		t.Errorf("metrics processors = %v", procs)
 	}
 	if len(doc.Service.Pipelines) != 3 {
 		t.Errorf("pipelines = %v", doc.Service.Pipelines)
 	}
-	// The run id is never baked in: the collector reads it from the
-	// environment, only for the verify run.
-	if strings.Contains(out, "run-20261210120000-abcd1234") || !strings.Contains(out, `"${env:BRONTO_INSTRUMENT_RUN_ID:-}" != ""`) {
-		t.Errorf("run id tagging must be env-gated:\n%s", out)
+	// Without a run id (every user's setup) nothing mentions run ids.
+	if strings.Contains(out, "run_id") || strings.Contains(out, RunIDEnv) {
+		t.Errorf("no run-id plumbing without a run id:\n%s", out)
+	}
+}
+
+// With the hidden --run-id (CI), the collector tags telemetry, env-gated:
+// the run id itself is never baked into a file.
+func TestRunIDPlumbingOnlyWithRunID(t *testing.T) {
+	src, err := os.ReadFile("testdata/compose/docker-compose.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, runID := range []string{"", "run-ci-1"} {
+		b := NewBaseline(NewExport(testEndpoint, "", "", runID, false), nil, ComposeCollectorEndpoint())
+		b.Sidecars = []OBISidecar{{Service: "agent", Ports: []int{8000}}}
+		files, err := b.RenderCompose("docker-compose.yml", src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		helm, err := b.RenderHelm()
+		if err != nil {
+			t.Fatal(err)
+		}
+		all := ""
+		for _, f := range append(files, helm...) {
+			all += f.Content
+		}
+		if strings.Contains(all, "run-ci-1") {
+			t.Errorf("run id %q baked into a file", runID)
+		}
+		tagged := strings.Contains(all, `"${env:BRONTO_INSTRUMENT_RUN_ID:-}" != ""`) && strings.Contains(all, "BRONTO_INSTRUMENT_RUN_ID: ${BRONTO_INSTRUMENT_RUN_ID:-}")
+		if tagged != (runID != "") || runID == "" && strings.Contains(all, "run_id") {
+			t.Errorf("run id %q: tagged = %v\n%s", runID, tagged, all)
+		}
 	}
 }
 
@@ -361,7 +393,7 @@ func TestDetectCluster(t *testing.T) {
 
 func planGolden(t *testing.T, name string, d Detection, o Options) Plan {
 	t.Helper()
-	o.Endpoint, o.RunID = testEndpoint, "run-20261210120000-abcd1234"
+	o.Endpoint = testEndpoint
 	p, err := DefaultPlanner{}.Plan(context.Background(), d, o)
 	if err != nil {
 		t.Fatal(err)
@@ -390,7 +422,7 @@ func TestPlanApp(t *testing.T) {
 	if !reflect.DeepEqual(playbooks, []string{"pydantic-ai"}) {
 		t.Errorf("agent steps = %v", playbooks)
 	}
-	if p.Verify.Command != "bronto setup verify --run run-20261210120000-abcd1234 --service app-pydantic --expect genai" {
+	if p.Verify.Command != "bronto setup verify --service app-pydantic --expect genai" {
 		t.Errorf("verify command = %q", p.Verify.Command)
 	}
 	if last := p.Steps[len(p.Steps)-1]; last.Kind != StepVerify || last.ID != "04-verify" {
@@ -404,15 +436,24 @@ func TestPlanApp(t *testing.T) {
 
 func TestPlanCompose(t *testing.T) {
 	d, _ := ComposeDetector{}.Detect(context.Background(), Target{Kind: KindCompose, Location: "testdata/compose/docker-compose.yml"})
-	p := planGolden(t, "compose-auto", d, Options{Tier: TierAuto})
+	// Auto is the baseline: a sidecar for agent and api, none for redis
+	// (no LLM).
+	a := planGolden(t, "compose-auto", d, Options{Tier: TierAuto})
+	if a.Tier != TierBaseline || !reflect.DeepEqual(a.Verify.Services, []string{"agent", "api"}) || !strings.Contains(a.Files[0].Content, "bronto-obi-agent:") {
+		t.Errorf("auto: tier %s, services %v", a.Tier, a.Verify.Services)
+	}
+	p := planGolden(t, "compose-full", d, Options{Tier: TierFull})
 	if p.Tier != TierFull || len(p.Files) != 3 {
 		t.Fatalf("tier %s, %d files", p.Tier, len(p.Files))
 	}
-	// Auto: agent moves to the full tier (no sidecar), api gets one, redis
-	// (no LLM) none.
+	// Full: agent moves to code changes (no sidecar), api gets one, redis
+	// none; setup waits for both.
 	if c := p.Files[0].Content; p.Files[0].Action != FileModify || !strings.Contains(c, "bronto-obi-api: # added by bronto setup compose") ||
-		strings.Contains(c, "bronto-obi-agent") || strings.Contains(c, "bronto-obi-redis") || strings.Contains(c, "docker.sock") {
+		strings.Contains(c, "bronto-obi-agent") || strings.Contains(c, "bronto-obi-redis") || strings.Contains(c, "docker.sock") || strings.Contains(c, "\n  bronto-obi:") {
 		t.Errorf("compose file change = %+v", p.Files[0])
+	}
+	if !reflect.DeepEqual(p.Verify.Services, []string{"api", "agent"}) {
+		t.Errorf("full: services %v", p.Verify.Services)
 	}
 	if strings.Contains(p.Files[1].Content, "discovery") {
 		t.Errorf("sidecars discover by their own environment, not the shared file:\n%s", p.Files[1].Content)
@@ -462,6 +503,7 @@ func TestComposeDetectionFollowsDockerfile(t *testing.T) {
 	}
 	want := map[string][]string{
 		"mock-llm":                          {},
+		"traffic":                           {},
 		"cli-test-instrument-langgraph":     {"langchain", "langgraph", "openai"},
 		"cli-test-instrument-pydantic-ai":   {"pydantic-ai", "anthropic"},
 		"cli-test-instrument-vercel-ai-sdk": {"vercel-ai-sdk"},
@@ -526,10 +568,19 @@ func TestPlanCluster(t *testing.T) {
 		t.Error("the key must not go on the command line")
 	}
 	last := p.Steps[len(p.Steps)-1]
-	if last.Command != "kubectl --context kind-dev -n bronto set env deployment/bronto-collector BRONTO_INSTRUMENT_RUN_ID-" {
-		t.Errorf("last step must stop the run id tagging: %+v", last)
+	if last.Kind != StepVerify || last.Command != "bronto setup verify --service chat-api --expect genai" {
+		t.Errorf("last step must wait for the AI workloads: %+v", last)
 	}
-	for _, s := range p.Steps[1:5] {
+	for _, s := range p.Steps {
+		if strings.Contains(s.Command, RunIDEnv) {
+			t.Errorf("no run-id step without a run id: %+v", s)
+		}
+	}
+	o := Options{Tier: TierBaseline, Endpoint: testEndpoint, RunID: "run-ci"}
+	if r, _ := (DefaultPlanner{}).Plan(context.Background(), d, o); r.Steps[len(r.Steps)-1].Command != "kubectl --context kind-dev -n bronto set env deployment/bronto-collector BRONTO_INSTRUMENT_RUN_ID-" {
+		t.Errorf("with a run id the last step stops the tagging: %+v", r.Steps[len(r.Steps)-1])
+	}
+	for _, s := range p.Steps[1:4] {
 		if s.Automated {
 			t.Errorf("without --apply the install steps are the user's: %+v", s)
 		}

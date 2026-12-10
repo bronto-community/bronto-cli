@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -41,8 +42,19 @@ func TestSetupComposePlanJSON(t *testing.T) {
 	if p.Export.Endpoint != "https://ingestion.eu.bronto.io" {
 		t.Errorf("endpoint = %s", p.Export.Endpoint)
 	}
-	if p.Verify.Command != "bronto setup verify --run run-t --expect genai" {
+	if p.Verify.Command != "bronto setup verify --run run-t --service agent,api --expect genai" {
 		t.Errorf("verify = %q", p.Verify.Command)
+	}
+	// Without the hidden --run-id, nothing in the plan mentions run ids.
+	out, err = runInstrumentCmd(t, "http://127.0.0.1:1", "setup", "compose", instrumentFixtures+"/compose/docker-compose.yml", "--dry-run", "--json", "--tier", "baseline")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if strings.Contains(out, "run_id") || strings.Contains(out, "RUN_ID") || strings.Contains(out, "--run") {
+		t.Errorf("run-id plumbing in a plan without --run-id:\n%s", out)
+	}
+	if err := json.Unmarshal([]byte(out), &p); err != nil || p.Verify.Command != "bronto setup verify --service agent,api --expect genai" {
+		t.Errorf("verify = %q (%v)", p.Verify.Command, err)
 	}
 }
 
@@ -51,7 +63,7 @@ func TestSetupAppPlanText(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	for _, want := range []string{"full tier, message content on", "playbook: pydantic-ai", "OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf", "Warning: Message content", "Then check: bronto setup verify --run run-"} {
+	for _, want := range []string{"Plan: instrument app-pydantic in code (pydantic-ai, anthropic) → Bronto (eu)", "Message content on · full tier", "playbook pydantic-ai", "OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf", "! Message content"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in\n%s", want, out)
 		}
@@ -63,8 +75,8 @@ func TestSetupInstrumentErrors(t *testing.T) {
 		args []string
 		code string
 	}{
-		{[]string{"setup", "app", instrumentFixtures + "/app-pydantic"}, "usage_confirmation_required"},
-		{[]string{"setup", "app", instrumentFixtures + "/app-pydantic", "--yes"}, "instrument_not_implemented"},
+		{[]string{"setup", "compose", instrumentFixtures + "/compose/docker-compose.yml"}, "usage_confirmation_required"},
+		{[]string{"setup", "compose", instrumentFixtures + "/compose/docker-compose.yml", "--dry-run", "--wait", "1m", "--no-wait"}, "usage_conflicting_flags"},
 		{[]string{"setup", "app", "acme/agent", "--dry-run"}, "usage_invalid_args"},
 		{[]string{"setup", "app", instrumentFixtures + "/cluster.json", "--dry-run"}, "usage_invalid_args"},
 		{[]string{"setup", "app", "--tier", "deep", "--dry-run"}, "usage_invalid_flags"},
@@ -113,6 +125,8 @@ func TestSetupComposeApplyPatchesTheFile(t *testing.T) {
 	if err := os.WriteFile(compose, src, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	ups := fakeDocker(t)
+	t.Setenv(instrument.IngestKeyEnv, "k")
 	out, err := runInstrumentCmd(t, "http://127.0.0.1:1", "setup", "compose", compose, "--yes", "--tier", "baseline", "--run-id", "run-t", "-o", "json", "--jq", ".files[].action")
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
@@ -128,6 +142,10 @@ func TestSetupComposeApplyPatchesTheFile(t *testing.T) {
 	}
 	if strings.Contains(string(got), "run-t") {
 		t.Error("the run id must stay out of the compose file")
+	}
+	// --yes starts the stack, with the run id for the collector.
+	if len(*ups) != 1 || strings.Join((*ups)[0].Argv, " ") != "docker compose up -d" || (*ups)[0].Dir != dir || !slices.Contains((*ups)[0].Env, "BRONTO_INSTRUMENT_RUN_ID=run-t") {
+		t.Errorf("docker runs = %+v", *ups)
 	}
 	// --shared-obi swaps the sidecars for one OBI with the Docker socket.
 	if out, err := runInstrumentCmd(t, "http://127.0.0.1:1", "setup", "compose", compose, "--yes", "--tier", "baseline", "--shared-obi", "-o", "json", "--jq", ".warnings[0]"); err != nil || !strings.Contains(out, "Docker socket") {

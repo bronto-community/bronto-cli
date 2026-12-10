@@ -9,7 +9,9 @@ import (
 )
 
 func testAdd() []composeService {
-	return testBaseline(false).composeServices()
+	b := testBaseline(false)
+	b.Shared = true
+	return b.composeServices()
 }
 
 // Every line of the original survives, in order, and the new services land
@@ -123,7 +125,7 @@ func TestPatchExampleComposeGolden(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := DefaultPlanner{}.Plan(context.Background(), d, Options{Endpoint: testEndpoint, RunID: "run-example", Tier: TierBaseline})
+	p, err := DefaultPlanner{}.Plan(context.Background(), d, Options{Endpoint: testEndpoint, Tier: TierBaseline})
 	if err != nil {
 		t.Fatal(err)
 	}

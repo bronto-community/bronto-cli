@@ -50,10 +50,12 @@ type Baseline struct {
 	Export    Export
 	OBI       OBIConfig
 	Collector CollectorConfig
-	// Sidecars, when set, are the compose services that each get their own
-	// OBI (the default for compose). When empty, compose gets one shared
-	// OBI that sees every container (--shared-obi).
+	// Sidecars are the compose services that each get their own OBI (the
+	// default for compose; none when every service is on the full tier).
 	Sidecars []OBISidecar
+	// Shared: compose gets one shared OBI that sees every container
+	// (--shared-obi) instead of the sidecars.
+	Shared bool
 }
 
 // OBISidecar is one OBI container next to a compose service, sharing its
@@ -99,14 +101,14 @@ type OBIConfig struct {
 }
 
 // CollectorConfig is the collector's pipeline, as a model.
-//
-// The run id is not part of it: the collector sets
-// bronto.instrument.run_id only while its RunIDEnv variable is set (for the
-// verify run), so the generated file carries no run id and permanent
-// telemetry isn't tagged.
 type CollectorConfig struct {
 	Endpoint         string // Bronto ingestion base URL
 	ServiceNamespace string // inserted when a resource has none
+	// TagRunID adds the run-id plumbing (CI and tests, the hidden --run-id
+	// flag): a processor that sets bronto.instrument.run_id while the
+	// collector's RunIDEnv variable is set. The run id itself is never in
+	// the file. Off, the config has no trace of run ids.
+	TagRunID bool
 }
 
 // NewBaseline builds the model from an export and the services found.
@@ -117,7 +119,7 @@ func NewBaseline(e Export, ports []int, collectorEndpoint string) Baseline {
 			OpenPorts: ports, GenAIProviders: DefaultGenAIProviders,
 			CaptureContent: e.CaptureContent, CollectorEndpoint: collectorEndpoint,
 		},
-		Collector: CollectorConfig{Endpoint: e.Endpoint, ServiceNamespace: e.ServiceNamespace},
+		Collector: CollectorConfig{Endpoint: e.Endpoint, ServiceNamespace: e.ServiceNamespace, TagRunID: e.RunID != ""},
 	}
 }
 
@@ -211,17 +213,19 @@ func (c CollectorConfig) document() m {
 		processors = append(processors, kv{"resource/bronto", m{{"attributes", resource}}})
 		pre = append(pre, "resource/bronto")
 	}
-	// Tag telemetry with the run id only while RunIDEnv is set: start the
-	// collector with it for the verify run, then without it.
-	runID := "${env:" + RunIDEnv + ":-}"
-	tag := []string{`set(resource.attributes["` + RunIDAttribute + `"], "` + runID + `") where "` + runID + `" != ""`}
-	processors = append(processors, kv{runIDProcessor, m{
-		{"error_mode", "ignore"},
-		{"trace_statements", tag},
-		{"metric_statements", tag},
-		{"log_statements", tag},
-	}})
-	pre = append(pre, runIDProcessor)
+	if c.TagRunID {
+		// Tag telemetry with the run id only while RunIDEnv is set: start
+		// the collector with it for the verify run, then without it.
+		runID := "${env:" + RunIDEnv + ":-}"
+		tag := []string{`set(resource.attributes["` + RunIDAttribute + `"], "` + runID + `") where "` + runID + `" != ""`}
+		processors = append(processors, kv{runIDProcessor, m{
+			{"error_mode", "ignore"},
+			{"trace_statements", tag},
+			{"metric_statements", tag},
+			{"log_statements", tag},
+		}})
+		pre = append(pre, runIDProcessor)
+	}
 	processors = append(processors,
 		kv{"cumulative_to_delta", m{}},
 		kv{"batch", m{}},
@@ -274,7 +278,7 @@ func ComposeContainerGlob(service string) string { return "*-" + service + "-[0-
 // the OBI sidecars (or the shared OBI) and the collector.
 func (b Baseline) composeServices() []composeService {
 	var out []composeService
-	if len(b.Sidecars) > 0 {
+	if !b.Shared {
 		for _, sc := range b.Sidecars {
 			out = append(out, composeService{OBISidecarName(sc.Service), b.sidecarBody(sc)})
 		}
@@ -296,17 +300,20 @@ func (b Baseline) composeServices() []composeService {
 			{"restart", "unless-stopped"},
 		}})
 	}
+	env := m{
+		// From the shell or the .env file next to the compose file; never
+		// written into this file.
+		{IngestKeyEnv, "${" + IngestKeyEnv + ":?set " + IngestKeyEnv + " (shell or .env) to a Bronto ingestion key}"},
+	}
+	if b.Collector.TagRunID {
+		// Set only for a verify run: tags telemetry with the run id.
+		env = append(env, kv{RunIDEnv, "${" + RunIDEnv + ":-}"})
+	}
 	return append(out, composeService{CollectorName, m{
 		{"image", CollectorImage},
 		{"command", []string{"--config=" + collectorConfig}},
 		{"volumes", []string{"./" + ComposeCollectorCfg + ":" + collectorConfig + ":ro"}},
-		{"environment", m{
-			// From the shell or the .env file next to the compose
-			// file; never written into this file.
-			{IngestKeyEnv, "${" + IngestKeyEnv + ":?set " + IngestKeyEnv + " (shell or .env) to a Bronto ingestion key}"},
-			// Set only for a verify run: tags telemetry with the run id.
-			{RunIDEnv, "${" + RunIDEnv + ":-}"},
-		}},
+		{"environment", env},
 		{"restart", "unless-stopped"},
 	}})
 }
@@ -339,7 +346,7 @@ func (b Baseline) sidecarBody(sc OBISidecar) m {
 
 // RenderCompose renders the baseline for Docker Compose: composeFile (its
 // path relative to the compose directory) patched with src's content to
-// add OBI (a sidecar per service in Sidecars, else one shared OBI) and the
+// add OBI (a sidecar per service in Sidecars, or one shared OBI) and the
 // collector, plus the OBI and collector configuration files those services
 // mount. Services an earlier run added and this one doesn't are removed. The ingestion key stays a reference
 // (${BRONTO_INGEST_KEY}) in every file.
@@ -491,10 +498,13 @@ func (b Baseline) RenderHelm() ([]RenderedFile, error) {
 		}}},
 		{"config", b.Collector.document()},
 	}
-	col, err := encode("Values for open-telemetry/"+CollectorChart+" "+CollectorChartVersion+", generated by bronto setup cluster.\n"+
-		SecretCommand("")+"\n"+
-		ShellJoin(HelmInstallArgs(rel[0], "", HelmCollectorValues))+"\n"+
-		"The collector tags telemetry with "+RunIDAttribute+" only while "+RunIDEnv+" is set (bronto setup verify runs).", colValues)
+	header := "Values for open-telemetry/" + CollectorChart + " " + CollectorChartVersion + ", generated by bronto setup cluster.\n" +
+		SecretCommand("") + "\n" +
+		ShellJoin(HelmInstallArgs(rel[0], "", HelmCollectorValues))
+	if b.Collector.TagRunID {
+		header += "\nThe collector tags telemetry with " + RunIDAttribute + " only while " + RunIDEnv + " is set (bronto setup verify runs)."
+	}
+	col, err := encode(header, colValues)
 	if err != nil {
 		return nil, err
 	}

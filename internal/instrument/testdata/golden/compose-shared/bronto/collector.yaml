@@ -12,14 +12,6 @@ processors:
       - key: service.namespace
         value: shop
         action: insert
-  transform/bronto_run_id:
-    error_mode: ignore
-    trace_statements:
-      - set(resource.attributes["bronto.instrument.run_id"], "${env:BRONTO_INSTRUMENT_RUN_ID:-}") where "${env:BRONTO_INSTRUMENT_RUN_ID:-}" != ""
-    metric_statements:
-      - set(resource.attributes["bronto.instrument.run_id"], "${env:BRONTO_INSTRUMENT_RUN_ID:-}") where "${env:BRONTO_INSTRUMENT_RUN_ID:-}" != ""
-    log_statements:
-      - set(resource.attributes["bronto.instrument.run_id"], "${env:BRONTO_INSTRUMENT_RUN_ID:-}") where "${env:BRONTO_INSTRUMENT_RUN_ID:-}" != ""
   cumulative_to_delta: {}
   batch: {}
 exporters:
@@ -34,7 +26,6 @@ service:
         - otlp
       processors:
         - resource/bronto
-        - transform/bronto_run_id
         - batch
       exporters:
         - otlp_http/bronto
@@ -43,7 +34,6 @@ service:
         - otlp
       processors:
         - resource/bronto
-        - transform/bronto_run_id
         - cumulative_to_delta
         - batch
       exporters:
@@ -53,7 +43,6 @@ service:
         - otlp
       processors:
         - resource/bronto
-        - transform/bronto_run_id
         - batch
       exporters:
         - otlp_http/bronto

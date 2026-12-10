@@ -3,14 +3,18 @@
 #
 #   examples/instrument/compose/ci-e2e.sh
 #
-# Builds the CLI, copies the example to a scratch dir, runs `setup compose`, brings the
-# stack up (mock LLM, three uninstrumented agent apps, OBI, collector), sends one
-# conversation per app, then checks two oracles:
-#   (a) local, no credentials: the collector also writes traces to a file; every service
+# Builds the CLI and the sample images, copies the example to a scratch dir, and runs
+# `bronto setup compose --yes` the way a user does: it patches the file, starts the stack
+# (mock LLM, three uninstrumented agent apps, a traffic loop that uses them, OBI sidecars,
+# collector) and waits for each app's first GenAI call. Two oracles:
+#   (a) local, no credentials: the collector also writes traces to a file (the CI override,
+#       docker-compose.override.yml, which plain `docker compose up` merges); every service
 #       must have gen_ai chat spans tagged with the run id (OBI, one sidecar per service, is
 #       the only instrumentation). Failure fails the run.
-#   (b) Bronto: `bronto setup verify --expect genai` per service. Needs BRONTO_IT_MGMT_KEY and
-#       BRONTO_IT_INGEST_KEY (test org); skipped with a message when they are not set.
+#   (b) Bronto: `setup compose --wait 3m` itself, which exits 0 only when every service's
+#       first chat span arrived in the test org. Needs BRONTO_IT_MGMT_KEY and
+#       BRONTO_IT_INGEST_KEY; without them setup runs with --no-wait and (b) is skipped.
+# The run id (the hidden --run-id, CI only) keeps this run's spans apart from other runs'.
 # Always tears the stack down. Region: BRONTO_IT_REGION (default eu).
 set -uo pipefail
 
@@ -62,7 +66,7 @@ group "Build bronto CLI"
 endgroup
 
 mkdir -p "$work/ex"
-cp -r "$repo/examples/instrument/." "$work/ex/"
+cp -R "$repo/examples/instrument/." "$work/ex/"
 cd "$work/ex/compose" || exit 1
 mkdir -m 0777 ci-out
 
@@ -72,28 +76,42 @@ have_bronto=0
 if [[ -n "${BRONTO_IT_MGMT_KEY:-}" && -n "${BRONTO_IT_INGEST_KEY:-}" ]]; then have_bronto=1; fi
 export BRONTO_INGEST_KEY="${BRONTO_IT_INGEST_KEY:-ci-placeholder-key}"
 export BRONTO_REGION="$region"
-export BRONTO_INSTRUMENT_RUN_ID="$run_id"
+unset BRONTO_INSTRUMENT_RUN_ID
+# setup records the last setup next to the CLI config: keep it in the scratch dir.
+export BRONTO_CONFIG_DIR="$work/config"
+if [[ $have_bronto == 1 ]]; then
+  export BRONTO_API_KEY="$BRONTO_IT_MGMT_KEY"
+  export BRONTO_BASE_URL="https://api.${region}.bronto.io"
+  export BRONTO_INGEST_URL="https://ingestion.${region}.bronto.io"
+  export BRONTO_APP_URL="https://app.${region}.bronto.io"
+  [[ -z "${BRONTO_IT_ORG_ID:-}" ]] || export BRONTO_ORG_ID="$BRONTO_IT_ORG_ID"
+fi
 
-group "bronto setup compose"
-"$bin" setup compose --yes --tier baseline || { fail "setup compose"; exit 1; }
+compose=(docker compose)
+# Build first, so the wait below isn't spent building.
+group "docker compose build"
+"${compose[@]}" build || { fail "compose build"; exit 1; }
 endgroup
+# Merged by the plain `docker compose up -d` that setup runs (after setup adds the collector).
+cp docker-compose.ci.yml docker-compose.override.yml
 
-compose=(docker compose -f docker-compose.yml -f docker-compose.ci.yml)
-group "docker compose up"
-"${compose[@]}" up -d --build || { fail "compose up"; dump_logs; exit 1; }
-endgroup
-
-# OBI attaches asynchronously; early requests can be reset while it toggles its injector.
-sleep 30
-group "smoke"
-smoked=0
-for attempt in 1 2 3; do
-  if ./smoke.sh; then smoked=1; break; fi
-  echo "smoke attempt $attempt failed; retrying" >&2
-  sleep 10
-done
-[[ $smoked == 1 ]] || { fail "smoke did not succeed"; dump_logs; exit 1; }
-endgroup
+# Oracle (b): setup itself waits for every app's first GenAI call in Bronto.
+if [[ $have_bronto == 1 ]]; then
+  group "bronto setup compose (oracle b: waits for GenAI calls in Bronto)"
+  "$bin" setup compose --yes --tier baseline --run-id "$run_id" --wait 3m
+  code=$?
+  endgroup
+  case $code in
+    0) echo "oracle (b): PASS" ;;
+    1 | 6) fail "oracle (b): not every service's GenAI calls arrived (exit $code)" ;;
+    *) fail "setup compose exited $code"; dump_logs; exit 1 ;;
+  esac
+else
+  group "bronto setup compose"
+  "$bin" setup compose --yes --tier baseline --run-id "$run_id" --no-wait || { fail "setup compose"; dump_logs; exit 1; }
+  endgroup
+  echo "SKIP oracle (b): BRONTO_IT_MGMT_KEY / BRONTO_IT_INGEST_KEY not set; Bronto verification skipped."
+fi
 
 # Oracle (a): gen_ai chat spans per service in the collector's file export.
 check_local() {
@@ -142,27 +160,6 @@ for _ in $(seq 24); do
 done
 check_local
 if [[ $ok == 1 ]]; then echo "oracle (a): PASS"; else fail "oracle (a): no gen_ai chat spans from OBI for every service"; fi
-endgroup
-
-# Oracle (b): Bronto, test org only.
-group "Oracle (b): bronto setup verify"
-if [[ $have_bronto == 1 ]]; then
-  export BRONTO_API_KEY="$BRONTO_IT_MGMT_KEY"
-  export BRONTO_BASE_URL="https://api.${region}.bronto.io"
-  export BRONTO_INGEST_URL="https://ingestion.${region}.bronto.io"
-  export BRONTO_APP_URL="https://app.${region}.bronto.io"
-  [[ -z "${BRONTO_IT_ORG_ID:-}" ]] || export BRONTO_ORG_ID="$BRONTO_IT_ORG_ID"
-  for s in "${services[@]}"; do
-    echo "--- $s"
-    if "$bin" setup verify --service "$s" --run "$run_id" --expect genai --since 1h --wait 3m; then
-      echo "oracle (b) $s: PASS"
-    else
-      fail "oracle (b) $s: verify exited $?"
-    fi
-  done
-else
-  echo "SKIP: BRONTO_IT_MGMT_KEY / BRONTO_IT_INGEST_KEY not set; Bronto verification skipped."
-fi
 endgroup
 
 if [[ $rc != 0 ]]; then dump_logs; fi

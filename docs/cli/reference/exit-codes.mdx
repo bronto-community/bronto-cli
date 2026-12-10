@@ -15,15 +15,17 @@ icon: "octagon-alert"
 | `3` | auth error: missing, invalid, or under-privileged API key | no, fix the credentials |
 | `4` | not found | no |
 | `5` | rate limited or timed out | yes for reads and rate limits; after a timed-out write, check whether it landed first |
-| `6` | `bronto setup verify` (check mode): no data has arrived yet | yes, after a wait |
+| `6` | `bronto setup verify` (check mode), or `bronto setup app`/`compose`/`cluster` waiting with `--wait`: no data has arrived yet | yes, after a wait |
 | `130` | interrupted by Ctrl-C or SIGTERM | |
 
 Long-running commands such as `bronto tail` and `bronto send` also exit `130` when you stop
 them. If `send` can't deliver its last batch after the interrupt, it reports that error
 and exits with its code instead.
 
-`bronto setup verify --service` or `--run` exits `1` when a check needs attention and `6` when no
-data has arrived yet, after printing its report, with no error envelope. `6` is used by no other
+`bronto setup verify` without an agent exits `1` when a check needs attention and `6` when no
+data has arrived yet, after printing its report, with no error envelope. `bronto setup app`,
+`compose` and `cluster` do the same after waiting for GenAI calls: `1` when only some services
+sent one, `6` when none did. Stopping that wait with Ctrl-C exits `0`, since the setup is done. `6` is used by no other
 command, so it never collides with a usage error (`2`, with an envelope on stderr).
 
 When `bronto` runs an [exec plugin](/cli/extend/plugins), the plugin's own exit code passes
@@ -159,9 +161,8 @@ Every code `bronto` emits is listed below. Scripts should match on `code`.
 | `telemetry_misrouted` | 1 | `bronto setup verify`: the test record landed in a different collection than the agent's |
 | `instrument_detect_failed` | 1 | `bronto setup app`, `compose` or `cluster` couldn't read the target: an invalid compose file, or `kubectl` missing or failing |
 | `instrument_plan_failed` | 1 | `bronto setup app`, `compose` or `cluster` couldn't build a plan from what it found |
-| `instrument_apply_failed` | 1 | `bronto setup compose` or `cluster` couldn't carry out the plan: a file couldn't be written, or `git`, `kubectl` or `helm` failed. What was already done is listed on stderr; applying again replaces it |
-| `instrument_not_implemented` | 1 | `bronto setup app` without `--dry-run` or `--agent`: applying an app plan isn't available yet, and nothing was changed |
-| `instrument_agent_failed` | 1 | `bronto setup app --agent claude`: the coding agent could not be started or ended without a result |
+| `instrument_apply_failed` | 1 | `bronto setup compose` or `cluster` couldn't carry out the plan: a file couldn't be written, or `git`, `kubectl`, `helm` or `docker compose up` failed. What was already done is listed on stderr; applying again replaces it |
+| `instrument_agent_failed` | 1 | `bronto setup app --agent claude`: the coding agent could not be started, ended without a result, was denied file edits, or changed no files |
 | `api_unexpected_response` | 1 | the API answered with a body the command can't read |
 | `query_unknown_field` | 1 | `bronto query check --strict` found unknown fields |
 | `monitor_check_failed` | 1 | `bronto monitors check` found problems |

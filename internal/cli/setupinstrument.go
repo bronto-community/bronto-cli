@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/bronto-community/bronto-cli/internal/clierr"
 	"github.com/bronto-community/bronto-cli/internal/instrument"
@@ -30,11 +31,14 @@ import (
 type instrumentFlags struct {
 	yes, json, captureContent, pr bool
 	tier, namespace, runID        string
+	// After applying: wait for GenAI spans (see setupwatch.go).
+	wait   time.Duration
+	noWait bool
 	// setup cluster only.
 	out   string
 	apply bool
 	// setup compose only.
-	sharedOBI bool
+	sharedOBI, noUp bool
 	// setup app only: --agent and friends.
 	app *appAgentFlags
 }
@@ -47,7 +51,13 @@ func (f *instrumentFlags) register(cmd *cobra.Command) {
 	fl.BoolVar(&f.captureContent, "capture-content", false, "also send prompts, completions and tool arguments (off by default)")
 	fl.BoolVar(&f.pr, "pr", false, "deliver the changes as a pull request instead of local files")
 	fl.StringVar(&f.namespace, "namespace", "", "service.namespace for the instrumented services (the log collection)")
-	fl.StringVar(&f.runID, "run-id", "", "tag the smoke run with this id instead of a generated one")
+	fl.DurationVar(&f.wait, "wait", defaultSetupWait, "after applying, wait up to this long for each service's first GenAI call (without --wait, only on a terminal)")
+	fl.BoolVar(&f.noWait, "no-wait", false, "don't wait for GenAI calls after applying")
+	// CI and tests only: tag the verify run with a run id (the collector's
+	// run-id processor, the smoke run's resource attribute). Also read from
+	// BRONTO_INSTRUMENT_RUN_ID. Hidden: users never need it.
+	fl.StringVar(&f.runID, "run-id", "", "tag the verify run with this id (CI)")
+	_ = fl.MarkHidden("run-id")
 	_ = cmd.RegisterFlagCompletionFunc("tier", cobra.FixedCompletions([]string{"auto", "baseline", "full"}, cobra.ShellCompDirectiveNoFileComp))
 }
 
@@ -80,6 +90,7 @@ func runCmd(ctx context.Context, c instrument.Cmd) ([]byte, error) {
 	if len(c.Env) > 0 {
 		cmd.Env = append(os.Environ(), c.Env...)
 	}
+	cmd.Dir = c.Dir
 	cmd.Stdin = bytes.NewReader(c.Stdin)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -128,14 +139,16 @@ func newSetupAppCmd() *cobra.Command {
 			"--tier auto, code with an agent framework or LLM client gets the full tier: code changes\n" +
 			"a coding agent makes by following Bronto's playbook for the framework. The plan (shown,\n" +
 			"or JSON with --json) is the contract that agent works from. Remote repositories (owner/repo)\n" +
-			"aren't supported yet. Applying the plan itself isn't available yet: use --dry-run to only\n" +
-			"plan. With --agent claude (prototype), Claude Code runs headless with the plan and the\n" +
-			"embedded playbooks, limited to editing files here and running the --smoke command; bronto\n" +
-			"then runs the smoke command once with Bronto export and a fresh run id and checks the\n" +
-			"telemetry like setup verify. --agent none prints the agent prompt instead.",
+			"aren't supported yet. Without --dry-run it prints the steps for you or your agent, then\n" +
+			"waits on a terminal for the app's first GenAI call (--wait, --no-wait). With --agent\n" +
+			"claude (prototype), Claude Code runs headless with the plan and the embedded playbooks,\n" +
+			"limited to editing files here and running the --smoke command; bronto then runs the\n" +
+			"smoke command once with Bronto export and waits for its GenAI calls. --agent none\n" +
+			"prints the agent prompt instead.",
 		Example: "  bronto setup app --dry-run\n" +
 			"  bronto setup app ./services/agent --dry-run --json\n" +
 			"  bronto setup app --tier baseline --dry-run\n" +
+			"  bronto setup app ./services/agent\n" +
 			"  bronto setup app --agent none > prompt.md\n" +
 			"  bronto setup app --agent claude --smoke ./smoke.sh --yes",
 		Args: cobra.MaximumNArgs(1),
@@ -172,13 +185,17 @@ func newSetupComposeCmd() *cobra.Command {
 			"privileged in the host's PID namespace and with the Docker socket mounted. The rest of the\n" +
 			"file stays as it is, comments included; applying again replaces the services an earlier\n" +
 			"run added. The ingestion key is read from BRONTO_INGEST_KEY (the shell or .env) and never\n" +
-			"written into a file. OBI needs Linux with BTF (Docker Desktop's VM works). The collector\n" +
-			"tags telemetry with the run id only while BRONTO_INSTRUMENT_RUN_ID is set, for the verify\n" +
-			"run. With --tier auto, services built from local code with an agent framework get\n" +
-			"full-tier steps for a coding agent instead of a sidecar.",
+			"written into a file. OBI needs Linux with BTF (Docker Desktop's VM works). --tier auto\n" +
+			"is the baseline; with --tier full, services built from local code with an agent\n" +
+			"framework get code-change steps for a coding agent instead of a sidecar.\n\n" +
+			"After applying, it offers to start the stack (docker compose up -d; --yes starts it,\n" +
+			"--no-up skips it), then waits on a terminal for each service's first GenAI call and\n" +
+			"prints it as it arrives (--wait, --no-wait; elsewhere only with --wait). Ctrl-C stops\n" +
+			"waiting; bronto setup verify checks the same services later.",
 		Example: "  bronto setup compose --dry-run\n" +
 			"  bronto setup compose deploy/docker-compose.yml --dry-run --json\n" +
-			"  bronto setup compose --yes --tier baseline\n" +
+			"  bronto setup compose\n" +
+			"  bronto setup compose --yes --wait 5m\n" +
 			"  bronto setup compose --shared-obi --dry-run",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -194,6 +211,7 @@ func newSetupComposeCmd() *cobra.Command {
 		},
 	}
 	f.register(cmd)
+	cmd.Flags().BoolVar(&f.noUp, "no-up", false, "don't offer to start the stack (docker compose up -d) after applying")
 	cmd.Flags().BoolVar(&f.sharedOBI, "shared-obi", false, "one OBI for every container (host PID namespace, mounts the Docker socket) instead of a sidecar per service")
 	return cmd
 }
@@ -210,8 +228,8 @@ func newSetupClusterCmd() *cobra.Command {
 			"repository behind the cluster, they go to a new local branch instead, with a pull request\n" +
 			"description in the git directory; the working tree and current branch stay untouched, and\n" +
 			"nothing is pushed. --apply also installs them into the cluster: the ingestion key from\n" +
-			"BRONTO_INGEST_KEY as secret bronto/bronto-ingest, both charts with helm, and the run id\n" +
-			"on the collector for the verify run.",
+			"BRONTO_INGEST_KEY as secret bronto/bronto-ingest and both charts with helm, then waits on\n" +
+			"a terminal for the first GenAI calls from the workloads it found (--wait, --no-wait).",
 		Example: "  bronto setup cluster --dry-run\n" +
 			"  bronto setup cluster kind-dev --dry-run --json\n" +
 			"  bronto setup cluster --out ~/src/gitops/clusters/prod --yes\n" +
@@ -250,7 +268,7 @@ func appTarget(loc string) (instrument.Target, error) {
 
 func composeTarget(file string) (instrument.Target, error) {
 	if file == "" {
-		for _, name := range []string{"compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"} {
+		for _, name := range composeFileNames {
 			if _, err := os.Stat(name); err == nil {
 				file = name
 				break
@@ -271,6 +289,9 @@ func runInstrument(cmd *cobra.Command, f instrumentFlags, t instrument.Target, d
 	tier, err := instrument.ParseTier(f.tier)
 	if err != nil {
 		return clierr.New("usage_invalid_flags", "--tier "+f.tier+": "+err.Error())
+	}
+	if f.noWait && cmd.Flags().Changed("wait") {
+		return clierr.New("usage_conflicting_flags", "pass --wait or --no-wait, not both")
 	}
 	if f.json && !cmd.Flags().Changed("output") {
 		if err := cmd.Flags().Set("output", "json"); err != nil {
@@ -293,10 +314,14 @@ func runInstrument(cmd *cobra.Command, f instrumentFlags, t instrument.Target, d
 		}
 		return clierr.New("instrument_detect_failed", err.Error())
 	}
+	// Run ids are for CI and tests only (the hidden --run-id, or the
+	// collector's own variable): without one, nothing generated mentions
+	// them.
 	runID := f.runID
 	if runID == "" {
-		runID = instrument.NewRunID(timeNow())
-	} else if !runIDRe.MatchString(runID) {
+		runID = os.Getenv(instrument.RunIDEnv)
+	}
+	if runID != "" && !runIDRe.MatchString(runID) {
 		return clierr.New("usage_invalid_flags", "--run-id "+runID+": use letters, digits, '.', '_' and '-' (up to 64)")
 	}
 	pr := f.pr
@@ -306,6 +331,7 @@ func runInstrument(cmd *cobra.Command, f instrumentFlags, t instrument.Target, d
 	p, err := instrument.DefaultPlanner{}.Plan(cmd.Context(), d, instrument.Options{
 		Tier: tier, CaptureContent: f.captureContent, PR: pr, RunID: runID,
 		Endpoint: endpoint, ServiceNamespace: f.namespace, Install: f.apply, SharedOBI: f.sharedOBI,
+		ComposeDefaultFile: t.Kind == instrument.KindCompose && isDefaultComposeFile(t.Location),
 	})
 	if err != nil {
 		return clierr.New("instrument_plan_failed", err.Error())
@@ -313,25 +339,29 @@ func runInstrument(cmd *cobra.Command, f instrumentFlags, t instrument.Target, d
 	if f.app != nil && f.app.agent != "" {
 		return runAppAgent(cmd, app, f, p)
 	}
-	if err := onboardingOutput(app, p, planText(p)); err != nil {
+	if err := onboardingOutput(app, p, planText(p, regionOf(app))); err != nil {
 		return err
 	}
 	if app.DryRun {
 		return nil
+	}
+	if t.Kind == instrument.KindApp {
+		// Nothing for the CLI to apply: the steps are for the user or their
+		// coding agent. Then wait for the app's first GenAI call.
+		rec := saveSetupRecord(app, p, timeNow())
+		printNext(app, p, true)
+		return waitAfterSetup(cmd, app, f, rec, true)
 	}
 	if !f.yes {
 		if !app.StdoutIsTTY || !stdinIsTTY() {
 			return clierr.New("usage_confirmation_required", "this plan requires confirmation").
 				WithHint("Show this plan to the user, then rerun with --yes; or pass --dry-run to only plan.")
 		}
-		if _, err := fmt.Fprint(app.Stderr, "Apply this plan? [y/N]: "); err != nil {
+		ok, err := confirm(cmd, app, "Apply? [y/N]: ", false)
+		if err != nil {
 			return err
 		}
-		line, err := readLine(cmd.InOrStdin())
-		if err != nil && !errors.Is(err, io.EOF) {
-			return err
-		}
-		if !strings.EqualFold(strings.TrimSpace(line), "y") {
+		if !ok {
 			app.Notef("Nothing changed.\n")
 			return nil
 		}
@@ -340,40 +370,219 @@ func runInstrument(cmd *cobra.Command, f instrumentFlags, t instrument.Target, d
 		return clierr.New("usage_missing_ingest_key", instrument.IngestKeyEnv+" isn't set: --apply stores it as the collector's secret").
 			WithHint("Export an ingestion-only key as " + instrument.IngestKeyEnv + ", never the CLI's management key.")
 	}
+	appliedAt := timeNow()
 	res, err := instrumentApplier(p, f).Apply(cmd.Context(), p)
-	if errors.Is(err, instrument.ErrNotImplemented) {
-		return clierr.New("instrument_not_implemented", "applying a plan isn't available yet; nothing was changed").
-			WithHint("Rerun with --dry-run --json and hand the plan to a coding agent, or write the files in the plan yourself.")
+	actions := map[string]instrument.FileAction{}
+	for _, fc := range p.Files {
+		actions[filepath.Base(fc.Path)] = fc.Action
 	}
 	for _, w := range res.Written {
-		app.Notef("wrote %s\n", w)
+		verb := "created"
+		if actions[filepath.Base(w)] == instrument.FileModify {
+			verb = "updated"
+		}
+		app.Notef("✓ %s %s\n", displayPath(w), verb)
 	}
 	for _, r := range res.Ran {
-		app.Notef("ran %s\n", r)
+		app.Notef("✓ ran %s\n", r)
 	}
 	if err != nil {
 		return clierr.New("instrument_apply_failed", err.Error()).
 			WithHint("Fix the cause and rerun; applying again replaces what an earlier run wrote or installed.")
 	}
 	if res.Branch != "" {
-		app.Notef("committed to local branch %s (%s); nothing was pushed\n", res.Branch, short(res.Commit))
-		app.Notef("pull request description: %s\n", res.PRDescription)
+		app.Notef("✓ committed to local branch %s (%s); nothing was pushed\n", res.Branch, short(res.Commit))
+		app.Notef("  pull request description: %s\n", res.PRDescription)
 	}
-	next := []string{}
+	rec := saveSetupRecord(app, p, appliedAt)
+	running := false
+	switch t.Kind {
+	case instrument.KindCompose:
+		if running, err = composeUp(cmd, app, f, p); err != nil {
+			return err
+		}
+	case instrument.KindCluster:
+		running = f.apply
+	}
+	printNext(app, p, running)
+	return waitAfterSetup(cmd, app, f, rec, running)
+}
+
+// confirm asks a yes/no question on the terminal; def is the answer to
+// an empty line.
+func confirm(cmd *cobra.Command, app *App, question string, def bool) (bool, error) {
+	if _, err := fmt.Fprint(app.Stderr, question); err != nil {
+		return false, err
+	}
+	line, err := readLine(cmd.InOrStdin())
+	if err != nil && !errors.Is(err, io.EOF) {
+		return false, err
+	}
+	switch strings.ToLower(strings.TrimSpace(line)) {
+	case "y", "yes":
+		return true, nil
+	case "":
+		return def, nil
+	}
+	return false, nil
+}
+
+// displayPath is path relative to the working directory when it is below
+// it, else as is.
+func displayPath(path string) string {
+	wd, err := os.Getwd()
+	if err != nil {
+		return path
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return path
+	}
+	if rel, err := filepath.Rel(wd, abs); err == nil && !strings.HasPrefix(rel, "..") {
+		return rel
+	}
+	return path
+}
+
+// isDefaultComposeFile reports whether file is the compose file docker
+// compose picks in its directory without -f (and COMPOSE_FILE isn't set).
+func isDefaultComposeFile(file string) bool {
+	if os.Getenv("COMPOSE_FILE") != "" {
+		return false
+	}
+	dir := filepath.Dir(file)
+	for _, name := range composeFileNames {
+		if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
+			return name == filepath.Base(file)
+		}
+	}
+	return false
+}
+
+// composeFileNames are the files docker compose looks for, in its order.
+var composeFileNames = []string{"compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"}
+
+// ingestKeyAvailable reports whether docker compose will find the
+// ingestion key: in the environment or in the .env file next to the
+// compose file.
+func ingestKeyAvailable(dir string) bool {
+	if os.Getenv(instrument.IngestKeyEnv) != "" {
+		return true
+	}
+	b, err := os.ReadFile(filepath.Join(dir, ".env")) // #nosec G304 -- the compose project's own .env
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		k, v, ok := strings.Cut(strings.TrimSpace(line), "=")
+		if ok && strings.TrimSpace(k) == instrument.IngestKeyEnv && strings.Trim(strings.TrimSpace(v), `"'`) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// composeUp starts the stack after applying, when the user wants it:
+// --yes starts it, --no-up skips it, otherwise it asks. It reports
+// whether the stack was started.
+func composeUp(cmd *cobra.Command, app *App, f instrumentFlags, p instrument.Plan) (bool, error) {
+	if f.noUp {
+		return false, nil
+	}
+	dir := filepath.Dir(p.Target.Location)
+	argv := instrument.ComposeUpArgs(filepath.Base(p.Target.Location), isDefaultComposeFile(p.Target.Location))
+	if !ingestKeyAvailable(dir) {
+		app.Notef("! %s isn't set (in the shell or %s): set it to an ingestion key, then start the stack.\n", instrument.IngestKeyEnv, displayPath(filepath.Join(dir, ".env")))
+		return false, nil
+	}
+	if !f.yes {
+		ok, err := confirm(cmd, app, "Start the stack now ("+instrument.ShellJoin(argv)+")? [Y/n]: ", true)
+		if err != nil || !ok {
+			return false, err
+		}
+	}
+	var env []string
+	if p.RunID != "" {
+		env = []string{instrument.RunIDEnv + "=" + p.RunID}
+	}
+	app.Notef("Starting the stack (%s)...\n", instrument.ShellJoin(argv))
+	start := time.Now()
+	out, err := instrumentExec(cmd.Context(), instrument.Cmd{Argv: argv, Env: env, Dir: dir})
+	if err != nil {
+		if cmd.Context().Err() != nil {
+			return false, cmd.Context().Err()
+		}
+		return false, clierr.New("instrument_apply_failed", "the files are written, but "+instrument.ShellJoin(argv)+" failed: "+lastLines(err.Error(), out)).
+			WithHint("Fix the cause, start the stack with " + instrument.ShellJoin(argv) + ", then check it with bronto setup verify.")
+	}
+	app.Notef("✓ stack started (%s)\n", time.Since(start).Round(time.Second))
+	return true, nil
+}
+
+// lastLines is an error message with the end of a command's output.
+func lastLines(msg string, out []byte) string {
+	lines := strings.Split(strings.TrimSpace(msg+"\n"+string(out)), "\n")
+	if len(lines) > 12 {
+		lines = lines[len(lines)-12:]
+	}
+	return strings.Join(lines, "\n")
+}
+
+// printNext lists the steps left for the user or their agent: those the
+// CLI doesn't carry out, minus "use the app" (the wait says that). When
+// the stack isn't running, starting it is one of them.
+func printNext(app *App, p instrument.Plan, running bool) {
+	var next []string
+	keySet := p.Target.Kind == instrument.KindCompose && ingestKeyAvailable(filepath.Dir(p.Target.Location))
 	for _, s := range p.Steps {
-		if !s.Automated && s.Command != "" {
-			next = append(next, "  $ "+s.Command)
-		} else if !s.Automated {
-			next = append(next, "  "+s.Summary)
-		}
-		if s.Kind == instrument.StepVerify {
-			next = append(next, "  $ "+s.Command)
+		switch {
+		case s.Automated && s.Kind == instrument.StepRun && !running && s.Command != "":
+			next = append(next, s.Summary, "$ "+s.Command)
+		case s.Automated, useAppStep(s):
+		case keySet && keyStep(s):
+		default:
+			next = append(next, s.Summary)
+			if s.Command != "" {
+				next = append(next, "$ "+s.Command)
+			}
+			for _, e := range s.Env {
+				next = append(next, e.Name+"="+e.Value)
+			}
 		}
 	}
-	if len(next) > 0 {
-		app.Notef("Next:\n%s\n", strings.Join(next, "\n"))
+	if len(next) == 0 {
+		return
 	}
-	return nil
+	var b strings.Builder
+	b.WriteString("Next, for you or your agent:\n")
+	n := 0
+	for _, line := range next {
+		if strings.HasPrefix(line, "$ ") || strings.Contains(line, "=") && !strings.Contains(line, " ") {
+			fmt.Fprintf(&b, "     %s\n", line)
+			continue
+		}
+		n++
+		fmt.Fprintf(&b, "  %d. %s\n", n, line)
+	}
+	app.Notef("%s", b.String())
+}
+
+// keyStep is the compose plan's "put the ingestion key in .env" step.
+func keyStep(s instrument.Step) bool {
+	return s.Kind == instrument.StepSetEnv && s.Service == instrument.CollectorName
+}
+
+// useAppStep is a plan's "use the app" step: no command, no env.
+func useAppStep(s instrument.Step) bool {
+	return s.Kind == instrument.StepRun && s.Command == "" && len(s.Env) == 0
+}
+
+// regionOf is the configured region, for display.
+func regionOf(app *App) string {
+	if v, ok := app.Config.Get("region"); ok {
+		return v.Val
+	}
+	return ""
 }
 
 func short(sha string) string {
@@ -396,77 +605,113 @@ func instrumentEndpoint(app *App) (string, error) {
 	return ingestionEndpoint(app), nil
 }
 
-// planText is the plan for a terminal.
-func planText(p instrument.Plan) string {
+// planText is the plan for a terminal: one line saying what happens,
+// the files, the steps left for the user or their agent, and warnings.
+// The JSON form (--json) has everything.
+func planText(p instrument.Plan, region string) string {
 	var b strings.Builder
-	loc := p.Target.Location
-	if loc == "" {
-		loc = "(current context)"
+	dest := "Bronto"
+	if region != "" {
+		dest += " (" + region + ")"
 	}
-	fmt.Fprintf(&b, "Plan for %s %s: %s tier, message content %s, run id %s\n", p.Target.Kind, loc, p.Tier, map[bool]string{true: "on", false: "off"}[p.CaptureContent], p.RunID)
-	fmt.Fprintf(&b, "Exports to %s over OTLP/HTTP; the key comes from %s.\n", p.Export.Endpoint, p.Export.KeyEnv)
-	found := make([]string, 0, len(p.Detection.Components)+len(p.Detection.Services))
-	for _, c := range p.Detection.Components {
-		found = append(found, c.Name)
+	fmt.Fprintf(&b, "Plan: %s → %s\n", planHeadline(p), dest)
+	dir := ""
+	if p.Target.Kind == instrument.KindCompose {
+		dir = filepath.Dir(p.Target.Location)
 	}
-	for _, s := range p.Detection.Services {
-		names := []string{}
-		for _, c := range s.Components {
-			names = append(names, c.Name)
-		}
-		svc := s.Name
-		if s.Namespace != "" {
-			svc = s.Namespace + "/" + s.Name
-		}
-		if len(names) > 0 {
-			svc += " (" + strings.Join(names, ", ") + ")"
-		}
-		found = append(found, svc)
+	width := 0
+	for _, fc := range p.Files {
+		width = max(width, len(displayPath(filepath.Join(dir, fc.Path))))
 	}
-	if len(found) > 0 {
-		label := "Found"
-		if len(p.Detection.Services) > 0 {
-			label = "Services"
-		}
-		fmt.Fprintf(&b, "%s: %s\n", label, strings.Join(found, ", "))
+	for _, fc := range p.Files {
+		fmt.Fprintf(&b, "  %-6s  %-*s  %s\n", fc.Action, width, displayPath(filepath.Join(dir, fc.Path)), fc.Summary)
 	}
-	b.WriteString("\nSteps:\n")
-	for i, s := range p.Steps {
-		who := "you or your agent"
-		if s.Automated {
-			who = "bronto"
+	keySet := p.Target.Kind == instrument.KindCompose && ingestKeyAvailable(dir)
+	n := 0
+	for _, s := range p.Steps {
+		if s.Automated || useAppStep(s) || keySet && keyStep(s) {
+			continue
 		}
-		fmt.Fprintf(&b, "  %d. [%s, %s] %s\n", i+1, s.Tier, who, s.Summary)
+		if n == 0 {
+			b.WriteString("  For you or your agent:\n")
+		}
+		n++
+		fmt.Fprintf(&b, "    %d. %s\n", n, s.Summary)
 		if s.Playbook != "" {
-			fmt.Fprintf(&b, "     playbook: %s\n", s.Playbook)
-		}
-		if len(s.Files) > 0 {
-			fmt.Fprintf(&b, "     files: %s\n", strings.Join(s.Files, ", "))
+			fmt.Fprintf(&b, "       playbook %s, in %s\n", s.Playbook, strings.Join(s.Files, ", "))
 		}
 		if s.Command != "" {
-			fmt.Fprintf(&b, "     $ %s\n", s.Command)
+			fmt.Fprintf(&b, "       $ %s\n", s.Command)
 		}
 		for _, e := range s.Env {
-			fmt.Fprintf(&b, "     %s=%s\n", e.Name, e.Value)
+			fmt.Fprintf(&b, "       %s=%s\n", e.Name, e.Value)
 		}
-	}
-	if len(p.Files) > 0 {
-		b.WriteString("\nFiles:\n")
-		dir := ""
-		if p.Target.Kind == instrument.KindCompose {
-			dir = filepath.Dir(p.Target.Location)
-		}
-		for _, fc := range p.Files {
-			fmt.Fprintf(&b, "  %s %s: %s\n", fc.Action, filepath.Join(dir, fc.Path), fc.Summary)
-		}
-		b.WriteString("  (contents: --json, or -o json --jq '.files[].content')\n")
 	}
 	for _, w := range p.Warnings {
-		fmt.Fprintf(&b, "\nWarning: %s", w)
+		fmt.Fprintf(&b, "  ! %s\n", w)
 	}
-	if len(p.Warnings) > 0 {
-		b.WriteString("\n")
-	}
-	fmt.Fprintf(&b, "\nThen check: %s", p.Verify.Command)
+	fmt.Fprintf(&b, "  Message content %s · %s tier · the full plan: --dry-run --json", onOffText(p.CaptureContent), p.Tier)
 	return b.String()
+}
+
+// planHeadline says in a few words what a plan sets up.
+func planHeadline(p instrument.Plan) string {
+	full := []string{}
+	for _, s := range p.Steps {
+		if s.Kind == instrument.StepAgentEdit && s.Service != "" && !contains(full, s.Service) {
+			full = append(full, s.Service)
+		}
+	}
+	obi := []string{}
+	for _, s := range p.Verify.Services {
+		if !contains(full, s) {
+			obi = append(obi, s)
+		}
+	}
+	svcs := strings.Join(obi, ", ")
+	switch p.Target.Kind {
+	case instrument.KindCompose:
+		h := "collector"
+		shared := false
+		for _, fc := range p.Files {
+			shared = shared || strings.Contains(fc.Content, "\n  "+instrument.OBIName+":")
+		}
+		switch {
+		case shared:
+			h = "shared OBI for " + svcs + " + collector"
+		case svcs != "":
+			h = "OBI sidecar for " + svcs + " + collector"
+		}
+		if len(full) > 0 {
+			h += "; code changes (full tier) for " + strings.Join(full, ", ")
+		}
+		return h
+	case instrument.KindCluster:
+		where := "the current context"
+		if p.Target.Location != "" {
+			where = p.Target.Location
+		}
+		return "OBI DaemonSet + collector in " + where
+	}
+	svc := p.Export.ServiceName
+	if p.Tier == instrument.TierFull {
+		comps := []string{}
+		for _, c := range p.Detection.Components {
+			if c.Category == "agent-framework" || c.Category == "llm-client" {
+				comps = append(comps, c.Name)
+			}
+		}
+		if len(comps) == 0 {
+			return "instrument " + svc + " in code"
+		}
+		return "instrument " + svc + " in code (" + strings.Join(comps, ", ") + ")"
+	}
+	return "export " + svc + "'s telemetry"
+}
+
+func onOffText(b bool) string {
+	if b {
+		return "on"
+	}
+	return "off"
 }

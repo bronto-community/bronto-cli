@@ -27,9 +27,14 @@ func (e *StatusExit) Error() string { return fmt.Sprintf("status %s (exit %d)", 
 
 // checkOptions is setup verify's check mode: what telemetry to look for.
 type checkOptions struct {
-	service, runID, since string
-	expect                []string
-	wait                  time.Duration
+	services     []string
+	runID, since string
+	expect       []string
+	wait         time.Duration
+	// from replaces since when set: the last setup's time.
+	from time.Time
+	// target labels the report: what the last setup instrumented.
+	target string
 }
 
 // brontoQuerier implements instrument.Querier over the search API.
@@ -37,12 +42,21 @@ type brontoQuerier struct {
 	app    *App
 	client *bronto.Client
 	time   timerange.Spec
-	ds     []datasetInfo // loaded on the first log count
+	// from, when set, replaces time: from then until now, at each search.
+	from time.Time
+	ds   []datasetInfo // loaded on the first log count
+}
+
+func (q *brontoQuerier) span() timerange.Spec {
+	if q.from.IsZero() {
+		return q.time
+	}
+	return timerange.Spec{FromTs: q.from.UnixMilli(), ToTs: timeNow().UnixMilli()}
 }
 
 func (q *brontoQuerier) CountSpans(ctx context.Context, where string) (int, error) {
 	resp, err := q.client.Search(ctx, bronto.SearchRequest{
-		FromExpr: traces.FromExpr, Time: q.time, Select: []string{"count(*)"}, Where: where,
+		FromExpr: traces.FromExpr, Time: q.span(), Select: []string{"count(*)"}, Where: where,
 	})
 	if err != nil {
 		return 0, err
@@ -55,7 +69,7 @@ func (q *brontoQuerier) CountSpans(ctx context.Context, where string) (int, erro
 func (q *brontoQuerier) Spans(ctx context.Context, where string, fields []string, limit int) ([]map[string]any, error) {
 	mrf := true
 	resp, err := q.client.Search(ctx, bronto.SearchRequest{
-		FromExpr: traces.FromExpr, Time: q.time, Select: fields,
+		FromExpr: traces.FromExpr, Time: q.span(), Select: fields,
 		Where: where, Limit: limit, MostRecentFirst: &mrf,
 	})
 	if err != nil {
@@ -84,7 +98,7 @@ func (q *brontoQuerier) CountLogs(ctx context.Context, service, where string) (i
 	if len(ids) == 0 {
 		return 0, nil
 	}
-	resp, err := q.client.Search(ctx, bronto.SearchRequest{From: ids, Time: q.time, Select: []string{"count(*)"}, Where: where})
+	resp, err := q.client.Search(ctx, bronto.SearchRequest{From: ids, Time: q.span(), Select: []string{"count(*)"}, Where: where})
 	if err != nil {
 		return 0, err
 	}
@@ -114,23 +128,28 @@ func countFrom(resp *bronto.SearchResponse) int {
 // runCheck is setup verify's check mode: query, poll until --wait if
 // there's no data yet, print the report, exit 0/1/2.
 func runCheck(ctx context.Context, app *App, o checkOptions) error {
-	spec, err := timerange.Resolve(o.since, "", "", nil)
-	if err != nil {
-		return err
+	q := &brontoQuerier{app: app, client: bronto.NewClient(app.HTTPClient, app.Config.BaseURL()), from: o.from}
+	label := "since " + o.from.Local().Format("Jan 2 15:04")
+	if o.from.IsZero() {
+		spec, err := timerange.Resolve(o.since, "", "", nil)
+		if err != nil {
+			return err
+		}
+		q.time = spec
+		label = spec.TimeRange
+		if label == "" {
+			label = "the last " + o.since
+		}
 	}
-	q := &brontoQuerier{app: app, client: bronto.NewClient(app.HTTPClient, app.Config.BaseURL()), time: spec}
-	req := instrument.CheckRequest{Service: o.service, RunID: o.runID, Expect: o.expect}
+	req := instrument.CheckRequest{Services: o.services, RunID: o.runID, Expect: o.expect}
 	for _, e := range o.expect {
 		if e == "no-content" {
 			req.NoFields = []string{"gen_ai.input.messages", "gen_ai.output.messages"}
 		}
 	}
-	label := spec.TimeRange
-	if label == "" {
-		label = "the last " + o.since
-	}
 	deadline := time.Now().Add(o.wait)
 	var rep instrument.Report
+	var err error
 	for {
 		rep, err = instrument.RunChecks(ctx, q, req, label)
 		if err != nil {
@@ -145,6 +164,7 @@ func runCheck(ctx context.Context, app *App, o checkOptions) error {
 		case <-time.After(verifyPoll):
 		}
 	}
+	rep.Target = o.target
 	if err := onboardingOutput(app, rep, reportText(rep)); err != nil {
 		return err
 	}
@@ -157,8 +177,14 @@ func runCheck(ctx context.Context, app *App, o checkOptions) error {
 func reportText(r instrument.Report) string {
 	var b strings.Builder
 	who := []string{}
+	if r.Target != "" {
+		who = append(who, r.Target)
+	}
 	if r.Service != "" {
 		who = append(who, "service "+r.Service)
+	}
+	if len(r.ExpectedServices) > 0 {
+		who = append(who, "services "+strings.Join(r.ExpectedServices, ", "))
 	}
 	if r.RunID != "" {
 		who = append(who, "run "+r.RunID)

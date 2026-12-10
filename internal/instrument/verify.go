@@ -74,9 +74,11 @@ const (
 
 // CheckRequest is what to check.
 type CheckRequest struct {
-	Service string
-	RunID   string
-	Expect  []string // genai
+	// Services are the service.name values to check (empty: any). With
+	// more than one, each also gets a required service:<name> check.
+	Services []string
+	RunID    string
+	Expect   []string // genai
 	// NoFields must be absent (content capture off), e.g. gen_ai.input.messages.
 	NoFields []string
 }
@@ -94,13 +96,18 @@ type Check struct {
 
 // Report is bronto setup verify's check-mode output.
 type Report struct {
-	Status   Health   `json:"status"`
-	ExitCode int      `json:"exit_code"`
-	Service  string   `json:"service,omitempty"`
-	RunID    string   `json:"run_id,omitempty"`
-	Since    string   `json:"since"`
-	Services []string `json:"services"`
-	Checks   []Check  `json:"checks"`
+	Status   Health `json:"status"`
+	ExitCode int    `json:"exit_code"`
+	// Target is what the last bronto setup instrumented, when verify
+	// checks that ("compose /path/compose.yaml").
+	Target  string `json:"target,omitempty"`
+	Service string `json:"service,omitempty"` // with exactly one service
+	// ExpectedServices: with more than one service, those checked.
+	ExpectedServices []string `json:"expected_services,omitempty"`
+	RunID            string   `json:"run_id,omitempty"`
+	Since            string   `json:"since"`
+	Services         []string `json:"services"`
+	Checks           []Check  `json:"checks"`
 }
 
 func quote(v string) string { return "'" + strings.ReplaceAll(v, "'", "''") + "'" }
@@ -119,11 +126,20 @@ func and(clauses ...string) string {
 // matches no span attribute (checked live 2026-12-10); IS NOT NULL does.
 func hasAttr(key string) string { return "Span:" + key + " IS NOT NULL" }
 
-// BaseWhere is the span filter for a service and/or a run id.
-func BaseWhere(service, runID string) string {
+// BaseWhere is the span filter for services (any of them) and/or a run
+// id.
+func BaseWhere(services []string, runID string) string {
 	var svc, run string
-	if service != "" {
-		svc = "Resource:service.name = " + quote(service)
+	switch len(services) {
+	case 0:
+	case 1:
+		svc = "Resource:service.name = " + quote(services[0])
+	default:
+		parts := make([]string, 0, len(services))
+		for _, s := range services {
+			parts = append(parts, "Resource:service.name = "+quote(s))
+		}
+		svc = "(" + strings.Join(parts, " OR ") + ")"
 	}
 	if runID != "" {
 		run = "Resource:" + RunIDAttribute + " = " + quote(runID)
@@ -136,13 +152,13 @@ func noDataFix(r CheckRequest) string {
 	parts := []string{
 		"Make sure the service ran after the change and exports OTLP/HTTP (" + Protocol + ") to the region's ingestion endpoint with the " + HeaderAPIKey + " header.",
 	}
-	if r.Service != "" {
-		parts = append(parts, "Check that OTEL_SERVICE_NAME is "+r.Service+".")
+	if len(r.Services) > 0 {
+		parts = append(parts, "Check that the service.name (OTEL_SERVICE_NAME, or the compose service OBI names it after) is "+strings.Join(r.Services, " or ")+".")
 	}
 	if r.RunID != "" {
 		parts = append(parts, "Check that the run set OTEL_RESOURCE_ATTRIBUTES="+RunIDAttribute+"="+r.RunID+" (for baseline runs: start the collector with "+RunIDEnv+"="+r.RunID+" for the smoke run).")
 	}
-	parts = append(parts, "Spans can take a minute to become searchable: rerun with --wait 2m.")
+	parts = append(parts, "Spans can take a minute to become searchable, and only calls made after the change are recorded: use the app, then rerun with --wait 2m.")
 	return strings.Join(parts, " ")
 }
 
@@ -155,8 +171,13 @@ func noDataFix(r CheckRequest) string {
 // other datasets, cost a dataset listing and a count per service that has
 // a log dataset.
 func RunChecks(ctx context.Context, q Querier, r CheckRequest, since string) (Report, error) {
-	rep := Report{Service: r.Service, RunID: r.RunID, Since: since, Services: []string{}, Checks: []Check{}}
-	base := BaseWhere(r.Service, r.RunID)
+	rep := Report{RunID: r.RunID, Since: since, Services: []string{}, Checks: []Check{}}
+	if len(r.Services) == 1 {
+		rep.Service = r.Services[0]
+	} else if len(r.Services) > 1 {
+		rep.ExpectedServices = append([]string{}, r.Services...)
+	}
+	base := BaseWhere(r.Services, r.RunID)
 	fields := make([]string, 0, 7+len(r.NoFields))
 	fields = append(fields, fieldService, fieldName, fieldOperation, fieldRequestModel, fieldResponseModel, fieldInputTokens, fieldOutputTokens)
 	for _, f := range r.NoFields {
@@ -220,6 +241,17 @@ func RunChecks(ctx context.Context, q Querier, r CheckRequest, since string) (Re
 		rep.Checks = append(rep.Checks, c)
 	}
 
+	if len(r.Services) > 1 {
+		seen := rows // genai is rows itself unless the read was capped
+		if n >= SpanLimit {
+			seen = append(append([]map[string]any{}, rows...), genai...)
+		}
+		cs, err := serviceChecks(ctx, q, r, seen, n >= SpanLimit)
+		if err != nil {
+			return rep, err
+		}
+		rep.Checks = append(rep.Checks, cs...)
+	}
 	for _, e := range r.Expect {
 		if e == "genai" {
 			rep.Checks = append(rep.Checks, genAIChecks(genai, base)...)
@@ -245,6 +277,43 @@ func RunChecks(ctx context.Context, q Querier, r CheckRequest, since string) (Re
 	}
 	rep.finish(status)
 	return rep, nil
+}
+
+// serviceChecks are the per-service checks when several services are
+// expected: each must have sent spans (with --expect genai, a chat span).
+// When the span read was capped, a service missing from it is counted.
+func serviceChecks(ctx context.Context, q Querier, r CheckRequest, rows []map[string]any, capped bool) ([]Check, error) {
+	genai := wantsGenAI(r)
+	out := make([]Check, 0, len(r.Services))
+	for _, svc := range r.Services {
+		mine := func(row map[string]any) bool { return value(row, fieldService) == svc }
+		where := BaseWhere([]string{svc}, r.RunID)
+		n := countRows(rows, mine)
+		chat := countRows(rows, func(row map[string]any) bool { return mine(row) && value(row, fieldOperation) == "chat" })
+		if n == 0 && capped {
+			var err error
+			if n, err = q.CountSpans(ctx, where); err != nil {
+				return nil, err
+			}
+		}
+		c := Check{Check: "service:" + svc, Required: true, Count: &n, Query: where}
+		switch {
+		case n == 0:
+			c.Detail = "no spans yet"
+			c.Fix = "Use this service so it calls an LLM, then rerun. If it did, check that its instrumentation is running (for OBI: docker compose ps, or the bronto-obi pods)."
+		case genai && chat == 0 && !capped:
+			c.Detail = plural(n, "span") + ", no chat span yet"
+			c.Fix = "Make a request that reaches an LLM through this service, then rerun."
+		default:
+			c.OK = true
+			c.Detail = plural(n, "span")
+			if chat > 0 {
+				c.Detail += ", " + plural(chat, "chat span")
+			}
+		}
+		out = append(out, c)
+	}
+	return out, nil
 }
 
 func wantsGenAI(r CheckRequest) bool {

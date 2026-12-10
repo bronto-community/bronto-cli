@@ -1,8 +1,9 @@
-# Three uninstrumented agent apps (no OpenTelemetry code) and a mock LLM.
-# `bronto setup compose` adds zero-code instrumentation to this file.
+# Three uninstrumented agent apps (no OpenTelemetry code), a mock LLM, and
+# a traffic loop that uses the apps. `bronto setup compose` adds zero-code
+# instrumentation to this file, starts the stack and shows each app's first
+# GenAI call:
 #
-#   docker compose up -d --build
-#   ./smoke.sh            # one conversation per app
+#   bronto setup compose
 #
 # The compose service names double as service.name in Bronto, hence the
 # cli-test-instrument- prefix (test-org rule).
@@ -55,6 +56,24 @@ services:
     ports:
       - "18003:8000"
     depends_on: [mock-llm]
+
+  # Uses the apps like a person would: one conversation with each, every
+  # TRAFFIC_INTERVAL seconds (default 10). Plain curl, no AI SDK, so it
+  # gets no OBI.
+  traffic:
+    image: curlimages/curl:8.11.1
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        while true; do
+          for app in cli-test-instrument-pydantic-ai cli-test-instrument-langgraph cli-test-instrument-vercel-ai-sdk; do
+            curl -fsS -m 60 -o /dev/null -X POST "http://$$app:8000/run" || echo "traffic: $$app didn't answer"
+          done
+          sleep "$${TRAFFIC_INTERVAL:-10}"
+        done
+    environment:
+      TRAFFIC_INTERVAL: ${TRAFFIC_INTERVAL:-10}
+    depends_on: [cli-test-instrument-pydantic-ai, cli-test-instrument-langgraph, cli-test-instrument-vercel-ai-sdk]
 
   bronto-obi-cli-test-instrument-langgraph: # added by bronto setup compose
     image: otel/ebpf-instrument:v1.0.0
@@ -124,5 +143,4 @@ services:
       - ./bronto/collector.yaml:/etc/otelcol-contrib/config.yaml:ro
     environment:
       BRONTO_INGEST_KEY: ${BRONTO_INGEST_KEY:?set BRONTO_INGEST_KEY (shell or .env) to a Bronto ingestion key}
-      BRONTO_INSTRUMENT_RUN_ID: ${BRONTO_INSTRUMENT_RUN_ID:-}
     restart: unless-stopped

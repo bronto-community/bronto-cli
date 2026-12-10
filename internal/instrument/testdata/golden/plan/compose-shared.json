@@ -1,6 +1,5 @@
 {
   "schema_version": "bronto.instrument.plan/v1alpha1",
-  "run_id": "run-20261210120000-abcd1234",
   "target": {
     "kind": "compose",
     "location": "testdata/compose/docker-compose.yml"
@@ -15,7 +14,6 @@
       "x-bronto-api-key": "${BRONTO_INGEST_KEY}"
     },
     "key_env": "BRONTO_INGEST_KEY",
-    "run_id": "run-20261210120000-abcd1234",
     "capture_content": false,
     "env": [
       {
@@ -135,56 +133,52 @@
       "id": "03-run",
       "kind": "run",
       "tier": "baseline",
-      "summary": "Start the stack with the run id set, so the collector tags this run; then make one request that reaches an LLM",
-      "env": [
-        {
-          "name": "BRONTO_INSTRUMENT_RUN_ID",
-          "value": "run-20261210120000-abcd1234"
-        }
-      ],
-      "command": "BRONTO_INSTRUMENT_RUN_ID=run-20261210120000-abcd1234 docker compose -f docker-compose.yml up -d",
-      "automated": false
-    },
-    {
-      "id": "04-verify",
-      "kind": "verify",
-      "tier": "baseline",
-      "summary": "Check that GenAI spans arrived in Bronto, tagged with this run id",
-      "command": "bronto setup verify --run run-20261210120000-abcd1234 --expect genai",
+      "summary": "Start the stack (bronto setup compose offers to, unless --no-up)",
+      "command": "docker compose -f docker-compose.yml up -d",
       "automated": true
     },
     {
-      "id": "05-run",
+      "id": "04-run",
       "kind": "run",
       "tier": "baseline",
-      "summary": "Recreate the collector without BRONTO_INSTRUMENT_RUN_ID, so later telemetry isn't tagged with the run id",
-      "command": "docker compose -f docker-compose.yml up -d",
+      "summary": "Use the app: make requests that reach an LLM",
       "automated": false
+    },
+    {
+      "id": "05-verify",
+      "kind": "verify",
+      "tier": "baseline",
+      "summary": "Wait for each service's first GenAI spans in Bronto",
+      "command": "bronto setup verify --service agent,api --expect genai",
+      "automated": true
     }
   ],
   "files": [
     {
       "path": "docker-compose.yml",
       "action": "modify",
-      "summary": "Add services bronto-obi (OBI, GenAI capture on; privileged, in the host's PID namespace, and mounts the Docker socket) and bronto-collector (exports to Bronto); the rest of the file is unchanged",
-      "content": "# A small stack: an agent built from local code, an API that calls OpenAI, and redis.\nservices:\n  agent:\n    build:\n      context: ./agent\n    ports:\n      - \"8000:8000\"\n    environment:\n      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}\n  api:\n    image: ghcr.io/example/api:1.4\n    ports:\n      - \"127.0.0.1:8080:9000/tcp\"\n    environment:\n      - OPENAI_API_KEY=${OPENAI_API_KEY}\n      - LOG_LEVEL=info\n  redis:\n    image: redis:7\n    expose:\n      - 6379\n\n  bronto-obi: # added by bronto setup compose\n    image: otel/ebpf-instrument:v1.0.0\n    pid: host\n    privileged: true\n    volumes:\n      - ./bronto/obi.yaml:/etc/obi/obi.yaml:ro\n      - /var/run/docker.sock:/var/run/docker.sock:ro\n    environment:\n      OTEL_EBPF_CONFIG_PATH: /etc/obi/obi.yaml\n    depends_on:\n      - bronto-collector\n    restart: unless-stopped\n\n  bronto-collector: # added by bronto setup compose\n    image: otel/opentelemetry-collector-contrib:0.166.0\n    command:\n      - --config=/etc/otelcol-contrib/config.yaml\n    volumes:\n      - ./bronto/collector.yaml:/etc/otelcol-contrib/config.yaml:ro\n    environment:\n      BRONTO_INGEST_KEY: ${BRONTO_INGEST_KEY:?set BRONTO_INGEST_KEY (shell or .env) to a Bronto ingestion key}\n      BRONTO_INSTRUMENT_RUN_ID: ${BRONTO_INSTRUMENT_RUN_ID:-}\n    restart: unless-stopped\n"
+      "summary": "add bronto-obi (privileged, host PID namespace, mounts the Docker socket) and bronto-collector",
+      "content": "# A small stack: an agent built from local code, an API that calls OpenAI, and redis.\nservices:\n  agent:\n    build:\n      context: ./agent\n    ports:\n      - \"8000:8000\"\n    environment:\n      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}\n  api:\n    image: ghcr.io/example/api:1.4\n    ports:\n      - \"127.0.0.1:8080:9000/tcp\"\n    environment:\n      - OPENAI_API_KEY=${OPENAI_API_KEY}\n      - LOG_LEVEL=info\n  redis:\n    image: redis:7\n    expose:\n      - 6379\n\n  bronto-obi: # added by bronto setup compose\n    image: otel/ebpf-instrument:v1.0.0\n    pid: host\n    privileged: true\n    volumes:\n      - ./bronto/obi.yaml:/etc/obi/obi.yaml:ro\n      - /var/run/docker.sock:/var/run/docker.sock:ro\n    environment:\n      OTEL_EBPF_CONFIG_PATH: /etc/obi/obi.yaml\n    depends_on:\n      - bronto-collector\n    restart: unless-stopped\n\n  bronto-collector: # added by bronto setup compose\n    image: otel/opentelemetry-collector-contrib:0.166.0\n    command:\n      - --config=/etc/otelcol-contrib/config.yaml\n    volumes:\n      - ./bronto/collector.yaml:/etc/otelcol-contrib/config.yaml:ro\n    environment:\n      BRONTO_INGEST_KEY: ${BRONTO_INGEST_KEY:?set BRONTO_INGEST_KEY (shell or .env) to a Bronto ingestion key}\n    restart: unless-stopped\n"
     },
     {
       "path": "bronto/obi.yaml",
       "action": "create",
-      "summary": "OBI configuration: instruments the containers of agent, api, redis",
+      "summary": "OBI configuration (GenAI capture on): the containers of agent, api, redis",
       "content": "# OBI configuration, generated by bronto setup. GenAI capture on; message content off.\ndiscovery:\n  instrument:\n    - container_name: '*-agent-[0-9]*'\n    - container_name: '*-api-[0-9]*'\n    - container_name: '*-redis-[0-9]*'\notel_traces_export:\n  endpoint: http://bronto-collector:4318\n  protocol: http/protobuf\n  instrumentations:\n    - http\n    - grpc\n    - sql\n    - redis\n    - kafka\n    - genai\notel_metrics_export:\n  endpoint: http://bronto-collector:4318\n  protocol: http/protobuf\n  instrumentations:\n    - '*'\nebpf:\n  context_propagation: all\n  buffer_sizes:\n    http: 65536\n  payload_extraction:\n    http:\n      genai:\n        anthropic:\n          enabled: true\n        bedrock:\n          enabled: true\n        gemini:\n          enabled: true\n        mcp:\n          enabled: true\n        ollama:\n          enabled: true\n        openai:\n          enabled: true\n        openai_compatible:\n          enabled: true\n        qwen:\n          enabled: true\n"
     },
     {
       "path": "bronto/collector.yaml",
       "action": "create",
-      "summary": "Collector configuration",
-      "content": "# OpenTelemetry Collector (contrib) configuration, generated by bronto setup. Exports OTLP/HTTP to Bronto; the key comes from BRONTO_INGEST_KEY.\nreceivers:\n  otlp:\n    protocols:\n      grpc:\n        endpoint: 0.0.0.0:4317\n      http:\n        endpoint: 0.0.0.0:4318\nprocessors:\n  transform/bronto_run_id:\n    error_mode: ignore\n    trace_statements:\n      - set(resource.attributes[\"bronto.instrument.run_id\"], \"${env:BRONTO_INSTRUMENT_RUN_ID:-}\") where \"${env:BRONTO_INSTRUMENT_RUN_ID:-}\" != \"\"\n    metric_statements:\n      - set(resource.attributes[\"bronto.instrument.run_id\"], \"${env:BRONTO_INSTRUMENT_RUN_ID:-}\") where \"${env:BRONTO_INSTRUMENT_RUN_ID:-}\" != \"\"\n    log_statements:\n      - set(resource.attributes[\"bronto.instrument.run_id\"], \"${env:BRONTO_INSTRUMENT_RUN_ID:-}\") where \"${env:BRONTO_INSTRUMENT_RUN_ID:-}\" != \"\"\n  cumulative_to_delta: {}\n  batch: {}\nexporters:\n  otlp_http/bronto:\n    endpoint: https://ingestion.eu.bronto.io\n    headers:\n      x-bronto-api-key: ${env:BRONTO_INGEST_KEY}\nservice:\n  pipelines:\n    traces:\n      receivers:\n        - otlp\n      processors:\n        - transform/bronto_run_id\n        - batch\n      exporters:\n        - otlp_http/bronto\n    metrics:\n      receivers:\n        - otlp\n      processors:\n        - transform/bronto_run_id\n        - cumulative_to_delta\n        - batch\n      exporters:\n        - otlp_http/bronto\n    logs:\n      receivers:\n        - otlp\n      processors:\n        - transform/bronto_run_id\n        - batch\n      exporters:\n        - otlp_http/bronto\n"
+      "summary": "collector configuration (exports to Bronto)",
+      "content": "# OpenTelemetry Collector (contrib) configuration, generated by bronto setup. Exports OTLP/HTTP to Bronto; the key comes from BRONTO_INGEST_KEY.\nreceivers:\n  otlp:\n    protocols:\n      grpc:\n        endpoint: 0.0.0.0:4317\n      http:\n        endpoint: 0.0.0.0:4318\nprocessors:\n  cumulative_to_delta: {}\n  batch: {}\nexporters:\n  otlp_http/bronto:\n    endpoint: https://ingestion.eu.bronto.io\n    headers:\n      x-bronto-api-key: ${env:BRONTO_INGEST_KEY}\nservice:\n  pipelines:\n    traces:\n      receivers:\n        - otlp\n      processors:\n        - batch\n      exporters:\n        - otlp_http/bronto\n    metrics:\n      receivers:\n        - otlp\n      processors:\n        - cumulative_to_delta\n        - batch\n      exporters:\n        - otlp_http/bronto\n    logs:\n      receivers:\n        - otlp\n      processors:\n        - batch\n      exporters:\n        - otlp_http/bronto\n"
     }
   ],
   "verify": {
-    "command": "bronto setup verify --run run-20261210120000-abcd1234 --expect genai",
-    "run_id": "run-20261210120000-abcd1234",
+    "command": "bronto setup verify --service agent,api --expect genai",
+    "services": [
+      "agent",
+      "api"
+    ],
     "expect": [
       "traces",
       "genai"

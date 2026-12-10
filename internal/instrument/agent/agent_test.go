@@ -3,6 +3,9 @@ package agent
 import (
 	"bytes"
 	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -94,15 +97,15 @@ func TestBuildPromptSkipsMissingPlaybook(t *testing.T) {
 }
 
 func TestClaudeArgs(t *testing.T) {
-	args := ClaudeArgs(ClaudeOptions{Smoke: "./smoke.sh", MaxTurns: 30, MaxBudgetUSD: 2.5, Model: "sonnet"})
+	args := ClaudeArgs(ClaudeOptions{Dir: "/private/tmp/app", Smoke: "./smoke.sh", MaxTurns: 30, MaxBudgetUSD: 2.5, Model: "sonnet"})
 	joined := strings.Join(args, " ")
 	for _, want := range []string{
 		"-p --output-format stream-json --verbose",
 		"--permission-mode dontAsk",
 		"--setting-sources  ",
 		"--strict-mcp-config",
-		"--allowedTools Edit(./**)",
-		"--allowedTools Write(./**)",
+		"--allowedTools Edit(//private/tmp/app/**)",
+		"--allowedTools Write(//private/tmp/app/**)",
 		"--allowedTools Bash(./smoke.sh)",
 		"--allowedTools Bash(./smoke.sh:*)",
 		"--disallowedTools WebFetch",
@@ -145,10 +148,10 @@ not json
 		t.Fatal(err)
 	}
 	want := Result{Subtype: "success", Turns: 7, CostUSD: 0.42, InputTokens: 10, OutputTokens: 20, CacheReadTokens: 30, CacheCreateTokens: 40, PermissionDenials: 1, Summary: "done", ToolCalls: 2}
-	if res != want {
+	if !reflect.DeepEqual(res, want) {
 		t.Errorf("result = %+v, want %+v", res, want)
 	}
-	if got := progress.String(); got != "  agent: Edit /w/main.py\n  agent: Bash ./smoke.sh\n" {
+	if got := progress.String(); got != "  agent: tries Edit /w/main.py\n  agent: tries Bash ./smoke.sh\n" {
 		t.Errorf("progress = %q", got)
 	}
 	if _, err := ParseStream(strings.NewReader(`{"type":"system"}`), nil); err == nil {
@@ -160,5 +163,88 @@ func TestAgentEnv(t *testing.T) {
 	got := AgentEnv([]string{"PATH=/bin", "BRONTO_API_KEY=k", "BRONTO_INGEST_KEY=i", "BRONTO_IT_MGMT_KEY=m", "OTEL_EXPORTER_OTLP_ENDPOINT=x", "ANTHROPIC_API_KEY=a", "HOME=/h"})
 	if want := []string{"PATH=/bin", "ANTHROPIC_API_KEY=a", "HOME=/h"}; !slices.Equal(got, want) {
 		t.Errorf("AgentEnv = %v, want %v", got, want)
+	}
+}
+
+func TestEditRulesUseResolvedPath(t *testing.T) {
+	root := t.TempDir()
+	real := filepath.Join(root, "real")
+	if err := os.Mkdir(real, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skip("symlinks unavailable:", err)
+	}
+	dir, err := ResolveDir(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, _ := filepath.EvalSymlinks(real)
+	if dir != want {
+		t.Fatalf("ResolveDir = %q, want %q", dir, want)
+	}
+	tools := AllowedTools(dir, "./smoke.sh")
+	for _, w := range []string{"Edit(/" + want + "/**)", "Write(/" + want + "/**)"} {
+		if !slices.Contains(tools, w) {
+			t.Errorf("tools lack %q: %v", w, tools)
+		}
+		if !strings.HasPrefix(w, "Edit(//") && !strings.HasPrefix(w, "Write(//") {
+			t.Errorf("rule %q lacks the // anchor", w)
+		}
+	}
+	for _, bad := range tools {
+		if strings.Contains(bad, "./**") || strings.Contains(bad, root+"/link") {
+			t.Errorf("rule %q is relative or unresolved", bad)
+		}
+	}
+}
+
+func TestParseStreamDenials(t *testing.T) {
+	stream := `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Write","input":{"file_path":"/private/tmp/app/otel.py"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","is_error":true,"content":"Claude requested permissions to write to /private/tmp/app/otel.py, but you haven't granted it yet."}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t2","name":"Edit","input":{"file_path":"/private/tmp/app/main.py"}}]}}
+{"type":"result","subtype":"success","is_error":false,"num_turns":3,"result":"I could not write files.","permission_denials":[{"tool_name":"Write","tool_use_id":"t1","tool_input":{"file_path":"/private/tmp/app/otel.py"}},{"tool_name":"Edit","tool_use_id":"t2","tool_input":{"file_path":"/private/tmp/app/main.py"}},{"tool_name":"WebFetch","tool_use_id":"t3","tool_input":{}}]}
+`
+	res, err := ParseStream(strings.NewReader(stream), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"Edit /private/tmp/app/main.py", "Write /private/tmp/app/otel.py"}
+	if !reflect.DeepEqual(res.DeniedEdits, want) {
+		t.Errorf("DeniedEdits = %v, want %v", res.DeniedEdits, want)
+	}
+	if res.PermissionDenials != 3 {
+		t.Errorf("PermissionDenials = %d, want 3", res.PermissionDenials)
+	}
+}
+
+func TestSnapshotChangedFiles(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, body string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("main.py", "a")
+	write("keep.py", "k")
+	write(".git/HEAD", "x")
+	before, err := Snapshot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ChangedFiles(before, before); len(got) != 0 {
+		t.Errorf("no change: got %v", got)
+	}
+	write("main.py", "b")
+	write("otel.py", "n")
+	write(".git/HEAD", "y")
+	after, _ := Snapshot(dir)
+	if got, want := ChangedFiles(before, after), []string{"main.py", "otel.py"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("ChangedFiles = %v, want %v", got, want)
 	}
 }

@@ -49,35 +49,57 @@ func newSetupVerifyCmd() *cobra.Command {
 	var check checkOptions
 	cmd := &cobra.Command{
 		Use:   "verify [agent]",
-		Short: "Check that telemetry reaches Bronto: an agent's test record, or a service's or run's spans",
+		Short: "Check that telemetry reaches Bronto: the last setup's services, an agent's test record, or a service's spans",
 		Long: "With an agent: reads the agent's telemetry settings the way the agent does, running its\n" +
 			"headers helper (which reads the key from the OS keychain), sends one OTLP log record with\n" +
 			"them, then searches Bronto until the record appears, and says which collection and dataset\n" +
 			"it landed in. It doesn't run the agent, so also check bronto setup status for settings\n" +
 			"elsewhere that may take precedence.\n\n" +
-			"With --service or --run (and no agent): checks the telemetry an instrumented service has\n" +
-			"already sent. --run matches the resource attribute bronto.instrument.run_id that bronto\n" +
-			"setup app, compose and cluster tag a smoke run with. --expect genai also checks for GenAI\n" +
-			"spans (invoke_agent, chat, execute_tool) and gen_ai.request.model and gen_ai.usage.*;\n" +
-			"--expect no-content checks that no message content arrived. Prints a report with a fix\n" +
-			"hint for each failed check and exits 0 when healthy, 1 when something needs attention and\n" +
-			"6 when no data has arrived yet (--wait polls until it does).",
-		Example: "  bronto setup verify claude-code\n  bronto setup verify codex --wait 5m\n" +
-			"  bronto setup verify --run run-20261210120000-abcd1234 --expect genai\n" +
+			"With no agent and no flags: checks the services the last bronto setup app, compose or\n" +
+			"cluster instrumented, for the telemetry they sent since then (GenAI spans included).\n" +
+			"With --service (repeatable, or comma-separated) or --run: checks those services' telemetry\n" +
+			"instead; --run matches the resource attribute bronto.instrument.run_id. --expect genai\n" +
+			"also checks for GenAI spans (invoke_agent, chat, execute_tool) and gen_ai.request.model\n" +
+			"and gen_ai.usage.*; --expect no-content checks that no message content arrived. Prints a\n" +
+			"report with a fix hint for each failed check and exits 0 when healthy, 1 when something\n" +
+			"needs attention and 6 when no data has arrived yet (--wait polls until it does).",
+		Example: "  bronto setup verify\n  bronto setup verify claude-code\n  bronto setup verify codex --wait 5m\n" +
+			"  bronto setup verify --service support-agent,research-agent --expect genai\n" +
 			"  bronto setup verify --service support-agent --since 1h -o json",
 		Args:      cobra.MaximumNArgs(1),
 		ValidArgs: []string{"claude-code", "codex"},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			checkMode := check.service != "" || check.runID != ""
+			checkMode := len(check.services) > 0 || check.runID != ""
+			if !checkMode && len(args) == 0 {
+				// The last setup's services, since it ran.
+				rec, err := readLastSetup()
+				if err != nil {
+					return clierr.New("config_parse_error", "can't read the last setup record: "+err.Error()).
+						WithHint("Pass --service <name>, or rerun bronto setup app, compose or cluster.")
+				}
+				if rec == nil {
+					return clierr.New("usage_invalid_args", "nothing to verify: no bronto setup app, compose or cluster has run here yet").
+						WithHint("Pass an agent (bronto setup verify claude-code), or --service <name>.")
+				}
+				checkMode = true
+				check.services, check.runID, check.target = rec.Services, rec.RunID, rec.label()
+				if !cmd.Flags().Changed("since") {
+					// Since the setup, but no more than a day back.
+					check.from = rec.AppliedAt.Add(-watchSkew)
+					if day := timeNow().Add(-24 * time.Hour); check.from.Before(day) {
+						check.from = day
+					}
+				}
+				if len(check.expect) == 0 {
+					check.expect = []string{"genai"}
+				}
+			}
 			switch {
 			case checkMode && len(args) == 1:
 				return clierr.New("usage_conflicting_flags", "pass an agent or --service/--run, not both").
 					WithHint("bronto setup verify <agent> checks an agent's settings; --service and --run check a service's telemetry.")
-			case !checkMode && len(args) == 0:
-				return clierr.New("usage_invalid_args", "nothing to verify").
-					WithHint("Pass an agent (bronto setup verify claude-code), or --service <name> or --run <id>.")
 			case !checkMode && (len(check.expect) > 0 || cmd.Flags().Changed("since")):
-				return clierr.New("usage_invalid_flags", "--expect and --since need --service or --run")
+				return clierr.New("usage_invalid_flags", "--expect and --since need --service or --run, or no agent")
 			}
 			if err := validateExpect(check.expect); err != nil {
 				return err
@@ -107,11 +129,11 @@ func newSetupVerifyCmd() *cobra.Command {
 			return runVerify(cmd.Context(), app, args[0], timeout)
 		},
 	}
-	cmd.Flags().DurationVar(&timeout, "wait", 2*time.Minute, "how long to wait for the record (with --service/--run: for any spans; default no wait) to be searchable")
-	cmd.Flags().StringVar(&check.service, "service", "", "check the telemetry of this service.name")
+	cmd.Flags().DurationVar(&timeout, "wait", 2*time.Minute, "how long to wait for the record (without an agent: for any spans; default no wait) to be searchable")
+	cmd.Flags().StringSliceVar(&check.services, "service", nil, "check the telemetry of this service.name; repeatable")
 	cmd.Flags().StringVar(&check.runID, "run", "", "check the telemetry tagged with this "+instrument.RunIDAttribute)
 	cmd.Flags().StringSliceVar(&check.expect, "expect", nil, "also check for: genai (GenAI spans and attributes), no-content (no message content); repeatable")
-	cmd.Flags().StringVar(&check.since, "since", "1h", "with --service/--run: how far back to look")
+	cmd.Flags().StringVar(&check.since, "since", "1h", "without an agent: how far back to look (default for the last setup: since it ran, at most a day)")
 	_ = cmd.RegisterFlagCompletionFunc("expect", cobra.FixedCompletions([]string{"genai", "no-content"}, cobra.ShellCompDirectiveNoFileComp))
 	return cmd
 }

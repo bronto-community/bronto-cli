@@ -40,5 +40,4 @@ services:
       - ./bronto/collector.yaml:/etc/otelcol-contrib/config.yaml:ro
     environment:
       BRONTO_INGEST_KEY: ${BRONTO_INGEST_KEY:?set BRONTO_INGEST_KEY (shell or .env) to a Bronto ingestion key}
-      BRONTO_INSTRUMENT_RUN_ID: ${BRONTO_INSTRUMENT_RUN_ID:-}
     restart: unless-stopped
