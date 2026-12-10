@@ -441,3 +441,45 @@ func TestHeadlessSignupFinishesWithTheStoredKey(t *testing.T) {
 		t.Error("the sign-up is still remembered once finished")
 	}
 }
+
+// Interrupted after the key was created and marked but before the profile
+// got it, a rerun stores the marked key and finishes: no new account or key.
+func TestHeadlessSignupFinishesWithAMarkedKey(t *testing.T) {
+	pool := &fakePool{}
+	keys := headlessEnv(t, pool)
+	pwAccount := signupPasswordAccount("default", "ada@example.com")
+	if _, err := secrets.Store(pwAccount, signupKeyStored(signupTestKey)); err != nil {
+		t.Fatal(err)
+	}
+	if _, stderr, err := runCLI(t, headlessArgs...); err != nil {
+		t.Fatalf("rerun: %v\n%s", err, stderr)
+	}
+	if stored, _, err := secrets.Get("default"); err != nil || stored != signupTestKey {
+		t.Fatalf("the profile didn't get the marked key: %v", err)
+	}
+	if len(pool.users) != 0 || len(pool.signInPw) != 0 || len(keys.created) != 0 {
+		t.Fatalf("sign-ups %d, sign-ins %d, keys %d", len(pool.users), len(pool.signInPw), len(keys.created))
+	}
+	if _, _, err := secrets.Get(pwAccount); err == nil {
+		t.Error("the sign-up is still remembered once finished")
+	}
+}
+
+// A lockout is also a NotAuthorizedException, but says nothing about whose
+// password it is: the password is kept for a rerun.
+func TestHeadlessSignupKeepsThePasswordOnALockout(t *testing.T) {
+	pool := &fakePool{
+		signUpErr: &auth.CognitoError{Type: "UsernameExistsException"},
+		signIns:   []error{&auth.CognitoError{Type: "NotAuthorizedException", Message: "Password attempts exceeded"}},
+	}
+	headlessEnv(t, pool)
+	pwAccount := signupPasswordAccount("default", "ada@example.com")
+	if _, err := secrets.Store(pwAccount, "ours"); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := runCLI(t, headlessArgs...)
+	_ = wantCLIErr(t, err, "auth_signup_failed", 3)
+	if pw, _, err := secrets.Get(pwAccount); err != nil || pw != "ours" {
+		t.Fatalf("a lockout dropped the password: %v", err)
+	}
+}

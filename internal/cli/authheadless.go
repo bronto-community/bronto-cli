@@ -94,7 +94,9 @@ func runHeadlessSignup(cmd *cobra.Command, b browserLoginOpts, o headlessSignupO
 	if !cmd.Flags().Changed("wait") {
 		wait = headlessWaitDefault
 	}
-	app, err := newApp(cmd, appOptions{allowNewProfile: true})
+	// No stored session is loaded or refreshed: a sign-up signs in by itself,
+	// and a dry run must not touch Cognito or the credentials.
+	app, err := newApp(cmd, appOptions{allowNewProfile: true, noCredentials: true})
 	if err != nil {
 		return err
 	}
@@ -225,9 +227,14 @@ func runHeadlessSignup(cmd *cobra.Command, b browserLoginOpts, o headlessSignupO
 	if err := profileInUse(u.Email); err != nil {
 		return err
 	}
-	// Interrupted after its key was stored: only what follows is left to do.
-	if stored, fromFile, err := secrets.Get(profile); err == nil && keyStoredBy(pwAccount, stored) {
-		return finishSignup(ctx, app, machine, profile, pwAccount, u, region, baseURL, stored, fromFile)
+	// Interrupted after its key was created: the mark holds it. Store it in
+	// the profile if that didn't happen, then finish.
+	if key, ok := signupMarkedKey(pwAccount); ok {
+		fromFile, err := signupRestoreKey(ctx, profile, key)
+		if err != nil {
+			return err
+		}
+		return finishSignup(ctx, app, machine, profile, pwAccount, u, region, baseURL, key, fromFile)
 	}
 
 	// The password is generated and never shown. It is kept until the first
@@ -289,14 +296,9 @@ func runHeadlessSignup(cmd *cobra.Command, b browserLoginOpts, o headlessSignupO
 		return err
 	}
 
-	key, fallback, err := signupStoreKey(ctx, profile, b.force, baseURL, token)
+	key, fallback, err := signupStoreKey(ctx, profile, pwAccount, b.force, baseURL, token)
 	if err != nil {
 		return err
-	}
-	// The password is no longer needed: in its place, a mark that this key
-	// is the sign-up's, so a rerun after an interruption finishes it.
-	if _, err := secrets.Store(pwAccount, signupKeyStored(key)); err != nil {
-		_ = secrets.Delete(pwAccount)
 	}
 	return finishSignup(ctx, app, machine, profile, pwAccount, u, region, baseURL, key, fallback)
 }
@@ -312,6 +314,30 @@ func signupLockName(profile, email string) string {
 const signupKeyStoredPrefix = "key-stored:"
 
 func signupKeyStored(key string) string { return signupKeyStoredPrefix + key }
+
+// signupMarkedKey is the key a sign-up marked at pwAccount, if any.
+func signupMarkedKey(pwAccount string) (string, bool) {
+	mark, _, err := secrets.Get(pwAccount)
+	if err != nil || !strings.HasPrefix(mark, signupKeyStoredPrefix) || len(mark) == len(signupKeyStoredPrefix) {
+		return "", false
+	}
+	return strings.TrimPrefix(mark, signupKeyStoredPrefix), true
+}
+
+// signupRestoreKey stores a marked key in the profile unless it's there.
+// Other credentials in the profile were refused already, or --force
+// replaces them.
+func signupRestoreKey(ctx context.Context, profile, key string) (bool, error) {
+	unlock, err := secrets.LockProfile(ctx, profile)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+	if stored, fromFile, err := secrets.Get(profile); err == nil && subtle.ConstantTimeCompare([]byte(stored), []byte(key)) == 1 {
+		return fromFile, nil
+	}
+	return secrets.Store(profile, key)
+}
 
 // keyStoredBy reports whether key is the one the sign-up kept at pwAccount
 // stored for its profile.
@@ -373,7 +399,7 @@ func signupWait(ctx context.Context, app *App, cg signupCognito, pool auth.Passw
 				app.Notef("Email verified. Setting up your organization (this can take a few minutes)...\n")
 			}
 			interval = signupProvisionInterval
-		case auth.IsCognitoError(err, "NotAuthorizedException"):
+		case isWrongPassword(err):
 			// The stored password isn't this account's: it belongs to an
 			// account that existed already, not to this sign-up.
 			return "", errSignupNotOurs
@@ -405,6 +431,16 @@ func isGenericSignupRefusal(err error) bool {
 
 // errSignupNotOurs is a sign-in refused with the sign-up's own password.
 var errSignupNotOurs = errors.New("the sign-up's password doesn't sign in to this account")
+
+// isWrongPassword reports a sign-in refused for the password itself.
+// NotAuthorizedException also covers lockouts ("Password attempts
+// exceeded") and disabled users, which say nothing about whose password it
+// is: those keep the password, and go to signupError.
+func isWrongPassword(err error) bool {
+	var e *auth.CognitoError
+	return errors.As(err, &e) && e.Type == "NotAuthorizedException" &&
+		strings.Contains(strings.ToLower(e.Message), "incorrect username or password")
+}
 
 func signupTimeout(wait time.Duration) error {
 	return clierr.New("timeout", "the email was not verified within "+shortDuration(wait)).
@@ -475,7 +511,7 @@ func signupCreateKey(ctx context.Context, baseURL, idToken string) (string, erro
 // credentials for the profile while this one waited, and none can in
 // between. The key is stored before it's checked, as its value exists
 // nowhere else.
-func signupStoreKey(ctx context.Context, profile string, force bool, baseURL, token string) (key string, fallback bool, err error) {
+func signupStoreKey(ctx context.Context, profile, pwAccount string, force bool, baseURL, token string) (key string, fallback bool, err error) {
 	unlock, err := secrets.LockProfile(ctx, profile)
 	if err != nil {
 		return "", false, err
@@ -495,6 +531,13 @@ func signupStoreKey(ctx context.Context, profile string, force bool, baseURL, to
 			return "", false, clierr.New("timeout", "creating the API key timed out").WithRetryable().
 				WithHint("Run the same command again to finish the sign-up.")
 		}
+		return "", false, err
+	}
+	// The password is no longer needed. In its place, before the profile
+	// gets the key, a mark holding it: a rerun after an interruption at any
+	// point from here stores it and finishes. If the mark can't be written,
+	// the password stays and nothing is stored.
+	if _, err := secrets.Store(pwAccount, signupKeyStored(key)); err != nil {
 		return "", false, err
 	}
 	fallback, err = secrets.Store(profile, key)
