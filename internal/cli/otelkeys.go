@@ -117,6 +117,22 @@ func isOurHeadersHelper(s, agent string) bool {
 	return strings.HasSuffix(strings.TrimSuffix(s, keyStoreFileFlag), headersHelperArgs(agent))
 }
 
+// helperKey is the key our headers helper s gives the agent: from the
+// credentials file when it has --key-store file, as the helper reads it, so
+// an older key in the keychain isn't taken for it.
+func helperKey(s, agent string) string {
+	s = strings.TrimSpace(s)
+	if before, _, ok := strings.Cut(s, configDirFlag); ok {
+		s = before
+	}
+	load := otelKeyLoad
+	if strings.HasSuffix(s, keyStoreFileFlag) {
+		load = otelKeyLoadFile
+	}
+	key, _ := load(agent)
+	return key
+}
+
 // codexHeadersHelperSince is the first Codex with [otel].headers_helper.
 var codexHeadersHelperSince = [3]int{0, 170, 0}
 
