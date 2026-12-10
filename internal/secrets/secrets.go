@@ -204,6 +204,26 @@ func LockProfile(ctx context.Context, profile string) (unlock func(), err error)
 	return lockFile(ctx, hex.EncodeToString(sum[:])[:16], lockWait)
 }
 
+// ErrLocked is LockOnce's answer when another process holds the lock.
+var ErrLocked = errors.New("held by another process")
+
+// LockOnce takes the lock named name, for work that may hold it for a long
+// time (a sign-up waiting for its email to be verified), so it doesn't wait:
+// it returns ErrLocked at once when another process holds it. Like
+// LockProfile, it fails open when the lock file can't be set up.
+func LockOnce(ctx context.Context, name string) (unlock func(), err error) {
+	sum := sha256.Sum256([]byte("once:" + account(name)))
+	path, err := lockPath(hex.EncodeToString(sum[:])[:16])
+	if err != nil {
+		return func() {}, nil //nolint:nilerr // no config dir: fail open, like an uncreatable lock file
+	}
+	unlock, err = filelock.Lock(ctx, path, 50*time.Millisecond)
+	if errors.Is(err, filelock.ErrTimeout) {
+		return nil, ErrLocked
+	}
+	return unlock, err
+}
+
 // readFileMap loads the fallback credentials file. A missing file is not an
 // error (an empty map is returned); an existing file that cannot be read or
 // parsed is a genuine, typed error — callers must not silently treat it as
