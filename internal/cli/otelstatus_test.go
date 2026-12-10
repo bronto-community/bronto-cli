@@ -154,6 +154,19 @@ func TestClaudeCodeSettingsEnvIsNotTheEnvironment(t *testing.T) {
 	if got := inEnv(inspectOTel("home", "work", "", "linux", "claude-code", env, read, none)); len(got) != 0 {
 		t.Fatalf("the settings' key: environment = %v", got)
 	}
+
+	// Project settings aren't applied by setup, so a matching project file
+	// doesn't hide a variable the shell really sets.
+	project := func(p string) ([]byte, error) {
+		if filepath.ToSlash(p) == "work/.claude/settings.json" {
+			return []byte(`{"env":{"OTEL_EXPORTER_OTLP_ENDPOINT":"https://vendor.example"}}`), nil
+		}
+		return nil, os.ErrNotExist
+	}
+	env = map[string]string{"CLAUDECODE": "1", "OTEL_EXPORTER_OTLP_ENDPOINT": "https://vendor.example"}
+	if got := inEnv(inspectOTel("home", "work", "", "linux", "claude-code", env, project, none)); len(got) != 1 {
+		t.Fatalf("a project file hid the shell's endpoint: environment = %v", got)
+	}
 }
 
 func TestStatusReadAndParseErrorsContinue(t *testing.T) {

@@ -258,7 +258,9 @@ func inspectOTel(home, work, override, goos, agent string, env map[string]string
 			f = detectShell(s.Path, b)
 		case "json":
 			f, err = detectClaude(s.Path, s.Scope, b)
-			if err == nil {
+			// Project settings are ignored by effectiveSettings, so they
+			// mustn't hide a variable the environment really sets.
+			if err == nil && s.Scope != "project" {
 				_, senv, _ := claudeSettings(s.Path, b)
 				for k, v := range senv {
 					settingsEnv[k+"="+v] = true
