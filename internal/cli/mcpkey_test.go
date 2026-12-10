@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -146,7 +147,7 @@ func TestSetupWithAnMCPKey(t *testing.T) {
 	if err != nil || secret == "" || !strings.Contains(string(b), `"`+mcpKeyHeader+`": "`+secret+`"`) {
 		t.Fatalf("stored %q; %v\n%s", secret, err, b)
 	}
-	if info, _ := os.Stat(claudeJSON); info.Mode().Perm() != 0o600 {
+	if info, _ := os.Stat(claudeJSON); runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Fatalf("mode %v", info.Mode().Perm())
 	}
 
