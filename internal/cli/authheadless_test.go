@@ -363,3 +363,81 @@ func TestShortDuration(t *testing.T) {
 		}
 	}
 }
+
+// A dry run creates no account, sends no email and stores nothing.
+func TestHeadlessSignupDryRunChangesNothing(t *testing.T) {
+	pool := &fakePool{}
+	keys := headlessEnv(t, pool)
+	stdout, stderr, err := runCLI(t, append(headlessArgs, "--dry-run", "-o", "json")...)
+	if err != nil {
+		t.Fatalf("dry run: %v\n%s", err, stderr)
+	}
+	if len(pool.users) != 0 || len(pool.signInPw) != 0 || len(keys.created) != 0 {
+		t.Fatalf("sign-ups %d, sign-ins %d, keys %d", len(pool.users), len(pool.signInPw), len(keys.created))
+	}
+	if _, _, err := secrets.Get(signupPasswordAccount("default", "ada@example.com")); err == nil {
+		t.Error("stored a password")
+	}
+	if !strings.Contains(stdout, `"dry_run"`) {
+		t.Errorf("stdout = %s", stdout)
+	}
+	// Without --dry-run, the same command signs up.
+	if _, stderr, err := runCLI(t, headlessArgs...); err != nil || len(pool.users) != 1 {
+		t.Fatalf("sign-up: %v, %d sign-ups\n%s", err, len(pool.users), stderr)
+	}
+}
+
+// A second sign-up for the same email and profile while one runs is refused
+// at once, and leaves the first one's password alone.
+func TestHeadlessSignupRefusesASecondRunForTheEmail(t *testing.T) {
+	pool := &fakePool{}
+	headlessEnv(t, pool)
+	pwAccount := signupPasswordAccount("default", "ada@example.com")
+	unlock, err := secrets.LockOnce(context.Background(), pwAccount)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := secrets.Store(pwAccount, "first-runs-password"); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = runCLI(t, headlessArgs...)
+	_ = wantCLIErr(t, err, "auth_signup_in_progress", 3)
+	if pw, _, _ := secrets.Get(pwAccount); pw != "first-runs-password" || len(pool.users) != 0 {
+		t.Fatalf("password %q, sign-ups %d", pw, len(pool.users))
+	}
+	// Once the first run is done, a rerun goes ahead.
+	unlock()
+	if _, stderr, err := runCLI(t, headlessArgs...); err != nil {
+		t.Fatalf("rerun: %v\n%s", err, stderr)
+	}
+}
+
+// Interrupted after the key was stored, a rerun finishes the sign-up with
+// that key: no new account or key. A key the sign-up didn't store still
+// makes the profile in use.
+func TestHeadlessSignupFinishesWithTheStoredKey(t *testing.T) {
+	pool := &fakePool{}
+	keys := headlessEnv(t, pool)
+	pwAccount := signupPasswordAccount("default", "ada@example.com")
+	if _, err := secrets.Store("default", "bk_someone_elses"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := secrets.Store(pwAccount, signupKeyStored(signupTestKey)); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := runCLI(t, headlessArgs...)
+	_ = wantCLIErr(t, err, "usage_profile_in_use", 2)
+
+	if _, err := secrets.Store("default", signupTestKey); err != nil {
+		t.Fatal(err)
+	}
+	if _, stderr, err := runCLI(t, headlessArgs...); err != nil {
+		t.Fatalf("rerun: %v\n%s", err, stderr)
+	}
+	if len(pool.users) != 0 || len(pool.signInPw) != 0 || len(keys.created) != 0 {
+		t.Fatalf("sign-ups %d, sign-ins %d, keys %d", len(pool.users), len(pool.signInPw), len(keys.created))
+	}
+	if _, _, err := secrets.Get(pwAccount); err == nil {
+		t.Error("the sign-up is still remembered once finished")
+	}
+}

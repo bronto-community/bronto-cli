@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -103,7 +105,13 @@ func runHeadlessSignup(cmd *cobra.Command, b browserLoginOpts, o headlessSignupO
 	}
 	machine := format == output.FormatJSON || format == output.FormatJSONL
 	profile := profileOrDefault(app.Config.Profile())
-	if _, _, err := secrets.Get(profile); err == nil && !b.force {
+	// The profile's key may be one a sign-up for this email stored before it
+	// was interrupted: that one is finished, not refused.
+	profileInUse := func(email string) error {
+		stored, _, gerr := secrets.Get(profile)
+		if gerr != nil || b.force || keyStoredBy(signupPasswordAccount(profile, email), stored) {
+			return nil //nolint:nilerr // no stored credentials: the profile is free
+		}
 		return clierr.New("usage_profile_in_use", fmt.Sprintf("profile %q already has stored credentials", profile)).
 			WithHint("Pass --profile <name> to keep the new account in its own profile, or --force to replace them.")
 	}
@@ -137,6 +145,9 @@ func runHeadlessSignup(cmd *cobra.Command, b browserLoginOpts, o headlessSignupO
 	if at := strings.LastIndex(u.Email, "@"); at < 1 || at == len(u.Email)-1 {
 		return clierr.New("usage_invalid_flag", fmt.Sprintf("%q is not an email address", u.Email))
 	}
+	if err := profileInUse(u.Email); err != nil {
+		return err
+	}
 	for _, q := range []struct {
 		val         *string
 		flag, label string
@@ -164,6 +175,25 @@ func runHeadlessSignup(cmd *cobra.Command, b browserLoginOpts, o headlessSignupO
 	if err != nil {
 		return err
 	}
+	baseURL := "https://api." + region + ".bronto.io"
+	if _, ok := app.Config.Get("base_url"); ok {
+		baseURL = app.Config.BaseURL()
+	}
+
+	// A sign-up is nothing but changes: a dry run stops here, with nothing
+	// created, sent or stored.
+	if app.DryRun {
+		if machine {
+			p, err := app.PrinterFor(output.FormatJSONL)
+			if err != nil {
+				return err
+			}
+			return p.PrintJSON(map[string]any{"status": "dry_run", "email": u.Email, "region": region, "profile": profile})
+		}
+		_, _ = fmt.Fprintf(app.Stderr, "Dry run: would create a Bronto account for %s in %s, send a verification email, "+
+			"and keep its API key in profile %q. Nothing was created.\n", termsafe.Text(u.Email), region, profile)
+		return nil
+	}
 
 	if !machine {
 		_, _ = fmt.Fprintf(app.Stderr, "\nCreating a Bronto account:\n  Email         %s\n  Name          %s %s\n"+
@@ -180,11 +210,31 @@ func runHeadlessSignup(cmd *cobra.Command, b browserLoginOpts, o headlessSignupO
 		}
 	}
 
+	ctx := cmd.Context()
+	pwAccount := signupPasswordAccount(profile, u.Email)
+	// One sign-up at a time for an email in a profile: another run could
+	// replace or delete the password this one's account needs.
+	unlock, err := secrets.LockOnce(ctx, pwAccount)
+	if errors.Is(err, secrets.ErrLocked) {
+		return clierr.New("auth_signup_in_progress", fmt.Sprintf("a sign-up for %s in profile %q is running already", u.Email, profile)).
+			WithHint("Let it finish, or stop it and run this command again: it picks up where that one stopped.")
+	}
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := profileInUse(u.Email); err != nil {
+		return err
+	}
+	// Interrupted after its key was stored: only what follows is left to do.
+	if stored, fromFile, err := secrets.Get(profile); err == nil && keyStoredBy(pwAccount, stored) {
+		return finishSignup(ctx, app, machine, profile, pwAccount, u, region, baseURL, stored, fromFile)
+	}
+
 	// The password is generated and never shown. It is kept until the first
 	// sign-in, so a rerun after an interruption can finish the same sign-up.
-	pwAccount := signupPasswordAccount(profile, u.Email)
 	password, _, gerr := secrets.Get(pwAccount)
-	resuming := gerr == nil && password != ""
+	resuming := gerr == nil && password != "" && !strings.HasPrefix(password, signupKeyStoredPrefix)
 	if !resuming {
 		if password, err = generatePassword(); err != nil {
 			return err
@@ -194,7 +244,6 @@ func runHeadlessSignup(cmd *cobra.Command, b browserLoginOpts, o headlessSignupO
 		}
 	}
 
-	ctx := cmd.Context()
 	cg := newSignupCognito(pool)
 	err = cg.SignUp(ctx, pool, u, password)
 	switch {
@@ -241,15 +290,40 @@ func runHeadlessSignup(cmd *cobra.Command, b browserLoginOpts, o headlessSignupO
 		return err
 	}
 
-	baseURL := "https://api." + region + ".bronto.io"
-	if _, ok := app.Config.Get("base_url"); ok {
-		baseURL = app.Config.BaseURL()
-	}
 	key, fallback, err := signupStoreKey(ctx, profile, b.force, baseURL, token)
 	if err != nil {
 		return err
 	}
-	_ = secrets.Delete(pwAccount)
+	// The password is no longer needed: in its place, a mark that this key
+	// is the sign-up's, so a rerun after an interruption finishes it.
+	if _, err := secrets.Store(pwAccount, signupKeyStored(key)); err != nil {
+		_ = secrets.Delete(pwAccount)
+	}
+	return finishSignup(ctx, app, machine, profile, pwAccount, u, region, baseURL, key, fallback)
+}
+
+// signupKeyStoredPrefix marks a sign-up whose API key is stored: what
+// follows is the key's fingerprint, not a password.
+const signupKeyStoredPrefix = "key-stored:"
+
+func signupKeyStored(key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return signupKeyStoredPrefix + hex.EncodeToString(sum[:8])
+}
+
+// keyStoredBy reports whether key is the one the sign-up kept at pwAccount
+// stored for its profile.
+func keyStoredBy(pwAccount, key string) bool {
+	mark, _, err := secrets.Get(pwAccount)
+	return err == nil && key != "" && mark == signupKeyStored(key)
+}
+
+// finishSignup does what follows storing the new account's key: the
+// profile's region and default, and the key check. It forgets the sign-up
+// only once all of that is done.
+func finishSignup(ctx context.Context, app *App, machine bool, profile, pwAccount string, u auth.NewUser,
+	region, baseURL, key string, fallback bool,
+) error {
 	dir, err := configDir()
 	if err != nil {
 		return err
@@ -263,6 +337,7 @@ func runHeadlessSignup(cmd *cobra.Command, b browserLoginOpts, o headlessSignupO
 	if err := signupCheckKey(ctx, regionCandidate{region: region, baseURL: baseURL}, key); err != nil {
 		return err
 	}
+	_ = secrets.Delete(pwAccount)
 	return reportSignup(app, machine, profile, u, region, fallback)
 }
 
