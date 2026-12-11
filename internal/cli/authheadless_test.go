@@ -1,11 +1,15 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
-	"slices"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -14,6 +18,7 @@ import (
 	"github.com/zalando/go-keyring"
 
 	"github.com/bronto-community/bronto-cli/internal/auth"
+	"github.com/bronto-community/bronto-cli/internal/clierr"
 	"github.com/bronto-community/bronto-cli/internal/secrets"
 )
 
@@ -58,8 +63,9 @@ func (f *fakePool) SignIn(_ context.Context, _ auth.PasswordPool, _, pw string) 
 // fakeKeyAPI is the Bronto API: it creates one key for the ID token and
 // accepts that key on the region probe.
 type fakeKeyAPI struct {
-	mu      sync.Mutex
-	created []map[string]any
+	mu        sync.Mutex
+	created   []map[string]any
+	rejectKey bool // refuses the created key on the check
 }
 
 func (a *fakeKeyAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -76,7 +82,10 @@ func (a *fakeKeyAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a.mu.Unlock()
 		_ = json.NewEncoder(w).Encode(map[string]any{"api_key": signupTestKey})
 	case r.URL.Path == "/logs":
-		if r.Header.Get("X-BRONTO-API-KEY") != signupTestKey {
+		a.mu.Lock()
+		reject := a.rejectKey
+		a.mu.Unlock()
+		if reject || r.Header.Get("X-BRONTO-API-KEY") != signupTestKey {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
@@ -110,27 +119,39 @@ func headlessEnv(t *testing.T, pool *fakePool) *fakeKeyAPI {
 var headlessArgs = []string{"auth", "login", "--signup", "--headless", "--email", "ada@example.com",
 	"--first-name", "Ada", "--last-name", "Lovelace", "--org-name", "Analytical Engines", "--region", "eu", "--accept-terms"}
 
-// adaSignup is the record a sign-up with headlessArgs keeps, holding password
-// or, once its API key is created, key.
-func adaSignup(password, key string) signupRecord {
-	return signupRecord{Email: "ada@example.com", FirstName: "Ada", LastName: "Lovelace",
-		Org: "Analytical Engines", Region: "eu", Password: password, Key: key}
+// withoutKeychain makes the keychain fail, as on a machine without one: all
+// that's stored then goes to the credentials file, where
+// wantPasswordNotStored can read it.
+func withoutKeychain(t *testing.T) {
+	t.Helper()
+	keyring.MockInitWithError(errors.New("no keychain here"))
+	t.Cleanup(keyring.MockInit)
 }
 
-func storeSignup(t *testing.T, rec signupRecord) {
+// wantPasswordNotStored fails if a generated password was written to any
+// file under the config directory: it is only ever held in memory.
+func wantPasswordNotStored(t *testing.T, pool *fakePool) {
 	t.Helper()
-	if err := saveSignup("default", rec); err != nil {
-		t.Fatal(err)
+	if len(pool.passwords) == 0 {
+		t.Fatal("no sign-up was made, so there is no password to look for")
 	}
-}
-
-func storedSignup(t *testing.T) (signupRecord, bool) {
-	t.Helper()
-	rec, found, err := loadSignup("default")
+	var stored []byte
+	err := filepath.WalkDir(os.Getenv("BRONTO_CONFIG_DIR"), func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		b, err := os.ReadFile(path) //nolint:gosec // a file in the test's own temp dir
+		stored = append(stored, b...)
+		return err
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return rec, found
+	for _, pw := range pool.passwords {
+		if bytes.Contains(stored, []byte(pw)) {
+			t.Fatal("the generated password was written to disk")
+		}
+	}
 }
 
 func TestHeadlessSignupStoresAKey(t *testing.T) {
@@ -140,6 +161,7 @@ func TestHeadlessSignupStoresAKey(t *testing.T) {
 		&auth.CognitoError{Type: "UserLambdaValidationException", Message: "PreTokenGeneration failed with error x."},
 	}}
 	keys := headlessEnv(t, pool)
+	withoutKeychain(t)
 	stdout, stderr, err := runCLI(t, append(headlessArgs, "-o", "table")...)
 	if err != nil {
 		t.Fatalf("signup: %v\n%s", err, stderr)
@@ -147,9 +169,7 @@ func TestHeadlessSignupStoresAKey(t *testing.T) {
 	if got, _, err := secrets.Get("default"); err != nil || got != signupTestKey {
 		t.Fatalf("stored credential = %q, %v\nstdout: %s\nstderr: %s", got, err, stdout, stderr)
 	}
-	if _, _, err := secrets.Get(signupAccount("default")); err == nil {
-		t.Error("the generated password is still stored after the key was")
-	}
+	wantPasswordNotStored(t, pool)
 	if len(pool.users) != 1 || pool.users[0].Org != "Analytical Engines" || pool.users[0].FirstName != "Ada" {
 		t.Fatalf("sign-ups = %+v", pool.users)
 	}
@@ -198,9 +218,6 @@ func TestHeadlessSignupExistingEmail(t *testing.T) {
 	if len(pool.signInPw) != 0 || len(keys.created) != 0 {
 		t.Fatal("signed in or created a key for an account that was there before")
 	}
-	if _, _, err := secrets.Get(signupAccount("default")); err == nil {
-		t.Error("kept a password that belongs to no account")
-	}
 	if _, _, err := secrets.Get("default"); err == nil {
 		t.Error("stored a credential")
 	}
@@ -217,54 +234,20 @@ func TestHeadlessSignupRefusedDomain(t *testing.T) {
 	if !strings.HasPrefix(ce.Message, "Cannot register users with username ada@example.com.") {
 		t.Errorf("message = %q", ce.Message)
 	}
-	if _, _, err := secrets.Get(signupAccount("default")); err == nil {
-		t.Error("kept a password that belongs to no account")
-	}
 }
 
-// An interrupted sign-up leaves its password stored; running it again finds
-// the account (it exists now) and finishes it with that password.
-func TestHeadlessSignupResumes(t *testing.T) {
+// A wait that ends without a sign-in leaves nothing of the password behind,
+// and says how into the account.
+func TestHeadlessSignupTimeoutKeepsNoPassword(t *testing.T) {
 	pool := &fakePool{signIns: []error{&auth.CognitoError{Type: "UserNotConfirmedException"}}}
 	headlessEnv(t, pool)
+	withoutKeychain(t)
 	stubVar(t, &signupPollInterval, time.Hour)
 	_, _, err := runCLI(t, append(headlessArgs, "--wait", "50ms")...)
-	_ = wantCLIErr(t, err, "timeout", 5)
-	first := pool.passwords[0]
-	if rec, found := storedSignup(t); !found || rec.Password != first || rec != adaSignup(first, "") {
-		t.Fatalf("the sign-up wasn't kept for a rerun: %+v", rec)
-	}
-
-	pool.signUpErr = &auth.CognitoError{Type: "UsernameExistsException"}
-	stubVar(t, &signupPollInterval, time.Millisecond)
-	if _, stderr, err := runCLI(t, headlessArgs...); err != nil {
-		t.Fatalf("rerun: %v\n%s", err, stderr)
-	}
-	if pool.passwords[1] != first || pool.signInPw[len(pool.signInPw)-1] != first {
-		t.Fatal("the rerun used a new password")
-	}
-	if got, _, _ := secrets.Get("default"); got != signupTestKey {
-		t.Fatalf("stored credential = %q", got)
-	}
-}
-
-// A password left from an earlier attempt, for an email whose account was
-// there already, is refused at sign-in: that's an existing account, not a
-// sign-up to finish, so the leftover is dropped instead of retried.
-func TestHeadlessSignupDropsAPasswordThatIsntTheAccounts(t *testing.T) {
-	pool := &fakePool{
-		signUpErr: &auth.CognitoError{Type: "UsernameExistsException"},
-		signIns:   []error{&auth.CognitoError{Type: "NotAuthorizedException", Message: "Incorrect username or password."}},
-	}
-	keys := headlessEnv(t, pool)
-	storeSignup(t, adaSignup("left-over", ""))
-	_, _, err := runCLI(t, headlessArgs...)
-	_ = wantCLIErr(t, err, "auth_account_exists", 3)
-	if _, _, err := secrets.Get(signupAccount("default")); err == nil {
-		t.Error("kept the leftover password")
-	}
-	if len(pool.signInPw) != 1 || len(keys.created) != 0 {
-		t.Fatalf("sign-ins %d, keys %d", len(pool.signInPw), len(keys.created))
+	ce := wantCLIErr(t, err, "timeout", 5)
+	wantPasswordNotStored(t, pool)
+	if !strings.Contains(ce.Hint, "Forgot password") || ce.Retryable {
+		t.Fatalf("hint %q, retryable %v", ce.Hint, ce.Retryable)
 	}
 }
 
@@ -397,8 +380,8 @@ func TestHeadlessSignupDryRunChangesNothing(t *testing.T) {
 	if len(pool.users) != 0 || len(pool.signInPw) != 0 || len(keys.created) != 0 {
 		t.Fatalf("sign-ups %d, sign-ins %d, keys %d", len(pool.users), len(pool.signInPw), len(keys.created))
 	}
-	if _, _, err := secrets.Get(signupAccount("default")); err == nil {
-		t.Error("stored a password")
+	if _, _, err := secrets.Get("default"); err == nil {
+		t.Error("stored a credential")
 	}
 	if !strings.Contains(stdout, `"dry_run"`) {
 		t.Errorf("stdout = %s", stdout)
@@ -410,7 +393,7 @@ func TestHeadlessSignupDryRunChangesNothing(t *testing.T) {
 }
 
 // A second sign-up in the same profile while one runs is refused at once,
-// and leaves the first one's record alone.
+// before it creates an account.
 func TestHeadlessSignupRefusesASecondRunInTheProfile(t *testing.T) {
 	pool := &fakePool{}
 	headlessEnv(t, pool)
@@ -418,11 +401,10 @@ func TestHeadlessSignupRefusesASecondRunInTheProfile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	storeSignup(t, adaSignup("first-runs-password", ""))
 	_, _, err = runCLI(t, headlessArgs...)
 	_ = wantCLIErr(t, err, "auth_signup_in_progress", 3)
-	if rec, _ := storedSignup(t); rec.Password != "first-runs-password" || len(pool.users) != 0 {
-		t.Fatalf("record %+v, sign-ups %d", rec, len(pool.users))
+	if len(pool.users) != 0 {
+		t.Fatalf("sign-ups %d", len(pool.users))
 	}
 	// Once the first run is done, a rerun goes ahead.
 	unlock()
@@ -431,113 +413,130 @@ func TestHeadlessSignupRefusesASecondRunInTheProfile(t *testing.T) {
 	}
 }
 
-// Interrupted after the key was stored, a rerun finishes the sign-up with
-// that key: no new account or key. A key the sign-up didn't store still
-// makes the profile in use.
-func TestHeadlessSignupFinishesWithTheStoredKey(t *testing.T) {
-	pool := &fakePool{}
-	keys := headlessEnv(t, pool)
-	if _, err := secrets.Store("default", "bk_someone_elses"); err != nil {
-		t.Fatal(err)
-	}
-	storeSignup(t, adaSignup("", signupTestKey))
-	_, _, err := runCLI(t, headlessArgs...)
-	_ = wantCLIErr(t, err, "usage_profile_in_use", 2)
-
-	if _, err := secrets.Store("default", signupTestKey); err != nil {
-		t.Fatal(err)
-	}
-	if _, stderr, err := runCLI(t, headlessArgs...); err != nil {
-		t.Fatalf("rerun: %v\n%s", err, stderr)
-	}
-	if len(pool.users) != 0 || len(pool.signInPw) != 0 || len(keys.created) != 0 {
-		t.Fatalf("sign-ups %d, sign-ins %d, keys %d", len(pool.users), len(pool.signInPw), len(keys.created))
-	}
-	if _, found := storedSignup(t); found {
-		t.Error("the sign-up is still remembered once finished")
-	}
-}
-
-// Interrupted after the key was created and recorded but before the profile
-// got it, a rerun stores the recorded key and finishes: no new account or key.
-func TestHeadlessSignupFinishesWithARecordedKey(t *testing.T) {
-	pool := &fakePool{}
-	keys := headlessEnv(t, pool)
-	storeSignup(t, adaSignup("", signupTestKey))
-	if _, stderr, err := runCLI(t, headlessArgs...); err != nil {
-		t.Fatalf("rerun: %v\n%s", err, stderr)
-	}
-	if stored, _, err := secrets.Get("default"); err != nil || stored != signupTestKey {
-		t.Fatalf("the profile didn't get the recorded key: %v", err)
-	}
-	if len(pool.users) != 0 || len(pool.signInPw) != 0 || len(keys.created) != 0 {
-		t.Fatalf("sign-ups %d, sign-ins %d, keys %d", len(pool.users), len(pool.signInPw), len(keys.created))
-	}
-	if _, found := storedSignup(t); found {
-		t.Error("the sign-up is still remembered once finished")
-	}
-}
-
-// A lockout is also a NotAuthorizedException, but says nothing about whose
-// password it is: the password is kept for a rerun.
-func TestHeadlessSignupKeepsThePasswordOnALockout(t *testing.T) {
+// A sign-in refused after the account was created ends the wait, keeps no
+// password, and says how into the account.
+func TestHeadlessSignupReportsALockout(t *testing.T) {
 	pool := &fakePool{
-		signUpErr: &auth.CognitoError{Type: "UsernameExistsException"},
-		signIns:   []error{&auth.CognitoError{Type: "NotAuthorizedException", Message: "Password attempts exceeded"}},
+		signIns: []error{&auth.CognitoError{Type: "NotAuthorizedException", Message: "Password attempts exceeded"}},
 	}
 	headlessEnv(t, pool)
-	storeSignup(t, adaSignup("ours", ""))
+	withoutKeychain(t)
+	_, _, err := runCLI(t, headlessArgs...)
+	ce := wantCLIErr(t, err, "auth_signup_failed", 3)
+	wantPasswordNotStored(t, pool)
+	if !strings.Contains(ce.Hint, "Forgot password") {
+		t.Fatalf("hint %q", ce.Hint)
+	}
+}
+
+// An email that has an account isn't taken over: a rerun after a sign-up
+// that didn't finish is refused, and says how into that account.
+func TestHeadlessSignupRerunFindsTheAccount(t *testing.T) {
+	pool := &fakePool{signUpErr: &auth.CognitoError{Type: "UsernameExistsException"}}
+	keys := headlessEnv(t, pool)
+	_, _, err := runCLI(t, headlessArgs...)
+	ce := wantCLIErr(t, err, "auth_account_exists", 3)
+	if len(pool.signInPw) != 0 || len(keys.created) != 0 || !strings.Contains(ce.Hint, "Forgot password") {
+		t.Fatalf("sign-ins %d, keys %d, hint %q", len(pool.signInPw), len(keys.created), ce.Hint)
+	}
+}
+
+// A network failure, throttling or a Cognito outage while waiting is
+// retried until the wait ends; the sign-up then finishes as usual.
+func TestHeadlessSignupWaitsOutAnOutage(t *testing.T) {
+	pool := &fakePool{signIns: []error{
+		clierr.New("network_error", "connection reset").WithRetryable(),
+		&auth.CognitoError{Type: "TooManyRequestsException", Message: "Rate exceeded"},
+		&auth.CognitoError{Type: "503 Service Unavailable"},
+		&auth.CognitoError{Type: "UserNotConfirmedException"},
+	}}
+	headlessEnv(t, pool)
+	_, stderr, err := runCLI(t, headlessArgs...)
+	if err != nil {
+		t.Fatalf("signup: %v\n%s", err, stderr)
+	}
+	if got, _, _ := secrets.Get("default"); got != signupTestKey || len(pool.signInPw) != 5 {
+		t.Fatalf("stored %q after %d sign-ins", got, len(pool.signInPw))
+	}
+	if strings.Count(stderr, "Can't sign in right now") != 1 {
+		t.Errorf("stderr = %s", stderr)
+	}
+}
+
+// A wait that ends during an outage says so, rather than blaming the email
+// verification.
+func TestHeadlessSignupTimeoutDuringAnOutage(t *testing.T) {
+	outage := make([]error, 1000)
+	for i := range outage {
+		outage[i] = &auth.CognitoError{Type: "503 Service Unavailable"}
+	}
+	headlessEnv(t, &fakePool{signIns: outage})
+	_, _, err := runCLI(t, append(headlessArgs, "--wait", "50ms")...)
+	ce := wantCLIErr(t, err, "timeout", 5)
+	if !strings.Contains(ce.Message, "503 Service Unavailable") {
+		t.Fatalf("message = %q", ce.Message)
+	}
+}
+
+// Refusals about the account itself still end the wait at once.
+func TestHeadlessSignupStopsOnAnAccountRefusal(t *testing.T) {
+	pool := &fakePool{signIns: []error{&auth.CognitoError{Type: "UserNotFoundException", Message: "User does not exist."}}}
+	headlessEnv(t, pool)
 	_, _, err := runCLI(t, headlessArgs...)
 	_ = wantCLIErr(t, err, "auth_signup_failed", 3)
-	if rec, _ := storedSignup(t); rec.Password != "ours" {
-		t.Fatalf("a lockout dropped the password: %+v", rec)
+	if len(pool.signInPw) != 1 {
+		t.Fatalf("sign-ins = %d", len(pool.signInPw))
 	}
 }
 
-// A rerun with other details would quietly finish the first sign-up, whose
-// account has the first details: it's refused, and the first is kept. With
-// --force the first is dropped and the new one starts afresh.
-func TestHeadlessSignupRefusesOtherDetailsUnlessForced(t *testing.T) {
-	pool := &fakePool{}
+// An interrupt exits without printing its error, so the way into the
+// account is printed on stderr.
+func TestHeadlessSignupInterruptSaysHowIntoTheAccount(t *testing.T) {
+	pool := &fakePool{signIns: []error{context.Canceled}}
 	headlessEnv(t, pool)
-	storeSignup(t, adaSignup("first", ""))
-	other := slices.Clone(headlessArgs)
-	other[slices.Index(other, "Analytical Engines")] = "Difference Engines"
-
-	_, _, err := runCLI(t, other...)
-	_ = wantCLIErr(t, err, "auth_signup_pending", 3)
-	if rec, _ := storedSignup(t); rec.Password != "first" || len(pool.users) != 0 {
-		t.Fatalf("record %+v, sign-ups %d", rec, len(pool.users))
+	withoutKeychain(t)
+	_, stderr, err := runCLI(t, headlessArgs...)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v", err)
 	}
-
-	if _, stderr, err := runCLI(t, append(other, "--force")...); err != nil {
-		t.Fatalf("forced: %v\n%s", err, stderr)
-	}
-	if len(pool.users) != 1 || pool.users[0].Org != "Difference Engines" || pool.passwords[0] == "first" {
-		t.Fatalf("sign-ups %+v", pool.users)
+	wantPasswordNotStored(t, pool)
+	if !strings.Contains(stderr, "Forgot password") {
+		t.Fatalf("stderr: %s", stderr)
 	}
 }
 
-// Logging out of the profile drops an unfinished sign-up and its password,
-// saying how to get into that account; status reports it until then.
-func TestLogoutDropsAnUnfinishedSignup(t *testing.T) {
-	headlessEnv(t, &fakePool{})
-	storeSignup(t, adaSignup("pending", ""))
+// A request that times out is an outage like any other: it's retried, it
+// doesn't claim the email was verified, and a wait that ends during it says
+// so.
+func TestHeadlessSignupTreatsRequestTimeoutsAsAnOutage(t *testing.T) {
+	timeouts := make([]error, 1000)
+	for i := range timeouts {
+		timeouts[i] = clierr.New("timeout", "request timed out").WithRetryable()
+	}
+	headlessEnv(t, &fakePool{signIns: timeouts})
+	_, stderr, err := runCLI(t, append(headlessArgs, "--wait", "50ms")...)
+	ce := wantCLIErr(t, err, "timeout", 5)
+	if !strings.Contains(ce.Message, "request timed out") || strings.Contains(stderr, "Email verified") {
+		t.Fatalf("message %q\nstderr: %s", ce.Message, stderr)
+	}
+}
 
-	stdout, _, err := runCLI(t, "auth", "status", "-o", "json")
-	ce := wantCLIErr(t, err, "auth_status_not_ok", 3)
-	if !strings.Contains(stdout, "sign-up for ada@example.com not finished") || !strings.Contains(ce.Hint, "--headless") {
-		t.Fatalf("status = %s, hint %q", stdout, ce.Hint)
+// Once the key is stored the profile works: a failure after that, such as
+// the key check, doesn't send anyone to reset the password.
+func TestHeadlessSignupNoResetHintOnceTheKeyIsStored(t *testing.T) {
+	pool := &fakePool{}
+	keys := headlessEnv(t, pool)
+	keys.rejectKey = true
+	stubVar(t, &signupKeyCheckWait, 10*time.Millisecond)
+	_, stderr, err := runCLI(t, headlessArgs...)
+	if err == nil {
+		t.Fatal("the refused key passed its check")
 	}
-
-	_, stderr, err := runCLI(t, "auth", "logout")
-	if err != nil {
-		t.Fatalf("logout: %v\n%s", err, stderr)
+	if got, _, _ := secrets.Get("default"); got != signupTestKey {
+		t.Fatalf("stored credential = %q", got)
 	}
-	if _, found := storedSignup(t); found {
-		t.Fatal("logout kept the unfinished sign-up")
-	}
-	if !strings.Contains(stderr, "Forgot password") || strings.Contains(stderr, "pending") {
-		t.Fatalf("stderr = %s", stderr)
+	var ce *clierr.Error
+	if (errors.As(err, &ce) && strings.Contains(ce.Hint, "Forgot password")) || strings.Contains(stderr, "Forgot password") {
+		t.Fatalf("hint %v\nstderr: %s", ce, stderr)
 	}
 }

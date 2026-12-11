@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -72,60 +71,7 @@ func addHeadlessSignupFlags(cmd *cobra.Command, o *headlessSignupOpts) {
 	f.BoolVar(&o.acceptTerms, "accept-terms", false, "with --headless: accept the terms of service ("+signupTermsURL+")")
 }
 
-// signupRecord is what an unfinished headless sign-up keeps for its profile,
-// in the keychain or the owner-only credentials file, so that running the
-// command again picks it up: the details it was started with, its generated
-// password until the first sign-in, then the API key until the profile has
-// it. There is one per profile, so 'auth logout' and 'auth status' find it,
-// and a rerun with other details is refused rather than quietly finishing
-// the first sign-up. It is deleted once the sign-up finishes.
-type signupRecord struct {
-	Email     string `json:"email"`
-	FirstName string `json:"first_name"`
-	LastName  string `json:"last_name"`
-	Org       string `json:"org"`
-	Phone     string `json:"phone,omitempty"`
-	Region    string `json:"region"`
-	Password  string `json:"password,omitempty"`
-	Key       string `json:"key,omitempty"`
-}
-
-func signupAccount(profile string) string { return profile + "/signup" }
-
-// loadSignup reads the profile's unfinished sign-up. found is false when
-// there is none; a record that can't be read is an error.
-func loadSignup(profile string) (rec signupRecord, found bool, err error) {
-	raw, _, err := secrets.Get(signupAccount(profile))
-	if errors.Is(err, secrets.ErrNotFound) {
-		return rec, false, nil
-	}
-	if err != nil {
-		return rec, false, err
-	}
-	if json.Unmarshal([]byte(raw), &rec) != nil || rec.Email == "" {
-		return rec, false, clierr.New("auth_signup_unreadable",
-			fmt.Sprintf("the unfinished sign-up stored for profile %q can't be read", profile)).
-			WithHint("Run 'bronto auth logout' to discard it, then sign up again.")
-	}
-	return rec, true, nil
-}
-
-func saveSignup(profile string, rec signupRecord) error {
-	b, err := json.Marshal(rec) //nolint:gosec // stored only in the keychain or the owner-only credentials file, never printed
-	if err != nil {
-		return err
-	}
-	_, err = secrets.Store(signupAccount(profile), string(b))
-	return err
-}
-
-// matches reports whether a sign-up asks for the account rec was started for.
-func (rec signupRecord) matches(u auth.NewUser, region string) bool {
-	return strings.EqualFold(rec.Email, u.Email) && rec.FirstName == u.FirstName && rec.LastName == u.LastName &&
-		rec.Org == u.Org && rec.Phone == u.Phone && rec.Region == region
-}
-
-func runHeadlessSignup(cmd *cobra.Command, b browserLoginOpts, o headlessSignupOpts) error {
+func runHeadlessSignup(cmd *cobra.Command, b browserLoginOpts, o headlessSignupOpts) (err error) {
 	if !b.signup {
 		return clierr.New("usage_invalid_flags", "--headless only creates accounts: add --signup").
 			WithHint("To sign in to an account that exists, use 'bronto auth login --browser', or a key with --key-stdin.")
@@ -152,11 +98,8 @@ func runHeadlessSignup(cmd *cobra.Command, b browserLoginOpts, o headlessSignupO
 	}
 	machine := format == output.FormatJSON || format == output.FormatJSONL
 	profile := profileOrDefault(app.Config.Profile())
-	// The profile's key may be one a sign-up for this email stored before it
-	// was interrupted: that one is finished, not refused.
-	profileInUse := func(email string) error {
-		stored, _, gerr := secrets.Get(profile)
-		if gerr != nil || b.force || keyStoredBy(profile, email, stored) {
+	profileInUse := func() error {
+		if _, _, gerr := secrets.Get(profile); gerr != nil || b.force {
 			return nil //nolint:nilerr // no stored credentials: the profile is free
 		}
 		return clierr.New("usage_profile_in_use", fmt.Sprintf("profile %q already has stored credentials", profile)).
@@ -192,7 +135,7 @@ func runHeadlessSignup(cmd *cobra.Command, b browserLoginOpts, o headlessSignupO
 	if at := strings.LastIndex(u.Email, "@"); at < 1 || at == len(u.Email)-1 {
 		return clierr.New("usage_invalid_flag", fmt.Sprintf("%q is not an email address", u.Email))
 	}
-	if err := profileInUse(u.Email); err != nil {
+	if err := profileInUse(); err != nil {
 		return err
 	}
 	for _, q := range []struct {
@@ -258,84 +201,61 @@ func runHeadlessSignup(cmd *cobra.Command, b browserLoginOpts, o headlessSignupO
 	}
 
 	ctx := cmd.Context()
-	account := signupAccount(profile)
-	// One sign-up at a time in a profile: another run could replace or
-	// delete the record this one's account needs.
+	// One sign-up at a time in a profile, as both would store a key in it.
 	unlock, err := secrets.LockOnce(ctx, signupLockName(profile))
 	if errors.Is(err, secrets.ErrLocked) {
 		return clierr.New("auth_signup_in_progress", fmt.Sprintf("a sign-up in profile %q is running already", profile)).
-			WithHint("Let it finish, or stop it and run this command again: it picks up where that one stopped.")
+			WithHint("Let it finish, or sign up in another profile with --profile <name>.")
 	}
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	if err := profileInUse(u.Email); err != nil {
+	if err := profileInUse(); err != nil {
 		return err
 	}
-	rec, found, err := loadSignup(profile)
+
+	// The password is generated, never shown, and only ever held in memory:
+	// nothing of a sign-up that doesn't finish is left on disk. Its account
+	// stays, reachable through a password reset.
+	password, err := generatePassword()
 	if err != nil {
 		return err
 	}
-	// The account was created with the details it was first given: other
-	// details would be ignored, so they're refused, or with --force the
-	// unfinished sign-up is dropped and this one starts afresh.
-	if found && !rec.matches(u, region) {
-		if !b.force {
-			return clierr.New("auth_signup_pending", fmt.Sprintf(
-				"profile %q has an unfinished sign-up for %s (organization %q, region %s) with other details",
-				profile, rec.Email, rec.Org, rec.Region)).
-				WithHint("Run the command again with the same details to finish it, pass --profile <name> to sign up " +
-					"in another profile, or --force to drop it and start over.")
+	// resetNeeded is whether a password reset is the only way into the
+	// account: from its creation until its API key is stored.
+	resetNeeded := false
+	defer func() {
+		if err == nil || !resetNeeded {
+			return
 		}
-		if err := secrets.Delete(account); err != nil {
-			return err
+		var ce *clierr.Error
+		switch {
+		case errors.Is(err, context.Canceled) || ctx.Err() != nil:
+			// An interrupt exits 130 without printing the error, so the way
+			// into the account is printed here, even with --quiet.
+			_, _ = fmt.Fprintln(app.Stderr, "\nSign-up stopped. "+termsafe.Text(signupUnfinishedHint(u.Email)))
+		case errors.As(err, &ce):
+			ce.Retryable = false
+			ce.Hint = signupUnfinishedHint(u.Email)
 		}
-		found = false
-	}
-	// Interrupted after its key was created: the record holds it. Store it in
-	// the profile if that didn't happen, then finish.
-	if found && rec.Key != "" {
-		fromFile, err := signupRestoreKey(ctx, profile, rec.Key)
-		if err != nil {
-			return err
-		}
-		return finishSignup(ctx, app, machine, profile, u, region, baseURL, rec.Key, fromFile)
-	}
-
-	// The password is generated and never shown. It is kept until the first
-	// sign-in, so a rerun after an interruption can finish the same sign-up.
-	resuming := found && rec.Password != ""
-	if !resuming {
-		password, err := generatePassword()
-		if err != nil {
-			return err
-		}
-		rec = signupRecord{Email: u.Email, FirstName: u.FirstName, LastName: u.LastName, Org: u.Org,
-			Phone: u.Phone, Region: region, Password: password}
-		if err := saveSignup(profile, rec); err != nil {
-			return err
-		}
-	}
-	password := rec.Password
+	}()
 
 	cg := newSignupCognito(pool)
 	err = cg.SignUp(ctx, pool, u, password)
 	switch {
 	case err == nil:
+		resetNeeded = true
 		app.Notef("Account created for %s.\n", termsafe.Text(u.Email))
 	// An email that has an account is refused with a generic message; other
 	// refusals pass through as they are.
 	case auth.IsTriggerError(err, "PreSignUp") && !isGenericSignupRefusal(err):
-		_ = secrets.Delete(account)
 		return clierr.New("auth_signup_failed", auth.TriggerMessage(err, "PreSignUp"))
 	case auth.IsCognitoError(err, "UsernameExistsException"), auth.IsTriggerError(err, "PreSignUp"):
-		if !resuming {
-			_ = secrets.Delete(account)
-			return clierr.New("auth_account_exists", "an account for "+u.Email+" may already exist").
-				WithHint("Sign in with 'bronto auth login --browser', or with an API key: 'bronto auth login --key-stdin'.")
-		}
-		app.Notef("Picking up the sign-up for %s.\n", termsafe.Text(u.Email))
+		return clierr.New("auth_account_exists", "an account for "+u.Email+" may already exist").
+			WithHint("Sign in with 'bronto auth login --browser', or with an API key: 'bronto auth login --key-stdin'. " +
+				"An account from a headless sign-up that didn't finish has no password you know: set one with " +
+				"\"Forgot password\" on the web app's sign-in page first.")
 	default:
 		return signupError(err)
 	}
@@ -354,21 +274,17 @@ func runHeadlessSignup(cmd *cobra.Command, b browserLoginOpts, o headlessSignupO
 			termsafe.Text(u.Email), shortDuration(wait))
 	}
 	token, err := signupWait(ctx, app, cg, pool, u.Email, password, wait)
-	if errors.Is(err, errSignupNotOurs) {
-		// A password left from an earlier attempt that never created this
-		// account (it was there already): drop it, and don't try it again.
-		_ = secrets.Delete(account)
-		return clierr.New("auth_account_exists", "an account for "+u.Email+" may already exist").
-			WithHint("Sign in with 'bronto auth login --browser', or sign up with another address.")
-	}
 	if err != nil {
 		return err
 	}
 
-	key, fallback, err := signupStoreKey(ctx, profile, rec, b.force, baseURL, token)
+	key, fallback, err := signupStoreKey(ctx, profile, b.force, baseURL, token)
 	if err != nil {
 		return err
 	}
+	// The profile has a working way in now: a later failure isn't a reason
+	// to reset the password.
+	resetNeeded = false
 	return finishSignup(ctx, app, machine, profile, u, region, baseURL, key, fallback)
 }
 
@@ -377,32 +293,8 @@ func signupLockName(profile string) string {
 	return "signup/" + profile
 }
 
-// signupRestoreKey stores a marked key in the profile unless it's there.
-// Other credentials in the profile were refused already, or --force
-// replaces them.
-func signupRestoreKey(ctx context.Context, profile, key string) (bool, error) {
-	unlock, err := secrets.LockProfile(ctx, profile)
-	if err != nil {
-		return false, err
-	}
-	defer unlock()
-	if stored, fromFile, err := secrets.Get(profile); err == nil && subtle.ConstantTimeCompare([]byte(stored), []byte(key)) == 1 {
-		return fromFile, nil
-	}
-	return secrets.Store(profile, key)
-}
-
-// keyStoredBy reports whether key is the one an unfinished sign-up for email
-// stored for profile.
-func keyStoredBy(profile, email, key string) bool {
-	rec, found, err := loadSignup(profile)
-	return err == nil && found && key != "" && rec.Key != "" && strings.EqualFold(rec.Email, email) &&
-		subtle.ConstantTimeCompare([]byte(rec.Key), []byte(key)) == 1
-}
-
 // finishSignup does what follows storing the new account's key: the
-// profile's region and default, and the key check. It forgets the sign-up
-// only once all of that is done.
+// profile's region and default, and the key check.
 func finishSignup(ctx context.Context, app *App, machine bool, profile string, u auth.NewUser,
 	region, baseURL, key string, fallback bool,
 ) error {
@@ -419,7 +311,6 @@ func finishSignup(ctx context.Context, app *App, machine bool, profile string, u
 	if err := signupCheckKey(ctx, regionCandidate{region: region, baseURL: baseURL}, key); err != nil {
 		return err
 	}
-	_ = secrets.Delete(signupAccount(profile))
 	return reportSignup(app, machine, profile, u, region, fallback)
 }
 
@@ -432,19 +323,30 @@ func signupWait(ctx context.Context, app *App, cg signupCognito, pool auth.Passw
 	start := time.Now()
 	lastNote := time.Duration(0)
 	provisioning := false
+	// outage is the last sign-in that failed for a passing reason, cleared
+	// by any other answer: a wait that ends during one reports it, not an
+	// unverified email.
+	var outage error
+	timedOut := func() error {
+		if outage != nil {
+			return signupOutageTimeout(wait, outage)
+		}
+		return signupTimeout(wait)
+	}
 	for {
 		token, err := cg.SignIn(wctx, pool, email, password)
 		if err == nil {
 			return token, nil
 		}
 		interval := signupPollInterval
+		passing := false
 		switch {
 		case ctx.Err() != nil:
 			return "", ctx.Err()
 		case wctx.Err() != nil:
-			return "", signupTimeout(wait)
+			return "", timedOut()
 		case auth.IsCognitoError(err, "UserNotConfirmedException"):
-		case auth.IsTriggerError(err, "PreTokenGeneration"), isTimeoutErr(err):
+		case auth.IsTriggerError(err, "PreTokenGeneration"):
 			// The organization is set up after verification; sign-in fails
 			// until it's ready.
 			if !provisioning {
@@ -452,12 +354,20 @@ func signupWait(ctx context.Context, app *App, cg signupCognito, pool auth.Passw
 				app.Notef("Email verified. Setting up your organization (this can take a few minutes)...\n")
 			}
 			interval = signupProvisionInterval
-		case isWrongPassword(err):
-			// The stored password isn't this account's: it belongs to an
-			// account that existed already, not to this sign-up.
-			return "", errSignupNotOurs
+		case isPassingSignInErr(err):
+			// A network failure, throttling or a Cognito outage says nothing
+			// about the sign-up: keep trying until the wait ends.
+			if outage == nil {
+				app.Notef("Can't sign in right now (%s); retrying...\n", termsafe.Text(err.Error()))
+			}
+			passing, interval = true, signupProvisionInterval
 		default:
 			return "", signupError(err)
+		}
+		if passing {
+			outage = err
+		} else {
+			outage = nil
 		}
 		if elapsed := time.Since(start); elapsed-lastNote >= time.Minute {
 			lastNote = elapsed
@@ -467,7 +377,7 @@ func signupWait(ctx context.Context, app *App, cg signupCognito, pool auth.Passw
 		case <-ctx.Done():
 			return "", ctx.Err()
 		case <-wctx.Done():
-			return "", signupTimeout(wait)
+			return "", timedOut()
 		case <-time.After(interval):
 		}
 	}
@@ -482,28 +392,39 @@ func isGenericSignupRefusal(err error) bool {
 	return strings.Contains(auth.TriggerMessage(err, "PreSignUp"), "issue provisioning your account")
 }
 
-// errSignupNotOurs is a sign-in refused with the sign-up's own password.
-var errSignupNotOurs = errors.New("the sign-up's password doesn't sign in to this account")
-
-// isWrongPassword reports a sign-in refused for the password itself.
-// NotAuthorizedException also covers lockouts ("Password attempts
-// exceeded") and disabled users, which say nothing about whose password it
-// is: those keep the password, and go to signupError.
-func isWrongPassword(err error) bool {
-	var e *auth.CognitoError
-	return errors.As(err, &e) && e.Type == "NotAuthorizedException" &&
-		strings.Contains(strings.ToLower(e.Message), "incorrect username or password")
-}
-
 func signupTimeout(wait time.Duration) error {
-	return clierr.New("timeout", "the email was not verified within "+shortDuration(wait)).
-		WithHint("The account exists. After clicking the link, run the same command again to finish; " +
-			"'bronto auth logout' discards the unfinished sign-up instead.")
+	return clierr.New("timeout", "the email was not verified within "+shortDuration(wait))
 }
 
-func isTimeoutErr(err error) bool {
+func signupOutageTimeout(wait time.Duration, outage error) error {
+	return clierr.New("timeout", "couldn't sign in to the new account within "+shortDuration(wait)+": "+outage.Error())
+}
+
+// signupUnfinishedHint is the way into an account whose sign-up stopped
+// before its API key was stored: its generated password is gone.
+func signupUnfinishedHint(email string) string {
+	return "The account for " + email + " exists, with a generated password that was never shown or kept. " +
+		"Once its email is verified, set a password with \"Forgot password\" on the web app's sign-in page, " +
+		"then run 'bronto auth login'."
+}
+
+// isPassingSignInErr reports a sign-in that failed for a reason unrelated to
+// the account: no connection, throttling, or a Cognito server error.
+func isPassingSignInErr(err error) bool {
 	var ce *clierr.Error
-	return errors.As(err, &ce) && ce.Code == "timeout"
+	if errors.As(err, &ce) {
+		return ce.Retryable
+	}
+	var e *auth.CognitoError
+	if !errors.As(err, &e) {
+		return false
+	}
+	switch e.Type {
+	case "TooManyRequestsException", "LimitExceededException", "InternalErrorException":
+		return true
+	}
+	// No error type in the body: the HTTP status, such as "503 Service Unavailable".
+	return strings.HasPrefix(e.Type, "5")
 }
 
 // signupError turns a Cognito refusal into a CLI error. Cognito's messages
@@ -565,7 +486,7 @@ func signupCreateKey(ctx context.Context, baseURL, idToken string) (string, erro
 // credentials for the profile while this one waited, and none can in
 // between. The key is stored before it's checked, as its value exists
 // nowhere else.
-func signupStoreKey(ctx context.Context, profile string, rec signupRecord, force bool, baseURL, token string) (key string, fallback bool, err error) {
+func signupStoreKey(ctx context.Context, profile string, force bool, baseURL, token string) (key string, fallback bool, err error) {
 	unlock, err := secrets.LockProfile(ctx, profile)
 	if err != nil {
 		return "", false, err
@@ -582,17 +503,8 @@ func signupStoreKey(ctx context.Context, profile string, rec signupRecord, force
 	defer cancel()
 	if key, err = signupCreateKey(nctx, baseURL, token); err != nil {
 		if ctx.Err() == nil && nctx.Err() != nil {
-			return "", false, clierr.New("timeout", "creating the API key timed out").WithRetryable().
-				WithHint("Run the same command again to finish the sign-up.")
+			return "", false, clierr.New("timeout", "creating the API key timed out")
 		}
-		return "", false, err
-	}
-	// The password is no longer needed. In its place, before the profile
-	// gets the key, the record holds the key: a rerun after an interruption
-	// at any point from here stores it and finishes. If the record can't be
-	// written, the password stays and nothing is stored.
-	rec.Password, rec.Key = "", key
-	if err := saveSignup(profile, rec); err != nil {
 		return "", false, err
 	}
 	fallback, err = secrets.Store(profile, key)

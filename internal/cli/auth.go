@@ -18,7 +18,6 @@ import (
 	"github.com/bronto-community/bronto-cli/internal/clierr"
 	"github.com/bronto-community/bronto-cli/internal/config"
 	"github.com/bronto-community/bronto-cli/internal/secrets"
-	"github.com/bronto-community/bronto-cli/internal/termsafe"
 	"github.com/bronto-community/bronto-cli/internal/version"
 )
 
@@ -392,15 +391,6 @@ signed-in email). status is ok when the API accepts the credential.`,
 				}
 			}
 
-			// No credential yet, but a headless sign-up waiting to finish.
-			pending := false
-			if status == "no key" {
-				if rec, found, _ := loadSignup(profileOrDefault(app.Config.Profile())); found {
-					pending = true
-					status = "sign-up for " + termsafe.Text(rec.Email) + " not finished"
-				}
-			}
-
 			region := ""
 			if v, ok := app.Config.Get("region"); ok {
 				region = v.Val
@@ -432,13 +422,9 @@ signed-in email). status is ok when the API accepts the credential.`,
 				return liveErr
 			}
 			if status != "ok" {
-				ce := clierr.New("auth_status_not_ok", fmt.Sprintf("credential check failed: %s", status)).
+				return clierr.New("auth_status_not_ok",
+					fmt.Sprintf("credential check failed: %s", status)).
 					WithHint("Run 'bronto auth login' to store a working key, or set BRONTO_API_KEY.")
-				if pending {
-					ce = ce.WithHint("Run the same 'bronto auth login --signup --headless' command again to finish " +
-						"the sign-up, or 'bronto auth logout' to discard it.")
-				}
-				return ce
 			}
 			return nil
 		},
@@ -545,18 +531,6 @@ func newAuthLogoutCmd() *cobra.Command {
 			}
 			if err := secrets.Delete(profile); err != nil {
 				return err
-			}
-			// An unfinished headless sign-up keeps the account's generated
-			// password: logging out of the profile drops it too, unreadable
-			// or not.
-			if rec, found, lerr := loadSignup(profile); found || lerr != nil {
-				if err := secrets.Delete(signupAccount(profile)); err != nil {
-					return err
-				}
-				if found && rec.Key == "" {
-					_, _ = fmt.Fprintf(app.Stderr, "Discarded the unfinished sign-up for %s. To use that account, "+
-						"set a password with \"Forgot password\" on the web app's sign-in page.\n", termsafe.Text(rec.Email))
-				}
 			}
 			app.Notef("Logged out — removed credentials for profile %q.\n", profile)
 			return nil
