@@ -75,35 +75,7 @@ func TestDashboardsApplyLive(t *testing.T) {
 		return true, nil
 	})
 
-	// Search can see the spans before GET /logs lists their datasets, and
-	// apply resolves dataset names from that list, so wait for it too
-	// (#253: apply failed with `no dataset ".traces/…"`).
-	PollUntil(t, seedPollBudget(), 10*time.Second, func() (bool, error) {
-		res, err := r.Run(t.Context(), "", "datasets", "list", "-o", "json")
-		if err != nil {
-			return false, err
-		}
-		if res.ExitCode != 0 {
-			return false, fmt.Errorf("datasets list: exit %d: %s", res.ExitCode, res.Stderr)
-		}
-		var rows []struct {
-			Collection string `json:"collection"`
-			Log        string `json:"log"`
-		}
-		if err := json.Unmarshal([]byte(res.Stdout), &rows); err != nil {
-			return false, fmt.Errorf("datasets list: %w", err)
-		}
-		listed := map[string]bool{}
-		for _, row := range rows {
-			listed[row.Collection+"/"+row.Log] = true
-		}
-		for _, ds := range []string{dsA, dsB} {
-			if !listed[ds] {
-				return false, fmt.Errorf("%s not in datasets list yet", ds)
-			}
-		}
-		return true, nil
-	})
+	searchable := time.Now()
 
 	dashName := resourceName("dash")
 	requests, errRate := resourceName("requests"), resourceName("error-rate")
@@ -141,9 +113,36 @@ func TestDashboardsApplyLive(t *testing.T) {
 		Writes  int      `json:"writes"`
 		DryRun  bool     `json:"dry_run"`
 	}
+	// Search can see the spans before GET /logs lists their datasets, and
+	// apply resolves dataset names from that list (#253). A separate
+	// `datasets list` poll (#294) wasn't enough: it listed both datasets,
+	// and apply's own GET /logs moments later still missed one (#314). So
+	// apply itself is retried while, and only while, it can't resolve a
+	// seeded dataset. Apply resolves datasets before it reads or writes
+	// anything else, so a miss costs one request and changes nothing. Any
+	// other failure fails at once.
 	apply := func(path string, extra ...string) plan {
 		t.Helper()
-		res := mustExitZero(t, r, append([]string{"dashboards", "apply", "-f", path, "-o", "json"}, extra...)...)
+		args := append([]string{"dashboards", "apply", "-f", path, "-o", "json"}, extra...)
+		var res Result
+		PollUntil(t, seedPollBudget(), 10*time.Second, func() (bool, error) {
+			var err error
+			if res, err = r.Run(t.Context(), "", args...); err != nil {
+				return false, err
+			}
+			if res.ExitCode == 2 {
+				env := ParseErrorEnvelope(t, res.Stderr)
+				if env.Error.Code == "usage_invalid_manifest" && strings.Contains(env.Error.Message, `no dataset ".traces/`) {
+					return false, fmt.Errorf("GET /logs, which apply resolves dataset names from, still misses a seeded "+
+						"dataset %s after search saw its spans (Bronto-side lag in the dataset list): %s",
+						time.Since(searchable).Round(time.Second), env.Error.Message)
+				}
+			}
+			if res.ExitCode != 0 {
+				t.Fatalf("%v exited %d\nstdout: %s\nstderr: %s", args, res.ExitCode, res.Stdout, res.Stderr)
+			}
+			return true, nil
+		})
 		var p plan
 		if err := json.Unmarshal([]byte(res.Stdout), &p); err != nil {
 			t.Fatalf("apply -o json: %v\n%s", err, res.Stdout)
