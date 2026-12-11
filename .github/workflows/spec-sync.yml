@@ -128,7 +128,12 @@ jobs:
 
       - name: Mint a token for the pull request
         id: app
-        if: steps.update.outputs.rc == '0' || steps.update.outputs.rc == '2'
+        # Gate on the re-vendor step having run. When the upstream spec is
+        # unchanged that step is skipped and steps.update.outputs.rc is
+        # null, and Actions coerces null == '0' to 0 == 0, i.e. true: that
+        # sent every no-change run into the PR step, which then died on the
+        # missing digest (#317).
+        if: steps.update.outcome == 'success' && (steps.update.outputs.rc == '0' || steps.update.outputs.rc == '2')
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           # Org secrets, shared with the release workflow's tap token. The
@@ -140,7 +145,8 @@ jobs:
 
       - name: Open the pull request
         id: pr
-        if: steps.update.outputs.rc == '0' || steps.update.outputs.rc == '2'
+        # Same gate as the token step above (#317).
+        if: steps.update.outcome == 'success' && (steps.update.outputs.rc == '0' || steps.update.outputs.rc == '2')
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           DEFAULT_TOKEN: ${{ github.token }}
@@ -150,6 +156,16 @@ jobs:
           UPDATE_RC: ${{ steps.update.outputs.rc }}
           BASE_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
+          # Fail loudly rather than build a PR from missing inputs if the
+          # gate above ever lets a run through without a re-vendor.
+          case "$UPDATE_RC" in
+            0 | 2) ;;
+            *) echo "::error::No re-vendor result (rc='${UPDATE_RC}'); refusing to open a pull request."; exit 1 ;;
+          esac
+          if [ ! -s /tmp/oasdiff.md ]; then
+            echo "::error::The change digest /tmp/oasdiff.md is missing or empty; see the 'Build change digest' step."
+            exit 1
+          fi
           SHORT_SHA=$(printf '%s' "$UPSTREAM_SHA" | cut -c1-12)
           RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           TITLE="chore(spec): re-vendor the Bronto OpenAPI spec (upstream ${SHORT_SHA})"
