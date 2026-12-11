@@ -84,15 +84,19 @@ func TestUnbackedChecksDetectsPhantom(t *testing.T) {
 	}
 }
 
-func TestWorkflowJobsIncludesNameOverrides(t *testing.T) {
+func TestWorkflowJobsUsesNameOverride(t *testing.T) {
 	jobs, err := WorkflowJobs([]byte("jobs:\n  a:\n    runs-on: x\n  b:\n    name: Pretty\n    runs-on: x\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"a", "b", "Pretty"} {
+	for _, want := range []string{"a", "Pretty"} {
 		if !jobs[want] {
 			t.Errorf("missing %q in %v", want, jobs)
 		}
+	}
+	// GitHub reports b only as "Pretty": its id must not back a check.
+	if jobs["b"] {
+		t.Errorf("job id b backs a check, but the job reports as Pretty: %v", jobs)
 	}
 	merged := MergeJobs(jobs, map[string]bool{"docs-check": true})
 	if bad := UnbackedChecks([]string{"docs-check", "Pretty"}, merged); len(bad) != 0 {

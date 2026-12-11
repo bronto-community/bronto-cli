@@ -14,8 +14,9 @@ import (
 )
 
 // WorkflowJobs returns the set of status-check job names a GitHub Actions
-// workflow file can produce: every job id, plus the job's `name:` override
-// when it sets one (a job with `name:` reports under that name, not its id).
+// workflow file can produce: the job's `name:` when it sets one, else its
+// id. A job with `name:` reports only under that name, so its id must not
+// back a required check.
 func WorkflowJobs(workflowYAML []byte) (map[string]bool, error) {
 	var wf struct {
 		Jobs map[string]struct {
@@ -27,9 +28,10 @@ func WorkflowJobs(workflowYAML []byte) (map[string]bool, error) {
 	}
 	jobs := make(map[string]bool, len(wf.Jobs))
 	for id, j := range wf.Jobs {
-		jobs[id] = true
 		if j.Name != "" {
 			jobs[j.Name] = true
+		} else {
+			jobs[id] = true
 		}
 	}
 	return jobs, nil
