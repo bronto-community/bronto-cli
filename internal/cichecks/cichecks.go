@@ -1,6 +1,6 @@
 // Package cichecks backs the ruleset<->workflow tripwire: it verifies that
 // every status check the branch-protection ruleset marks REQUIRED is
-// actually produced by a job in the CI workflow. This is the failure that
+// actually produced by a job in some workflow under .github/workflows. This is the failure that
 // wedged development after the #63 CI-hardening work — the ruleset required
 // a check named "generate-clean" while ci.yml had renamed that job to
 // "repo-gates", so every PR waited forever on a context that would never
@@ -13,20 +13,37 @@ import (
 	yaml "gopkg.in/yaml.v3"
 )
 
-// WorkflowJobs returns the set of job ids defined in a GitHub Actions
-// workflow file.
+// WorkflowJobs returns the set of status-check job names a GitHub Actions
+// workflow file can produce: every job id, plus the job's `name:` override
+// when it sets one (a job with `name:` reports under that name, not its id).
 func WorkflowJobs(workflowYAML []byte) (map[string]bool, error) {
 	var wf struct {
-		Jobs map[string]yaml.Node `yaml:"jobs"`
+		Jobs map[string]struct {
+			Name string `yaml:"name"`
+		} `yaml:"jobs"`
 	}
 	if err := yaml.Unmarshal(workflowYAML, &wf); err != nil {
 		return nil, err
 	}
 	jobs := make(map[string]bool, len(wf.Jobs))
-	for id := range wf.Jobs {
+	for id, j := range wf.Jobs {
 		jobs[id] = true
+		if j.Name != "" {
+			jobs[j.Name] = true
+		}
 	}
 	return jobs, nil
+}
+
+// MergeJobs unions job sets, e.g. from several workflow files.
+func MergeJobs(sets ...map[string]bool) map[string]bool {
+	out := map[string]bool{}
+	for _, s := range sets {
+		for k := range s {
+			out[k] = true
+		}
+	}
+	return out
 }
 
 // BaseJob strips a matrix suffix from a status-check context to recover the
