@@ -75,7 +75,7 @@ Every code `bronto` emits is listed below. Scripts should match on `code`.
 | `auth_insufficient_role` | 3 | the key lacks permission (HTTP 403), often an ingestion-only key |
 | `auth_missing_key` | 3 | no key from flag, environment, or keychain |
 | `auth_status_not_ok` | 3 | `bronto auth status` found no usable key, or the API rejected it (401 or 403). Network and server failures keep their own code |
-| `auth_expired` | 3 | the browser sign-in session expired or was revoked; run `bronto auth login` again |
+| `auth_expired` | 3 | the browser sign-in session expired or was revoked; run `bronto auth login --browser` again |
 | `auth_refresh_failed` | 3 | Cognito refused to refresh the browser sign-in session for another reason, such as an unknown app client |
 | `auth_login_denied` | 3 | the browser sign-in was cancelled or denied |
 | `auth_login_failed` | 3 | the browser sign-in ended with an error from the web app, or its response couldn't be read |

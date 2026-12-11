@@ -659,7 +659,7 @@ func TestStoredSessionSendsBearerAndRefreshes(t *testing.T) {
 func TestExpiredSessionFailsCommandsWithAuthExpired(t *testing.T) {
 	r := browserLoginEnv(t)
 	r.tok = func() (*auth.Tokens, error) {
-		return nil, clierr.New("auth_expired", "revoked").WithHint("Run 'bronto auth login' to sign in again.")
+		return nil, clierr.New("auth_expired", "revoked").WithHint("Run 'bronto auth login --browser' to sign in again.")
 	}
 	storeSession(t, secrets.Session{Region: "eu", Pool: "social", ClientID: "client-1",
 		RefreshToken: "rt-secret", IDToken: aliceTok("expired"), ExpiresAt: time.Now().Add(-time.Minute)})

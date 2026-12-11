@@ -49,12 +49,12 @@ func ParseSession(stored string) (*Session, error) {
 	var s Session
 	if err := json.Unmarshal([]byte(stored), &s); err != nil || s.Type != sessionType {
 		return nil, clierr.New("config_parse_error", "the stored browser-login session is unreadable").
-			WithHint("Run 'bronto auth login' to sign in again.")
+			WithHint("Run 'bronto auth login --browser' to sign in again.")
 	}
 	if s.V != 1 {
 		return nil, clierr.New("config_parse_error",
 			fmt.Sprintf("the stored session has version %d, which this bronto CLI does not support", s.V)).
-			WithHint("Upgrade the bronto CLI, or run 'bronto auth login' to sign in again.")
+			WithHint("Upgrade the bronto CLI, or run 'bronto auth login --browser' to sign in again.")
 	}
 	return &s, nil
 }
