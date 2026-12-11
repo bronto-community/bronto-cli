@@ -222,9 +222,11 @@ func runHeadlessSignup(cmd *cobra.Command, b browserLoginOpts, o headlessSignupO
 	if err != nil {
 		return err
 	}
-	accountExists := false
+	// resetNeeded is whether a password reset is the only way into the
+	// account: from its creation until its API key is stored.
+	resetNeeded := false
 	defer func() {
-		if err == nil || !accountExists {
+		if err == nil || !resetNeeded {
 			return
 		}
 		var ce *clierr.Error
@@ -243,7 +245,7 @@ func runHeadlessSignup(cmd *cobra.Command, b browserLoginOpts, o headlessSignupO
 	err = cg.SignUp(ctx, pool, u, password)
 	switch {
 	case err == nil:
-		accountExists = true
+		resetNeeded = true
 		app.Notef("Account created for %s.\n", termsafe.Text(u.Email))
 	// An email that has an account is refused with a generic message; other
 	// refusals pass through as they are.
@@ -280,6 +282,9 @@ func runHeadlessSignup(cmd *cobra.Command, b browserLoginOpts, o headlessSignupO
 	if err != nil {
 		return err
 	}
+	// The profile has a working way in now: a later failure isn't a reason
+	// to reset the password.
+	resetNeeded = false
 	return finishSignup(ctx, app, machine, profile, u, region, baseURL, key, fallback)
 }
 
@@ -341,7 +346,7 @@ func signupWait(ctx context.Context, app *App, cg signupCognito, pool auth.Passw
 		case wctx.Err() != nil:
 			return "", timedOut()
 		case auth.IsCognitoError(err, "UserNotConfirmedException"):
-		case auth.IsTriggerError(err, "PreTokenGeneration"), isTimeoutErr(err):
+		case auth.IsTriggerError(err, "PreTokenGeneration"):
 			// The organization is set up after verification; sign-in fails
 			// until it's ready.
 			if !provisioning {
@@ -420,11 +425,6 @@ func isPassingSignInErr(err error) bool {
 	}
 	// No error type in the body: the HTTP status, such as "503 Service Unavailable".
 	return strings.HasPrefix(e.Type, "5")
-}
-
-func isTimeoutErr(err error) bool {
-	var ce *clierr.Error
-	return errors.As(err, &ce) && ce.Code == "timeout"
 }
 
 // signupError turns a Cognito refusal into a CLI error. Cognito's messages

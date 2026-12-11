@@ -63,8 +63,9 @@ func (f *fakePool) SignIn(_ context.Context, _ auth.PasswordPool, _, pw string) 
 // fakeKeyAPI is the Bronto API: it creates one key for the ID token and
 // accepts that key on the region probe.
 type fakeKeyAPI struct {
-	mu      sync.Mutex
-	created []map[string]any
+	mu        sync.Mutex
+	created   []map[string]any
+	rejectKey bool // refuses the created key on the check
 }
 
 func (a *fakeKeyAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -81,7 +82,10 @@ func (a *fakeKeyAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a.mu.Unlock()
 		_ = json.NewEncoder(w).Encode(map[string]any{"api_key": signupTestKey})
 	case r.URL.Path == "/logs":
-		if r.Header.Get("X-BRONTO-API-KEY") != signupTestKey {
+		a.mu.Lock()
+		reject := a.rejectKey
+		a.mu.Unlock()
+		if reject || r.Header.Get("X-BRONTO-API-KEY") != signupTestKey {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
@@ -498,5 +502,41 @@ func TestHeadlessSignupInterruptSaysHowIntoTheAccount(t *testing.T) {
 	wantPasswordNotStored(t, pool)
 	if !strings.Contains(stderr, "Forgot password") {
 		t.Fatalf("stderr: %s", stderr)
+	}
+}
+
+// A request that times out is an outage like any other: it's retried, it
+// doesn't claim the email was verified, and a wait that ends during it says
+// so.
+func TestHeadlessSignupTreatsRequestTimeoutsAsAnOutage(t *testing.T) {
+	timeouts := make([]error, 1000)
+	for i := range timeouts {
+		timeouts[i] = clierr.New("timeout", "request timed out").WithRetryable()
+	}
+	headlessEnv(t, &fakePool{signIns: timeouts})
+	_, stderr, err := runCLI(t, append(headlessArgs, "--wait", "50ms")...)
+	ce := wantCLIErr(t, err, "timeout", 5)
+	if !strings.Contains(ce.Message, "request timed out") || strings.Contains(stderr, "Email verified") {
+		t.Fatalf("message %q\nstderr: %s", ce.Message, stderr)
+	}
+}
+
+// Once the key is stored the profile works: a failure after that, such as
+// the key check, doesn't send anyone to reset the password.
+func TestHeadlessSignupNoResetHintOnceTheKeyIsStored(t *testing.T) {
+	pool := &fakePool{}
+	keys := headlessEnv(t, pool)
+	keys.rejectKey = true
+	stubVar(t, &signupKeyCheckWait, 10*time.Millisecond)
+	_, stderr, err := runCLI(t, headlessArgs...)
+	if err == nil {
+		t.Fatal("the refused key passed its check")
+	}
+	if got, _, _ := secrets.Get("default"); got != signupTestKey {
+		t.Fatalf("stored credential = %q", got)
+	}
+	var ce *clierr.Error
+	if (errors.As(err, &ce) && strings.Contains(ce.Hint, "Forgot password")) || strings.Contains(stderr, "Forgot password") {
+		t.Fatalf("hint %v\nstderr: %s", ce, stderr)
 	}
 }
