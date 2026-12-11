@@ -89,7 +89,7 @@ func (c *Cognito) call(ctx context.Context, action string, in, out any) error {
 	switch e.Type {
 	case "NotAuthorizedException":
 		return clierr.New("auth_expired", "the session has expired or was revoked").
-			WithHint("Run 'bronto auth login' to sign in again.")
+			WithHint("Run 'bronto auth login --browser' to sign in again.")
 	case "TooManyRequestsException":
 		return clierr.New("rate_limited", "Cognito is rate limiting sign-in requests").WithRetryable()
 	}
