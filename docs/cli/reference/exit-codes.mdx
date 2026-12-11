@@ -81,7 +81,9 @@ Every code `bronto` emits is listed below. Scripts should match on `code`.
 | `auth_login_failed` | 3 | the browser sign-in ended with an error from the web app, or its response couldn't be read |
 | `auth_listener_failed` | 3 | `bronto auth login` couldn't listen on 127.0.0.1 for the browser sign-in |
 | `auth_account_exists` | 3 | `bronto auth login --signup --headless` was given an email that may already have an account; sign in instead |
-| `auth_signup_in_progress` | 3 | Another `bronto auth login --signup --headless` for the same email and profile is still running; let it finish, or stop it and rerun |
+| `auth_signup_in_progress` | 3 | Another `bronto auth login --signup --headless` in the same profile is still running; let it finish, or stop it and rerun |
+| `auth_signup_pending` | 3 | the profile has an unfinished headless sign-up with other details; rerun with the same details, use another `--profile`, or pass `--force` to drop it |
+| `auth_signup_unreadable` | 3 | the profile's unfinished headless sign-up can't be read; `bronto auth logout` discards it |
 | `auth_signup_failed` | 3 | the headless sign-up was refused, for example a rejected name, or too many sign-in attempts |
 | `auth_headless_unavailable` | 3 | the headless sign-up isn't available in that region yet; use `--signup` with a browser |
 | `usage_profile_in_use` | 2 | the headless sign-up's profile already has credentials; pass `--profile <name>` or `--force` |
