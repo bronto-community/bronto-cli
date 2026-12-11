@@ -78,9 +78,40 @@ func (c *Cognito) Revoke(ctx context.Context, clientID, refreshToken string) err
 	}, &struct{}{})
 }
 
-// call makes one Cognito JSON 1.1 request. Bodies carry tokens, so
-// neither requests nor responses are ever logged.
+// call makes one Cognito request for the session (refresh, revoke) and
+// types its service errors for that use.
 func (c *Cognito) call(ctx context.Context, action string, in, out any) error {
+	err := c.do(ctx, action, "refresh the session", in, out)
+	var e *CognitoError
+	if !errors.As(err, &e) {
+		return err
+	}
+	switch e.Type {
+	case "NotAuthorizedException":
+		return clierr.New("auth_expired", "the session has expired or was revoked").
+			WithHint("Run 'bronto auth login' to sign in again.")
+	case "TooManyRequestsException":
+		return clierr.New("rate_limited", "Cognito is rate limiting sign-in requests").WithRetryable()
+	}
+	return clierr.New("auth_refresh_failed", fmt.Sprintf("Cognito %s failed: %s %s", action, e.Type, e.Message))
+}
+
+// CognitoError is a Cognito service error, with the bare exception name
+// ("UserNotConfirmedException") as its Type.
+type CognitoError struct{ Type, Message string }
+
+func (e *CognitoError) Error() string { return e.Type + ": " + e.Message }
+
+// IsCognitoError reports whether err is the Cognito error of type typ.
+func IsCognitoError(err error, typ string) bool {
+	var e *CognitoError
+	return errors.As(err, &e) && e.Type == typ
+}
+
+// do makes one Cognito JSON 1.1 request. Bodies carry passwords' proofs
+// and tokens, so neither requests nor responses are ever logged. A service
+// error is a *CognitoError; purpose says what a transport error interrupted.
+func (c *Cognito) do(ctx context.Context, action, purpose string, in, out any) error {
 	body, err := json.Marshal(in)
 	if err != nil {
 		return err
@@ -93,16 +124,19 @@ func (c *Cognito) call(ctx context.Context, action string, in, out any) error {
 	req.Header.Set("X-Amz-Target", "AWSCognitoIdentityProviderService."+action)
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return cognitoTransportError(ctx, err)
+		return cognitoTransportError(ctx, purpose, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	b, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
 		// A response cut off mid-body (a timeout, a dropped connection) is
 		// the same kind of failure as no response at all.
-		return cognitoTransportError(ctx, err)
+		return cognitoTransportError(ctx, purpose, err)
 	}
 	if resp.StatusCode == http.StatusOK {
+		if out == nil {
+			return nil
+		}
 		return json.Unmarshal(b, out)
 	}
 	var e struct {
@@ -112,17 +146,10 @@ func (c *Cognito) call(ctx context.Context, action string, in, out any) error {
 	_ = json.Unmarshal(b, &e)
 	// __type may be namespaced: "com.amazonaws...#NotAuthorizedException".
 	typ := e.Type[strings.LastIndex(e.Type, "#")+1:]
-	switch typ {
-	case "NotAuthorizedException":
-		return clierr.New("auth_expired", "the session has expired or was revoked").
-			WithHint("Run 'bronto auth login' to sign in again.")
-	case "TooManyRequestsException":
-		return clierr.New("rate_limited", "Cognito is rate limiting sign-in requests").WithRetryable()
-	}
 	if typ == "" {
 		typ = resp.Status
 	}
-	return clierr.New("auth_refresh_failed", fmt.Sprintf("Cognito %s failed: %s %s", action, typ, e.Message))
+	return &CognitoError{Type: typ, Message: e.Message}
 }
 
 // IDClaims are the ID token claims the CLI shows. They are read without
@@ -166,14 +193,14 @@ func ParseIDToken(tok string) (*IDClaims, error) {
 // passes through, a timeout is "timeout" (exit 5), anything else is
 // "network_error". Both are retryable, so a command fails with the same
 // code whether or not it had to refresh the session first.
-func cognitoTransportError(ctx context.Context, err error) error {
+func cognitoTransportError(ctx context.Context, purpose string, err error) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
 	err = api.ClassifyTransportError(ctx, err)
 	var ce *clierr.Error
 	if errors.As(err, &ce) {
-		ce.Message = "could not reach Cognito to refresh the session: " + ce.Message
+		ce.Message = "could not reach Cognito to " + purpose + ": " + ce.Message
 		if ce.Code == "network_error" {
 			ce.Hint = "Check your network connection, then retry."
 		}

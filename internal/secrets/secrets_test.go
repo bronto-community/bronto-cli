@@ -52,6 +52,31 @@ func TestStoreGetDeleteRoundTrip(t *testing.T) {
 	}
 }
 
+// StoreIn writes to the one store it's told, never the other, and GetFile
+// reads the file even when the keychain holds a different value.
+func TestStoreInKeepsToOneStore(t *testing.T) {
+	keyring.MockInit()
+	t.Setenv("BRONTO_CONFIG_DIR", t.TempDir())
+	if !KeychainAvailable() {
+		t.Fatal("the mock keychain reads as unavailable")
+	}
+	if err := StoreIn("otel:x", "in-keychain", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := GetFile("otel:x"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("the keychain store wrote the file: %v", err)
+	}
+	if err := StoreIn("otel:x", "in-file", true); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := GetFile("otel:x"); err != nil || got != "in-file" {
+		t.Fatalf("file = %q, %v", got, err)
+	}
+	if got, _, _ := Get("otel:x"); got != "in-keychain" {
+		t.Fatalf("the file store changed the keychain: %q", got)
+	}
+}
+
 func TestEmptyProfileMapsToDefault(t *testing.T) {
 	keyring.MockInit()
 	t.Setenv("BRONTO_CONFIG_DIR", t.TempDir())

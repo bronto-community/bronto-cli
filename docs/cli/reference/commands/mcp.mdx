@@ -36,6 +36,7 @@ bronto mcp add <agent> [flags]
 
 | Flag | Short | Type | Default | Description |
 | --- | --- | --- | --- | --- |
+| `--auth` |  | string | `oauth` | how the agent signs in: oauth (in the agent, after adding) or key (a 30-day API key this command creates, sent in a header; nothing to sign in to) |
 | `--name` |  | string |  | server name (default from the MCP URL, e.g. bronto-eu or bronto-us) |
 | `--yes` |  | bool |  | apply the displayed plan without prompting |
 

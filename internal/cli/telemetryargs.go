@@ -78,25 +78,35 @@ var flagClasses = map[string]argClass{
 
 	"bucket":     argName, // S3 bucket name
 	"config-dir": argName, // local path
-	"download":   argName, // local path
-	"exclude":    argName, // regex
-	"filename":   argName, // local path
-	"group":      argName, // id or name
-	"groups":     argName, // ids or names
-	"highlight":  argName, // regex
-	"include":    argName, // regex
-	"input":      argName, // local path
-	"jq":         argName,
-	"local":      argName, // local path
-	"message":    argName,
-	"name":       argName, // a tag name
-	"prefix":     argName, // S3 key prefix
-	"roles":      argName, // ids or names
-	"select":     argName, // expressions can hold literals
-	"user":       argName, // id or email
-	"users":      argName, // ids or emails
-	"value":      argName, // a tag value
-	"widget-ids": argName, // ids or names
+	"key-store":  argValue,
+	"auth":       argValue, // mcp add: oauth or key
+	"mcp-auth":   argValue, // setup: oauth or key
+
+	// Sign-up attribution: campaign names, no personal data.
+	"utm-source":   argValue,
+	"utm-medium":   argValue,
+	"utm-campaign": argValue,
+	"utm-content":  argValue,
+	"utm-term":     argValue,
+	"download":     argName, // local path
+	"exclude":      argName, // regex
+	"filename":     argName, // local path
+	"group":        argName, // id or name
+	"groups":       argName, // ids or names
+	"highlight":    argName, // regex
+	"include":      argName, // regex
+	"input":        argName, // local path
+	"jq":           argName,
+	"local":        argName, // local path
+	"message":      argName,
+	"name":         argName, // a tag name
+	"prefix":       argName, // S3 key prefix
+	"roles":        argName, // ids or names
+	"select":       argName, // expressions can hold literals
+	"user":         argName, // id or email
+	"users":        argName, // ids or emails
+	"value":        argName, // a tag value
+	"widget-ids":   argName, // ids or names
 
 	"from-expr": argQuery,
 	"where":     argQuery,
@@ -112,6 +122,13 @@ var flagClasses = map[string]argClass{
 	"ingest-url": argURL,
 
 	"api-key": argSecret,
+
+	// headless sign-up: personal details, never recorded
+	"email":      argSecret,
+	"first-name": argSecret,
+	"last-name":  argSecret,
+	"org-name":   argSecret,
+	"phone":      argSecret,
 }
 
 // argPlaceholders classifies positional arguments by the placeholder that

@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"regexp"
 	"runtime"
+	"sort"
 	"strings"
 	"time"
 
@@ -178,12 +179,15 @@ func newMCPCmd() *cobra.Command {
 		"remove": "Remove the Bronto MCP server from an agent, after showing the plan",
 	}
 	for _, verb := range []string{"add", "print", "remove"} {
-		var name string
+		var name, auth string
 		var yes bool
 		cmd := &cobra.Command{Use: verb + " <agent>", Short: short[verb], Args: cobra.ExactArgs(1), ValidArgs: []string{"claude-code", "codex", "cursor"}}
 		cmd.Flags().StringVar(&name, "name", "", "server name (default from the MCP URL, e.g. bronto-eu or bronto-us)")
 		if verb != "print" {
 			cmd.Flags().BoolVar(&yes, "yes", false, "apply the displayed plan without prompting")
+		}
+		if verb == "add" {
+			cmd.Flags().StringVar(&auth, "auth", "oauth", "how the agent signs in: oauth (in the agent, after adding) or key (a 30-day API key this command creates, sent in a header; nothing to sign in to)")
 		}
 		cmd.RunE = func(cmd *cobra.Command, args []string) error {
 			if err := checkAgent(args[0]); err != nil {
@@ -200,18 +204,40 @@ func newMCPCmd() *cobra.Command {
 			if verb == "print" {
 				return printMCP(app, args[0], server, url)
 			}
-			m, err := planMCP(args[0], server, url, verb)
+			useKey, err := mcpAuthMode(auth)
 			if err != nil {
 				return err
 			}
-			ok, err := (changePlan{Changes: []fileChange{m.Change}}).Confirm(cmd, app, yes)
+			var keyApp *App
+			var key *mcpKeyPlan
+			if useKey {
+				if keyApp, key, err = planMCPKeyFor(cmd, app, args[0]); err != nil {
+					return err
+				}
+			}
+			m, err := planMCPWith(args[0], server, url, verb, key)
+			if err != nil {
+				return err
+			}
+			changes := m.changes()
+			if key != nil {
+				changes = append(changes, key.change())
+			}
+			ok, err := (changePlan{Changes: changes}).Confirm(cmd, app, yes)
 			if err != nil || !ok {
+				return err
+			}
+			if err := applyMCPKey(cmd.Context(), keyApp, args[0], m); err != nil {
 				return err
 			}
 			if err := m.apply(cmd.Context()); err != nil {
 				return err
 			}
-			if verb == "add" {
+			switch {
+			case verb == "remove":
+			case key != nil && m.Change.Action != "none":
+				app.Notef("%s sends its MCP key to Bronto: there's nothing to sign in to. Restart it to load %s.\n", agentDisplayName(args[0]), server)
+			default:
 				mcpSignIn(cmd, app, args[0], server, yes)
 			}
 			return nil
@@ -239,14 +265,42 @@ type mcpChange struct {
 	remove                                    bool
 	args                                      []string
 	Change                                    fileChange
+	// key, with --auth key: the API key the entry sends. A key still to be
+	// created is created by the caller and set here before apply.
+	key *mcpKeyPlan
+	// tighten: the file holds a key and others can read it, so apply makes
+	// it owner-only even when the entry is unchanged.
+	tighten bool
+	// dropKey: remove deletes the stored MCP key, entry present or not.
+	dropKey bool
+	extra   []fileChange
 }
 
-func planMCP(agent, server, url, verb string) (*mcpChange, error) {
+// changes is the plan to show: the entry, then permissions and the stored key.
+func (m *mcpChange) changes() []fileChange {
+	return append([]fileChange{m.Change}, m.extra...)
+}
+
+// mcpEntryHasKey reports whether an entry snapshot sends a Bronto MCP key.
+func mcpEntryHasKey(snapshot string) bool {
+	return strings.Contains(strings.ToUpper(snapshot), strings.ToUpper(mcpKeyHeader))
+}
+
+func (m *mcpChange) headers() map[string]string {
+	if m.key == nil || m.remove {
+		return nil
+	}
+	return m.key.headers()
+}
+
+// planMCPWith plans adding or removing the agent's MCP entry, with an MCP
+// key (--auth key) or nil for OAuth.
+func planMCPWith(agent, server, url, verb string, key *mcpKeyPlan) (*mcpChange, error) {
 	home, err := agentHomeDir()
 	if err != nil {
 		return nil, err
 	}
-	m := &mcpChange{agent: agent, server: server, url: url, remove: verb == "remove"}
+	m := &mcpChange{agent: agent, server: server, url: url, remove: verb == "remove", key: key}
 	m.path = agentConfigPath(home, agentHomeOverride(agent), agent)
 	// A symlinked config (dotfile managers) is edited where it points, which
 	// keeps the link.
@@ -254,7 +308,7 @@ func planMCP(agent, server, url, verb string) (*mcpChange, error) {
 		m.path = real
 	}
 	f, err := prepareFileChange(fileChange{File: m.path}, configValidator(agent), func(old []byte) ([]byte, error) {
-		next, c, err := editMCP(old, agent, server, url, m.remove)
+		next, c, err := editMCPEntry(old, agent, server, url, m.headers(), m.remove)
 		m.Change = c
 		return next, err
 	})
@@ -267,7 +321,7 @@ func planMCP(agent, server, url, verb string) (*mcpChange, error) {
 	}
 	m.Change.File = m.path
 	m.binary, m.args = mcpCLI(agent, verb, server, url)
-	if m.Change.Action == "replace" {
+	if m.Change.Action == "replace" || m.headers() != nil {
 		// claude can only replace by removing first, which would lose the old
 		// entry if the add then failed. One backed-up file write swaps it.
 		m.binary = ""
@@ -275,12 +329,46 @@ func planMCP(agent, server, url, verb string) (*mcpChange, error) {
 	if m.binary != "" && m.Change.Action != "none" {
 		m.Change.Note += "; run " + strings.Join(append([]string{strings.TrimSuffix(filepath.Base(m.binary), filepath.Ext(m.binary))}, m.args...), " ")
 	}
+	// An unchanged entry that holds a key, in a file others can read.
+	if !m.remove && m.Change.Action == "none" && mcpEntryHasKey(m.planned) && runtime.GOOS != "windows" && looseMode(m.path) {
+		m.tighten = true
+		m.extra = append(m.extra, fileChange{File: m.path, Action: "replace", Before: "readable by others", After: "readable only by you",
+			Note: "the " + server + " entry holds an MCP API key"})
+	}
+	if m.remove {
+		if k, err := mcpKeyLoad(agent); err == nil && k != "" {
+			m.dropKey = true
+			m.extra = append(m.extra, fileChange{File: "Bronto MCP API key", Action: "remove", Before: "stored", After: "absent",
+				Note: "deleted from the keychain or credentials file"})
+		}
+	}
 	return m, nil
 }
 
 func (m *mcpChange) apply(ctx context.Context) error {
+	if err := m.applyEntry(ctx); err != nil {
+		return err
+	}
+	if m.tighten {
+		if err := os.Chmod(m.path, 0o600); err != nil {
+			return planFileError(m.path, err)
+		}
+	}
+	if m.dropKey {
+		if err := mcpKeyDelete(m.agent); err != nil {
+			return clierr.New("config_io_error", "the MCP entry was removed, but its stored key couldn't be deleted: "+err.Error()).
+				WithHint("Rerun the remove to try again.")
+		}
+	}
+	return nil
+}
+
+func (m *mcpChange) applyEntry(ctx context.Context) error {
 	if m.Change.Action == "none" {
 		return nil
+	}
+	if m.key != nil && !m.remove && m.key.Secret == "" {
+		return clierr.New("auth_key_unavailable", "the MCP key wasn't created before the agent's config was written")
 	}
 	if err := mcpEntryUnchanged(m.path, m.agent, m.server, m.planned); err != nil {
 		return err
@@ -296,11 +384,15 @@ func (m *mcpChange) apply(ctx context.Context) error {
 		if err := mcpEntryMatches(old, m.path, m.agent, m.server, m.planned); err != nil {
 			return nil, err
 		}
-		next, _, err := editMCP(old, m.agent, m.server, m.url, m.remove)
+		next, _, err := editMCPEntry(old, m.agent, m.server, m.url, m.headers(), m.remove)
 		return next, err
 	})
 	if err != nil {
 		return err
+	}
+	if m.headers() != nil {
+		// The entry holds the key: readable only by the user.
+		fresh.writeMode = 0o600
 	}
 	fresh.Change = m.Change
 	_, err = fresh.Apply()
@@ -412,11 +504,30 @@ func mcpEntryMatches(data []byte, path, agent, name, planned string) error {
 	return nil
 }
 
+// editMCP adds, replaces or removes the agent's entry for name, signing in
+// with OAuth.
 func editMCP(old []byte, agent, name, url string, remove bool) ([]byte, fileChange, error) {
+	return editMCPEntry(old, agent, name, url, nil, remove)
+}
+
+// editMCPEntry is editMCP with headers: when set (--auth key), they are sent
+// on every request instead of an OAuth sign-in.
+func editMCPEntry(old []byte, agent, name, url string, headers map[string]string, remove bool) ([]byte, fileChange, error) {
 	c := fileChange{Action: "add", After: url, Note: "server " + name + "; the agent signs in with OAuth"}
-	desired := map[string]any{"url": url}
-	if agent == "claude-code" {
-		desired["type"] = "http"
+	if headers != nil {
+		c.Note = "server " + name + "; the agent sends an API key, no sign-in; this file is kept readable only by you"
+	}
+	var desired map[string]any
+	// same reports whether an existing entry is already what is asked for.
+	// Without a key, its URL with no Bronto key in its headers.
+	same := func(prev any) bool {
+		desired = mcpDesiredEntry(prev, agent, url, headers)
+		if headers == nil && mcpHasURL(prev, url) && !mcpHasKeyHeader(prev, agent) {
+			return true
+		}
+		a, _ := json.Marshal(prev)
+		b, _ := json.Marshal(desired)
+		return prev != nil && string(a) == string(b)
 	}
 	var prev any
 	var out []byte
@@ -433,7 +544,7 @@ func editMCP(old []byte, agent, name, url string, remove bool) ([]byte, fileChan
 			servers = map[string]any{}
 		}
 		prev = servers[name]
-		if (!remove && mcpHasURL(prev, url)) || (remove && prev == nil) {
+		if (!remove && same(prev)) || (remove && prev == nil) {
 			c.Action = "none"
 			c.Before = url
 			return old, c, nil
@@ -446,7 +557,7 @@ func editMCP(old []byte, agent, name, url string, remove bool) ([]byte, fileChan
 		doc["mcp_servers"] = servers
 		block := ""
 		if !remove {
-			block = fmt.Sprintf("[mcp_servers.%s]\nurl = %q\n", tomlKey(name), url)
+			block = "[mcp_servers." + tomlKey(name) + "]\n" + tomlEntryLines(desired)
 		}
 		out = []byte(replaceTOMLTables(string(old), func(path []string) bool { return len(path) >= 2 && path[0] == "mcp_servers" && path[1] == name }, block))
 		got := map[string]any{}
@@ -465,8 +576,9 @@ func editMCP(old []byte, agent, name, url string, remove bool) ([]byte, fileChan
 		if raw, ok := servers[name]; ok {
 			_ = json.Unmarshal(raw, &prev)
 		}
+		isSame := same(prev)
 		raw, _ := json.Marshal(desired)
-		if (!remove && (sameJSONBytes(servers[name], raw) || mcpHasURL(prev, url))) || (remove && prev == nil) {
+		if (!remove && (isSame || sameJSONBytes(servers[name], raw))) || (remove && prev == nil) {
 			c.Action = "none"
 			c.Before = url
 			return old, c, nil
@@ -564,4 +676,109 @@ func equalTOMLMaps(a, b map[string]any) bool {
 func mcpHasURL(entry any, url string) bool {
 	m, ok := entry.(map[string]any)
 	return ok && m["url"] == url
+}
+
+// mcpHeadersKey is where an agent's MCP entry keeps its HTTP headers.
+func mcpHeadersKey(agent string) string {
+	if agent == "codex" {
+		return "http_headers"
+	}
+	return "headers"
+}
+
+// mcpHasKeyHeader reports whether an entry sends a Bronto MCP key.
+func mcpHasKeyHeader(entry any, agent string) bool {
+	m, _ := entry.(map[string]any)
+	h, _ := m[mcpHeadersKey(agent)].(map[string]any)
+	for k := range h {
+		if strings.EqualFold(k, mcpKeyHeader) {
+			return true
+		}
+	}
+	return false
+}
+
+// mcpDesiredEntry is the entry asked for: the URL, and the Bronto key header
+// with --auth key or none without. An entry for the same URL keeps its other
+// options and headers; one for another URL is replaced.
+func mcpDesiredEntry(prev any, agent, url string, headers map[string]string) map[string]any {
+	out := map[string]any{}
+	if m, ok := prev.(map[string]any); ok && mcpHasURL(prev, url) {
+		for k, v := range m {
+			out[k] = v
+		}
+	}
+	out["url"] = url
+	if agent == "claude-code" {
+		out["type"] = "http"
+	}
+	hk := mcpHeadersKey(agent)
+	h := map[string]any{}
+	if old, ok := out[hk].(map[string]any); ok {
+		for k, v := range old {
+			if !strings.EqualFold(k, mcpKeyHeader) {
+				h[k] = v
+			}
+		}
+	}
+	for k, v := range headers {
+		h[k] = v
+	}
+	if len(h) == 0 {
+		delete(out, hk)
+	} else {
+		out[hk] = h
+	}
+	return out
+}
+
+// tomlEntryLines is a TOML table's body for entry: url first, then the other
+// keys sorted, tables written inline.
+func tomlEntryLines(entry map[string]any) string {
+	keys := make([]string, 0, len(entry))
+	for k := range entry {
+		if k != "url" {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	if _, ok := entry["url"]; ok {
+		keys = append([]string{"url"}, keys...)
+	}
+	var b strings.Builder
+	for _, k := range keys {
+		b.WriteString(tomlKey(k) + " = " + tomlValue(entry[k]) + "\n")
+	}
+	return b.String()
+}
+
+// tomlValue is v as a TOML value: strings quoted, tables inline.
+func tomlValue(v any) string {
+	switch x := v.(type) {
+	case string:
+		return tomlKey(x)
+	case map[string]any:
+		keys := make([]string, 0, len(x))
+		for k := range x {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		parts := make([]string, 0, len(keys))
+		for _, k := range keys {
+			parts = append(parts, tomlKey(k)+" = "+tomlValue(x[k]))
+		}
+		return "{ " + strings.Join(parts, ", ") + " }"
+	case []any:
+		parts := make([]string, 0, len(x))
+		for _, e := range x {
+			parts = append(parts, tomlValue(e))
+		}
+		return "[" + strings.Join(parts, ", ") + "]"
+	default:
+		b, err := toml.Marshal(map[string]any{"v": v})
+		if err != nil {
+			return fmt.Sprint(v)
+		}
+		return strings.TrimSpace(strings.TrimPrefix(string(b), "v = "))
+	}
 }

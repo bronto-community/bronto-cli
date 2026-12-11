@@ -307,8 +307,7 @@ func telemetrySecret(b []byte, agent string) (key string) {
 		}
 		ot, _ := doc["otel"].(map[string]any)
 		if s, _ := ot["headers_helper"].(string); isOurHeadersHelper(s, agent) {
-			key, _ = otelKeyLoad(agent)
-			return key
+			return helperKey(s, agent)
 		}
 		m, _ := ot["exporter"].(map[string]any)
 		e, _ := m["otlp-http"].(map[string]any)
@@ -324,8 +323,7 @@ func telemetrySecret(b []byte, agent string) (key string) {
 		return ""
 	}
 	if isOurHeadersHelper(doc.Helper, agent) {
-		key, _ = otelKeyLoad(agent)
-		return key
+		return helperKey(doc.Helper, agent)
 	}
 	for _, pair := range strings.Split(doc.Env["OTEL_EXPORTER_OTLP_HEADERS"], ",") {
 		k, v, _ := strings.Cut(pair, "=")
