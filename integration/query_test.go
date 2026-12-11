@@ -161,6 +161,9 @@ func TestQuery_JSONLLineParses(t *testing.T) {
 // carries it. The /top-keys index lags behind search visibility (the first
 // live run returned [] right after the seed poll passed), so this polls
 // instead of asserting once, with its own longer budget (topKeysPollBudget).
+// An index that never lists the dataset within that budget fails the test:
+// a user running bronto fields right after sending data would see the same
+// empty list.
 func TestQuery_FieldsCommandListsMarkerKey(t *testing.T) {
 	key := skipIfNoCreds(t)
 	r := NewRunner(t, key)
@@ -179,12 +182,23 @@ func TestQuery_FieldsCommandListsMarkerKey(t *testing.T) {
 			return false, fmt.Errorf("fields -o json did not parse: %w\noutput: %s", err, res.Stdout)
 		}
 		for _, row := range rows {
-			if k, _ := row["key"].(string); k == "ci_marker" || k == "message_kvs.ci_marker" {
+			if k, _ := row["key"].(string); isMarkerKey(k) {
 				return true, nil
 			}
 		}
 		return false, fmt.Errorf("fields output does not list the ci_marker key yet: %s", res.Stdout)
 	})
+}
+
+// isMarkerKey reports whether a top-keys name is the seeded ci_marker field,
+// under any of the namings orgs use: bare, message_kvs., $, Log: or Resource:.
+func isMarkerKey(k string) bool {
+	for _, prefix := range []string{"", "message_kvs.", "$", "Log:", "Resource:"} {
+		if k == prefix+"ci_marker" {
+			return true
+		}
+	}
+	return false
 }
 
 // TestQuery_FieldValuesCountsMarker asserts `bronto fields --values`
