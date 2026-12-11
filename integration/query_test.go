@@ -1,7 +1,6 @@
 package integration
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"strconv"
@@ -162,54 +161,33 @@ func TestQuery_JSONLLineParses(t *testing.T) {
 // carries it. The /top-keys index lags behind search visibility (the first
 // live run returned [] right after the seed poll passed), so this polls
 // instead of asserting once, with its own longer budget (topKeysPollBudget).
-//
-// The index catalogues each run's fresh dataset on Bronto's schedule, not
-// the CLI's: some nights it lists nothing for it within the budget, for every
-// branch alike. So a dataset still missing from the index ([] throughout) is
-// a skip, not a failure. The CLI is still tested whenever the index has the
-// dataset: keys listed without the marker, a bad exit or unparseable output
-// fail.
+// An index that never lists the dataset within that budget fails the test:
+// a user running bronto fields right after sending data would see the same
+// empty list.
 func TestQuery_FieldsCommandListsMarkerKey(t *testing.T) {
 	key := skipIfNoCreds(t)
 	r := NewRunner(t, key)
 	logID := seededLogID(t)
 
-	ctx, cancel := context.WithTimeout(t.Context(), topKeysPollBudget())
-	defer cancel()
-	interval := seedPollInterval
-	var last error
-	for {
+	PollUntil(t, topKeysPollBudget(), seedPollInterval, func() (bool, error) {
 		res, err := r.Run(t.Context(), "", "fields", "-d", logID, "--since", "1h", "-o", "json")
-		switch {
-		case err != nil:
-			last = err
-		case res.ExitCode != 0:
-			last = fmt.Errorf("fields exited %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
-		default:
-			var rows []map[string]any
-			if err := json.Unmarshal([]byte(res.Stdout), &rows); err != nil {
-				t.Fatalf("fields -o json did not parse: %v\noutput: %s", err, res.Stdout)
-			}
-			for _, row := range rows {
-				if k, _ := row["key"].(string); isMarkerKey(k) {
-					return
-				}
-			}
-			last = nil // listed nothing yet: the index hasn't catalogued the dataset
-			if len(rows) > 0 {
-				last = fmt.Errorf("fields lists keys but not ci_marker: %s", res.Stdout)
+		if err != nil {
+			return false, err
+		}
+		if res.ExitCode != 0 {
+			return false, fmt.Errorf("fields exited %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
+		}
+		var rows []map[string]any
+		if err := json.Unmarshal([]byte(res.Stdout), &rows); err != nil {
+			return false, fmt.Errorf("fields -o json did not parse: %w\noutput: %s", err, res.Stdout)
+		}
+		for _, row := range rows {
+			if k, _ := row["key"].(string); isMarkerKey(k) {
+				return true, nil
 			}
 		}
-		select {
-		case <-ctx.Done():
-			if last != nil {
-				t.Fatalf("timed out after %s: %v", topKeysPollBudget(), last)
-			}
-			t.Skipf("the top-keys index listed nothing for the fresh dataset within %s; Bronto-side lag, not a CLI failure", topKeysPollBudget())
-		case <-time.After(interval):
-		}
-		interval = backoffInterval(interval)
-	}
+		return false, fmt.Errorf("fields output does not list the ci_marker key yet: %s", res.Stdout)
+	})
 }
 
 // isMarkerKey reports whether a top-keys name is the seeded ci_marker field,
