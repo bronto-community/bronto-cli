@@ -44,18 +44,20 @@ func account(profile string) string {
 // large for it, such as a browser session). It reports whether the fallback
 // was used.
 //
-// Get reads the keychain first, so before falling back Store removes any
+// Get reads the keychain first, so when falling back Store removes any
 // older keychain entry for the profile: left in place, it would shadow the
 // new credential (an old API key hiding a fresh session, which logout would
-// then never revoke). When that entry can't be removed, Store fails with
-// config_keychain_error rather than write a credential Get would never read.
+// then never revoke). It writes the file first, so a failed write leaves the
+// old credential usable; when the old entry then can't be removed, Store
+// fails with config_keychain_error, since Get would not read the new one.
 func Store(profile, key string) (bool, error) {
 	acct := account(profile)
 	if err := keyringSet(service, acct, key); err != nil {
-		if err := clearKeychain(acct); err != nil {
+		// File first: if that write fails, the old credential stays usable.
+		if err := fileStore(acct, key); err != nil {
 			return true, err
 		}
-		return true, fileStore(acct, key)
+		return true, clearKeychain(acct)
 	}
 	return false, nil
 }

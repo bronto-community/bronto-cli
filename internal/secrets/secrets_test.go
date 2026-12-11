@@ -474,13 +474,35 @@ func TestStoreFallbackFailsWhenStaleEntryCannotBeRemoved(t *testing.T) {
 	if _, err := Store("prod", "old-api-key"); err != nil {
 		t.Fatal(err)
 	}
-	_, err := Store("prod", bigSession())
+	session := bigSession()
+	_, err := Store("prod", session)
 	var ce *clierr.Error
 	if !errors.As(err, &ce) || ce.Code != "config_keychain_error" {
 		t.Fatalf("want config_keychain_error, got %v", err)
 	}
-	if _, ferr := fileGet("prod"); !errors.Is(ferr, ErrNotFound) {
-		t.Fatalf("file should not be written when the keychain entry would shadow it: %v", ferr)
+	// The file is written first, so the new credential isn't lost; the
+	// error tells the user the old keychain entry still shadows it.
+	if got, ferr := fileGet("prod"); ferr != nil || got != session {
+		t.Fatalf("file should hold the new session: err=%v", ferr)
+	}
+}
+
+// A failed file write must not cost the user their old credential.
+func TestStoreFallbackKeepsOldEntryWhenFileWriteFails(t *testing.T) {
+	fakeKeychain(t, 2048, nil)
+	if _, err := Store("prod", "old-api-key"); err != nil {
+		t.Fatal(err)
+	}
+	blocker := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("BRONTO_CONFIG_DIR", blocker) // the credentials file can't be created under a file
+	if _, err := Store("prod", bigSession()); err == nil {
+		t.Fatal("want an error when the credentials file can't be written")
+	}
+	if got, fromFile, err := Get("prod"); err != nil || fromFile || got != "old-api-key" {
+		t.Fatalf("old credential lost: got=%q fromFile=%v err=%v", got, fromFile, err)
 	}
 }
 
