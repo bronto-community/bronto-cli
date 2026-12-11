@@ -76,20 +76,28 @@ sboms:
 changelog:
   sort: asc
   use: github
+  # Short hashes: full 40-character SHAs crowd every line.
+  abbrev: 7
   filters:
     exclude:
-      - "^docs:"
-      - "^test:"
-      - "^chore:"
+      # Conventional Commit types that don't change what users get, with or
+      # without a scope (chore(deps): from Dependabot, test(it): ...). A
+      # breaking change (type!:) is never excluded.
+      - '^(?:[0-9a-f]+: )?(docs|test|chore|ci|style)(\([\w-]+\))?:'
       - Merge pull request
       - Merge branch
   groups:
-    - title: Features
-      regexp: '^.*?feat(\([[:word:]]+\))??!?:.+$'
+    # Lines start with the commit hash ("<sha>: fix(api-keys): ..."). Scopes
+    # may contain hyphens, hence [\w-]+.
+    - title: Breaking changes
+      regexp: '^(?:[0-9a-f]+: )?\w+(\([\w-]+\))?!:.+$'
       order: 0
-    - title: Bug fixes
-      regexp: '^.*?fix(\([[:word:]]+\))??!?:.+$'
+    - title: Features
+      regexp: '^(?:[0-9a-f]+: )?feat(\([\w-]+\))?:.+$'
       order: 1
+    - title: Bug fixes
+      regexp: '^(?:[0-9a-f]+: )?fix(\([\w-]+\))?:.+$'
+      order: 2
     - title: Others
       order: 999
 
