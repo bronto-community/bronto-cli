@@ -37,6 +37,26 @@ func Store(profile, key string) (bool, error) {
 	return false, nil
 }
 
+// KeychainAvailable reports whether the OS keychain can be used here; an
+// agent's sandbox or a machine without a keychain service can't use it.
+func KeychainAvailable() bool {
+	_, err := keyring.Get(service, "bronto-cli-keychain-check")
+	return err == nil || errors.Is(err, keyring.ErrNotFound)
+}
+
+// StoreIn stores a credential in one place only: the OS keychain, or the
+// credentials file when file is set. Unlike Store, it never falls back, so
+// the reader can be told where to look.
+func StoreIn(name, key string, file bool) error {
+	if file {
+		return fileStore(account(name), key)
+	}
+	return keyring.Set(service, account(name), key)
+}
+
+// GetFile reads a credential from the credentials file only.
+func GetFile(name string) (string, error) { return fileGet(account(name)) }
+
 // Get resolves the stored credential for profile: the OS keychain first,
 // falling back to the credentials file when the keychain has no entry (or
 // is unavailable). A corrupt fallback file is a genuine, typed error (a
@@ -182,6 +202,26 @@ func lockFile(ctx context.Context, name string, wait time.Duration) (func(), err
 func LockProfile(ctx context.Context, profile string) (unlock func(), err error) {
 	sum := sha256.Sum256([]byte(account(profile)))
 	return lockFile(ctx, hex.EncodeToString(sum[:])[:16], lockWait)
+}
+
+// ErrLocked is LockOnce's answer when another process holds the lock.
+var ErrLocked = errors.New("held by another process")
+
+// LockOnce takes the lock named name, for work that may hold it for a long
+// time (a sign-up waiting for its email to be verified), so it doesn't wait:
+// it returns ErrLocked at once when another process holds it. Like
+// LockProfile, it fails open when the lock file can't be set up.
+func LockOnce(ctx context.Context, name string) (unlock func(), err error) {
+	sum := sha256.Sum256([]byte("once:" + account(name)))
+	path, err := lockPath(hex.EncodeToString(sum[:])[:16])
+	if err != nil {
+		return func() {}, nil //nolint:nilerr // no config dir: fail open, like an uncreatable lock file
+	}
+	unlock, err = filelock.Lock(ctx, path, 50*time.Millisecond)
+	if errors.Is(err, filelock.ErrTimeout) {
+		return nil, ErrLocked
+	}
+	return unlock, err
 }
 
 // readFileMap loads the fallback credentials file. A missing file is not an

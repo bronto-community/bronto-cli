@@ -15,10 +15,21 @@ import (
 	"github.com/bronto-community/bronto-cli/internal/secrets"
 )
 
-// Tests never touch the OS keychain: telemetry keys go to this map.
+// Tests never touch the OS keychain: telemetry keys go to this map, or to
+// fakeKeyFile for a test that has no keychain.
 var fakeKeychain = map[string]string{}
+var fakeKeyFile = map[string]string{}
 
 func init() {
+	// The keychain is there unless a test says otherwise: the result must not
+	// depend on where the tests run (an agent's sandbox has none).
+	otelKeychain = func() bool { return true }
+	otelKeyLoadFile = func(agent string) (string, error) {
+		if k, ok := fakeKeyFile[agent]; ok {
+			return k, nil
+		}
+		return "", secrets.ErrNotFound
+	}
 	otelKeyStore = func(agent, key string) (bool, error) { fakeKeychain[agent] = key; return false, nil }
 	otelKeyLoad = func(agent string) (string, error) {
 		if k, ok := fakeKeychain[agent]; ok {
@@ -145,5 +156,30 @@ func TestOTelKeyAccountFollowsClaudeConfigDir(t *testing.T) {
 	t.Setenv("CODEX_HOME", dir)
 	if got := otelKeyAccount("codex"); got != "otel:codex:"+filepath.Clean(dir) {
 		t.Fatal(got)
+	}
+}
+
+// A helper with --key-store file reads the credentials file only: setup
+// reading the agent's key back must too, not an older key in the keychain.
+func TestTelemetrySecretFollowsTheHelpersKeyStore(t *testing.T) {
+	fakeKeychain["claude-code"], fakeKeyFile["claude-code"] = "older-keychain-key", "file-key"
+	fakeKeychain["codex"], fakeKeyFile["codex"] = "older-keychain-key", "file-key"
+	t.Cleanup(func() {
+		delete(fakeKeychain, "claude-code")
+		delete(fakeKeyFile, "claude-code")
+		delete(fakeKeychain, "codex")
+		delete(fakeKeyFile, "codex")
+	})
+	for _, tc := range []struct{ store, want string }{{keyStoreFileFlag, "file-key"}, {"", "older-keychain-key"}} {
+		helper := "'/bin/bronto'" + headersHelperArgs("claude-code") + tc.store
+		b, _ := json.Marshal(map[string]string{"otelHeadersHelper": helper})
+		if got := telemetrySecret(b, "claude-code"); got != tc.want {
+			t.Errorf("claude-code helper %q: key %q, want %q", helper, got, tc.want)
+		}
+		helper = "'/bin/bronto'" + headersHelperArgs("codex") + tc.store + configDirFlag + "'/cfg'"
+		toml := fmt.Sprintf("[otel]\nheaders_helper = %q\n", helper)
+		if got := telemetrySecret([]byte(toml), "codex"); got != tc.want {
+			t.Errorf("codex helper %q: key %q, want %q", helper, got, tc.want)
+		}
 	}
 }

@@ -17,12 +17,13 @@ func newSetupCmd() *cobra.Command {
 	var name string
 	var yes bool
 	var opts telemetryOptions
-	var trial string
+	var trial, mcpAuth string
 	var config []string
 	cmd := &cobra.Command{
 		Use:   "setup <agent>",
 		Short: "Connect a coding agent to Bronto: MCP and telemetry, after showing the plan",
-		Long: "Adds the Bronto MCP server to the agent (it signs in with OAuth). For Claude Code and\n" +
+		Long: "Adds the Bronto MCP server to the agent (it signs in with OAuth, or with --mcp-auth key\n" +
+			"sends a 30-day API key that setup creates, so there's nothing to sign in to). For Claude Code and\n" +
 			"Codex it also turns on the agent's built-in OpenTelemetry export and points it at Bronto:\n" +
 			"the agent's own logs, metrics and traces, with a 30-day ingestion key kept in the OS\n" +
 			"keychain (Codex before 0.170: in its config file, readable only by you). Prompts, responses\n" +
@@ -32,6 +33,7 @@ func newSetupCmd() *cobra.Command {
 			"  bronto setup codex --dry-run\n" +
 			"  bronto setup claude-code --rotate-key\n" +
 			"  bronto setup claude-code --content\n" +
+			"  bronto setup codex --mcp-auth key\n" +
 			"  bronto setup codex --content --config tool_result.max_bytes=8192\n" +
 			"  bronto setup codex --trial\n" +
 			"  bronto setup verify claude-code\n" +
@@ -61,6 +63,9 @@ func newSetupCmd() *cobra.Command {
 			if opts.config, err = parseConfigSettings(args[0], config); err != nil {
 				return err
 			}
+			if opts.mcpKey, err = mcpAuthMode(mcpAuth); err != nil {
+				return err
+			}
 			return runSetup(cmd, args[0], name, yes, opts)
 		},
 	}
@@ -71,6 +76,7 @@ func newSetupCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&opts.rotate, "rotate-key", false, "replace the agent's telemetry key with a new one, even if it's still valid")
 	cmd.Flags().BoolVar(&opts.content, "content", false, "also send prompts and responses, and (Claude Code) tool details and output, never raw API bodies; --content=false stops it (default: ask in a terminal, keep the current choice on a rerun)")
 	cmd.Flags().StringArrayVar(&config, "config", nil, "set one of the agent's telemetry settings after setup's defaults, as key=value (Claude Code: an OTEL_* or CLAUDE_CODE_OTEL_* variable; Codex: a key in [otel], dotted when nested); repeatable; key= puts back the default; never the endpoints, headers or raw API bodies")
+	cmd.Flags().StringVar(&mcpAuth, "mcp-auth", "oauth", "how the agent signs in to the Bronto MCP server: oauth (in the agent, after setup) or key (an API key setup creates, sent in a header; nothing to sign in to)")
 	cmd.Flags().BoolVar(&opts.force, "force", false, "replace telemetry the agent sends to another vendor now (never an administrator's managed settings or a collector)")
 
 	var removeName string
@@ -106,7 +112,14 @@ func runSetup(cmd *cobra.Command, agent, name string, yes bool, opts telemetryOp
 	if opts.remove {
 		verb = "remove"
 	}
-	m, err := planMCP(agent, server, url, verb)
+	var keyApp *App
+	var key *mcpKeyPlan
+	if opts.mcpKey && !opts.remove {
+		if keyApp, key, err = planMCPKeyFor(cmd, app, agent); err != nil {
+			return err
+		}
+	}
+	m, err := planMCPWith(agent, server, url, verb, key)
 	if err != nil {
 		return err
 	}
@@ -134,12 +147,19 @@ func runSetup(cmd *cobra.Command, agent, name string, yes bool, opts telemetryOp
 	if err != nil {
 		return err
 	}
-	plan := changePlan{Changes: append([]fileChange{m.Change}, t.Changes...)}
+	changes := m.changes()
+	if key != nil {
+		changes = append(changes, key.change())
+	}
+	plan := changePlan{Changes: append(changes, t.Changes...)}
 	ok, err := plan.Confirm(cmd, app, yes)
 	if err != nil || !ok {
 		return err
 	}
 	if ok, err := confirmReplace(cmd, app, agent, t.replaces, yes, opts.force); err != nil || !ok {
+		return err
+	}
+	if err := applyMCPKey(cmd.Context(), keyApp, agent, m); err != nil {
 		return err
 	}
 	if err := m.apply(cmd.Context()); err != nil {
@@ -167,7 +187,11 @@ func runSetup(cmd *cobra.Command, agent, name string, yes bool, opts telemetryOp
 		app.Notef("Check it: bronto setup verify %s\n", agent)
 	}
 	if m.Change.Action != "none" {
-		mcpSignIn(cmd, app, agent, server, yes)
+		if key != nil {
+			app.Notef("%s sends its MCP key to Bronto: there's nothing to sign in to. Restart it to load %s.\n", agentDisplayName(agent), server)
+		} else {
+			mcpSignIn(cmd, app, agent, server, yes)
+		}
 	}
 	return nil
 }

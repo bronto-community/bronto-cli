@@ -18,6 +18,7 @@ import (
 	"github.com/bronto-community/bronto-cli/internal/clierr"
 	"github.com/bronto-community/bronto-cli/internal/config"
 	"github.com/bronto-community/bronto-cli/internal/secrets"
+	"github.com/bronto-community/bronto-cli/internal/termsafe"
 	"github.com/bronto-community/bronto-cli/internal/version"
 )
 
@@ -50,8 +51,9 @@ func newAuthLoginCmd() *cobra.Command {
 }
 
 func newAuthLoginRunner(use, short string) *cobra.Command {
-	var keyStdin bool
+	var keyStdin, headless bool
 	var browser browserLoginOpts
+	var signup headlessSignupOpts
 	cmd := &cobra.Command{
 		Use:   use,
 		Short: short,
@@ -66,27 +68,58 @@ opening a browser. The browser you open it in must be able to reach this machine
 the sign-in returns to a local callback. To sign in from another machine, pick a port
 with --port (1024-65535), forward it (ssh -L PORT:127.0.0.1:PORT user@this-host) and open the URL there.
 
+With --signup --headless there's no browser at all, for agents in containers or
+cloud sandboxes: the bronto CLI creates the account itself (email, name, organization,
+region), you click the verification link in the email on any device, and it stores a new
+API key for the organization as the profile. The account's password is generated and never
+shown; set one for the web app with "Forgot password". Prefer --signup when a browser can
+reach this machine.
+
 Without --browser it prompts for an API key (or reads one with --key-stdin), finds its
 region, and stores it in the OS keychain.`,
 		Example: `  bronto auth login --browser
   bronto auth login --signup
+  bronto auth login --signup --headless --email ada@example.com --first-name Ada \
+    --last-name Lovelace --org-name "Analytical Engines" --region eu --accept-terms
   bronto auth login --no-browser --region eu
   bronto auth login --no-browser --port 8765
   op read "op://Private/Bronto/credential" | bronto auth login --key-stdin`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			browser.portSet = cmd.Flags().Changed("port")
+			if headless {
+				if keyStdin {
+					return clierr.New("usage_invalid_flags", "--key-stdin cannot be combined with --headless")
+				}
+				return runHeadlessSignup(cmd, browser, signup)
+			}
+			for _, f := range []string{"first-name", "last-name", "org-name", "phone", "accept-terms"} {
+				if cmd.Flags().Changed(f) {
+					return clierr.New("usage_invalid_flags", "--"+f+" only applies with --signup --headless")
+				}
+			}
 			if browser.wanted() {
 				if keyStdin {
 					return clierr.New("usage_invalid_flags", "--key-stdin cannot be combined with browser sign-in")
 				}
+				if e := signup.user.Email; e != "" {
+					if at := strings.LastIndex(e, "@"); at < 1 || at == len(e)-1 || strings.ContainsAny(e, " \t\r\n") {
+						return clierr.New("usage_invalid_flag", fmt.Sprintf("%q is not an email address", e))
+					}
+					browser.email = e
+				}
 				return runBrowserLogin(cmd, browser)
+			}
+			if cmd.Flags().Changed("email") {
+				return clierr.New("usage_invalid_flags", "--email only applies to a sign-in or sign-up through the browser, or with --headless")
 			}
 			return runAuthLogin(cmd, keyStdin)
 		},
 	}
 	cmd.Flags().BoolVar(&keyStdin, "key-stdin", false, "read the API key from stdin instead of prompting")
 	addBrowserLoginFlags(cmd, &browser)
+	cmd.Flags().BoolVar(&headless, "headless", false, "with --signup: create the account without a browser, verify the email from any device, and store an API key")
+	addHeadlessSignupFlags(cmd, &signup)
 	return cmd
 }
 
@@ -359,6 +392,15 @@ signed-in email). status is ok when the API accepts the credential.`,
 				}
 			}
 
+			// No credential yet, but a headless sign-up waiting to finish.
+			pending := false
+			if status == "no key" {
+				if rec, found, _ := loadSignup(profileOrDefault(app.Config.Profile())); found {
+					pending = true
+					status = "sign-up for " + termsafe.Text(rec.Email) + " not finished"
+				}
+			}
+
 			region := ""
 			if v, ok := app.Config.Get("region"); ok {
 				region = v.Val
@@ -390,9 +432,13 @@ signed-in email). status is ok when the API accepts the credential.`,
 				return liveErr
 			}
 			if status != "ok" {
-				return clierr.New("auth_status_not_ok",
-					fmt.Sprintf("credential check failed: %s", status)).
+				ce := clierr.New("auth_status_not_ok", fmt.Sprintf("credential check failed: %s", status)).
 					WithHint("Run 'bronto auth login' to store a working key, or set BRONTO_API_KEY.")
+				if pending {
+					ce = ce.WithHint("Run the same 'bronto auth login --signup --headless' command again to finish " +
+						"the sign-up, or 'bronto auth logout' to discard it.")
+				}
+				return ce
 			}
 			return nil
 		},
@@ -499,6 +545,18 @@ func newAuthLogoutCmd() *cobra.Command {
 			}
 			if err := secrets.Delete(profile); err != nil {
 				return err
+			}
+			// An unfinished headless sign-up keeps the account's generated
+			// password: logging out of the profile drops it too, unreadable
+			// or not.
+			if rec, found, lerr := loadSignup(profile); found || lerr != nil {
+				if err := secrets.Delete(signupAccount(profile)); err != nil {
+					return err
+				}
+				if found && rec.Key == "" {
+					_, _ = fmt.Fprintf(app.Stderr, "Discarded the unfinished sign-up for %s. To use that account, "+
+						"set a password with \"Forgot password\" on the web app's sign-in page.\n", termsafe.Text(rec.Email))
+				}
 			}
 			app.Notef("Logged out — removed credentials for profile %q.\n", profile)
 			return nil

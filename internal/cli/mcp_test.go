@@ -585,3 +585,44 @@ func TestMCPStatusFields(t *testing.T) {
 		}
 	}
 }
+
+// Switching an entry from --auth key to OAuth drops the key header and keeps
+// the entry's other options and headers; adding a key keeps them too.
+func TestMCPAuthSwitchKeepsOptions(t *testing.T) {
+	const url = "https://mcp.eu.bronto.io/mcp"
+	cases := map[string]string{
+		"codex":       "[mcp_servers.b]\nurl = '" + url + "'\nstartup_timeout_sec = 60\nhttp_headers = { X-BRONTO-API-KEY = 'old', X-Other = '1' }\n",
+		"claude-code": `{"mcpServers":{"b":{"type":"http","url":"` + url + `","timeout":60,"headers":{"X-BRONTO-API-KEY":"old","X-Other":"1"}}}}`,
+	}
+	for agent, old := range cases {
+		t.Run(agent, func(t *testing.T) {
+			out, c, err := editMCPEntry([]byte(old), agent, "b", url, nil, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.Action != "replace" {
+				t.Fatalf("switching to OAuth must change the entry, got %q", c.Action)
+			}
+			s, _ := mcpEntrySnapshot(out, agent, "b")
+			if strings.Contains(s, "old") || !strings.Contains(s, "X-Other") || !strings.Contains(s, "60") {
+				t.Fatalf("want the key header gone and other options kept, got %s", s)
+			}
+			// Already OAuth: nothing to do.
+			if _, c, _ := editMCPEntry(out, agent, "b", url, nil, false); c.Action != "none" {
+				t.Fatalf("an OAuth entry was changed again: %q", c.Action)
+			}
+			// Back to a key: the options stay.
+			out, _, err = editMCPEntry(out, agent, "b", url, map[string]string{mcpKeyHeader: "new"}, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s, _ = mcpEntrySnapshot(out, agent, "b")
+			if !strings.Contains(s, "new") || !strings.Contains(s, "X-Other") || !strings.Contains(s, "60") {
+				t.Fatalf("want the new key and other options, got %s", s)
+			}
+			if _, c, _ := editMCPEntry(out, agent, "b", url, map[string]string{mcpKeyHeader: "new"}, false); c.Action != "none" {
+				t.Fatalf("the same key was written again: %q", c.Action)
+			}
+		})
+	}
+}
