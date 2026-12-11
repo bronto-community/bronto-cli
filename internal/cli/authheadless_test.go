@@ -14,6 +14,7 @@ import (
 	"github.com/zalando/go-keyring"
 
 	"github.com/bronto-community/bronto-cli/internal/auth"
+	"github.com/bronto-community/bronto-cli/internal/clierr"
 	"github.com/bronto-community/bronto-cli/internal/secrets"
 )
 
@@ -111,10 +112,11 @@ var headlessArgs = []string{"auth", "login", "--signup", "--headless", "--email"
 	"--first-name", "Ada", "--last-name", "Lovelace", "--org-name", "Analytical Engines", "--region", "eu", "--accept-terms"}
 
 // adaSignup is the record a sign-up with headlessArgs keeps, holding password
-// or, once its API key is created, key.
+// or, once its API key is created, key: here one just left by a run that was
+// killed.
 func adaSignup(password, key string) signupRecord {
 	return signupRecord{Email: "ada@example.com", FirstName: "Ada", LastName: "Lovelace",
-		Org: "Analytical Engines", Region: "eu", Password: password, Key: key}
+		Org: "Analytical Engines", Region: "eu", Password: password, Key: key, Created: timeNow().Unix()}
 }
 
 func storeSignup(t *testing.T, rec signupRecord) {
@@ -222,29 +224,52 @@ func TestHeadlessSignupRefusedDomain(t *testing.T) {
 	}
 }
 
-// An interrupted sign-up leaves its password stored; running it again finds
-// the account (it exists now) and finishes it with that password.
-func TestHeadlessSignupResumes(t *testing.T) {
+// A wait that ends without a sign-in drops the generated password rather
+// than leave it for a rerun that may not come, and says how into the account.
+func TestHeadlessSignupTimeoutDropsThePassword(t *testing.T) {
 	pool := &fakePool{signIns: []error{&auth.CognitoError{Type: "UserNotConfirmedException"}}}
 	headlessEnv(t, pool)
 	stubVar(t, &signupPollInterval, time.Hour)
 	_, _, err := runCLI(t, append(headlessArgs, "--wait", "50ms")...)
-	_ = wantCLIErr(t, err, "timeout", 5)
-	first := pool.passwords[0]
-	if rec, found := storedSignup(t); !found || rec.Password != first || rec != adaSignup(first, "") {
-		t.Fatalf("the sign-up wasn't kept for a rerun: %+v", rec)
+	ce := wantCLIErr(t, err, "timeout", 5)
+	if _, found := storedSignup(t); found {
+		t.Fatal("the password was kept after the wait ended")
 	}
+	if !strings.Contains(ce.Hint, "Forgot password") || ce.Retryable {
+		t.Fatalf("hint %q, retryable %v", ce.Hint, ce.Retryable)
+	}
+}
 
-	pool.signUpErr = &auth.CognitoError{Type: "UsernameExistsException"}
-	stubVar(t, &signupPollInterval, time.Millisecond)
+// A run killed outright can't clean up: its password is kept, and a rerun
+// finds the account (it exists now) and finishes it with that password.
+func TestHeadlessSignupResumesAfterAKill(t *testing.T) {
+	pool := &fakePool{signUpErr: &auth.CognitoError{Type: "UsernameExistsException"}}
+	headlessEnv(t, pool)
+	storeSignup(t, adaSignup("killed-runs-password", ""))
 	if _, stderr, err := runCLI(t, headlessArgs...); err != nil {
 		t.Fatalf("rerun: %v\n%s", err, stderr)
 	}
-	if pool.passwords[1] != first || pool.signInPw[len(pool.signInPw)-1] != first {
+	if pool.passwords[0] != "killed-runs-password" || pool.signInPw[len(pool.signInPw)-1] != "killed-runs-password" {
 		t.Fatal("the rerun used a new password")
 	}
 	if got, _, _ := secrets.Get("default"); got != signupTestKey {
 		t.Fatalf("stored credential = %q", got)
+	}
+}
+
+// A password left by a killed run is kept only for a day: after that, any
+// command that reads it deletes it.
+func TestHeadlessSignupPasswordExpires(t *testing.T) {
+	headlessEnv(t, &fakePool{})
+	stale := adaSignup("old", "")
+	stale.Created = timeNow().Add(-signupPasswordTTL - time.Minute).Unix()
+	storeSignup(t, stale)
+	stdout, _, _ := runCLI(t, "auth", "status", "-o", "json")
+	if strings.Contains(stdout, "not finished") {
+		t.Fatalf("status = %s", stdout)
+	}
+	if _, _, err := secrets.Get(signupAccount("default")); err == nil {
+		t.Fatal("an expired password is still stored")
 	}
 }
 
@@ -479,8 +504,10 @@ func TestHeadlessSignupFinishesWithARecordedKey(t *testing.T) {
 }
 
 // A lockout is also a NotAuthorizedException, but says nothing about whose
-// password it is: the password is kept for a rerun.
-func TestHeadlessSignupKeepsThePasswordOnALockout(t *testing.T) {
+// password it is: it's reported as a lockout of this sign-up's account, not
+// as someone else's account. Like every ending without a sign-in, it drops
+// the password.
+func TestHeadlessSignupReportsALockout(t *testing.T) {
 	pool := &fakePool{
 		signUpErr: &auth.CognitoError{Type: "UsernameExistsException"},
 		signIns:   []error{&auth.CognitoError{Type: "NotAuthorizedException", Message: "Password attempts exceeded"}},
@@ -488,9 +515,9 @@ func TestHeadlessSignupKeepsThePasswordOnALockout(t *testing.T) {
 	headlessEnv(t, pool)
 	storeSignup(t, adaSignup("ours", ""))
 	_, _, err := runCLI(t, headlessArgs...)
-	_ = wantCLIErr(t, err, "auth_signup_failed", 3)
-	if rec, _ := storedSignup(t); rec.Password != "ours" {
-		t.Fatalf("a lockout dropped the password: %+v", rec)
+	ce := wantCLIErr(t, err, "auth_signup_failed", 3)
+	if _, found := storedSignup(t); found || !strings.Contains(ce.Hint, "Forgot password") {
+		t.Fatalf("record kept %v, hint %q", found, ce.Hint)
 	}
 }
 
@@ -539,5 +566,56 @@ func TestLogoutDropsAnUnfinishedSignup(t *testing.T) {
 	}
 	if !strings.Contains(stderr, "Forgot password") || strings.Contains(stderr, "pending") {
 		t.Fatalf("stderr = %s", stderr)
+	}
+}
+
+// A network failure, throttling or a Cognito outage while waiting is
+// retried until the wait ends; the sign-up then finishes as usual.
+func TestHeadlessSignupWaitsOutAnOutage(t *testing.T) {
+	pool := &fakePool{signIns: []error{
+		clierr.New("network_error", "connection reset").WithRetryable(),
+		&auth.CognitoError{Type: "TooManyRequestsException", Message: "Rate exceeded"},
+		&auth.CognitoError{Type: "503 Service Unavailable"},
+		&auth.CognitoError{Type: "UserNotConfirmedException"},
+	}}
+	headlessEnv(t, pool)
+	_, stderr, err := runCLI(t, headlessArgs...)
+	if err != nil {
+		t.Fatalf("signup: %v\n%s", err, stderr)
+	}
+	if got, _, _ := secrets.Get("default"); got != signupTestKey || len(pool.signInPw) != 5 {
+		t.Fatalf("stored %q after %d sign-ins", got, len(pool.signInPw))
+	}
+	if strings.Count(stderr, "Can't sign in right now") != 1 {
+		t.Errorf("stderr = %s", stderr)
+	}
+}
+
+// A wait that ends during an outage says so, rather than blaming the email
+// verification, and drops the password like any other ending.
+func TestHeadlessSignupTimeoutDuringAnOutage(t *testing.T) {
+	outage := make([]error, 1000)
+	for i := range outage {
+		outage[i] = &auth.CognitoError{Type: "503 Service Unavailable"}
+	}
+	headlessEnv(t, &fakePool{signIns: outage})
+	_, _, err := runCLI(t, append(headlessArgs, "--wait", "50ms")...)
+	ce := wantCLIErr(t, err, "timeout", 5)
+	if !strings.Contains(ce.Message, "503 Service Unavailable") {
+		t.Fatalf("message = %q", ce.Message)
+	}
+	if _, found := storedSignup(t); found {
+		t.Fatal("the password was kept after the wait ended")
+	}
+}
+
+// Refusals about the account itself still end the wait at once.
+func TestHeadlessSignupStopsOnAnAccountRefusal(t *testing.T) {
+	pool := &fakePool{signIns: []error{&auth.CognitoError{Type: "UserNotFoundException", Message: "User does not exist."}}}
+	headlessEnv(t, pool)
+	_, _, err := runCLI(t, headlessArgs...)
+	_ = wantCLIErr(t, err, "auth_signup_failed", 3)
+	if len(pool.signInPw) != 1 {
+		t.Fatalf("sign-ins = %d", len(pool.signInPw))
 	}
 }
