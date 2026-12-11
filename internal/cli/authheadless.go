@@ -115,6 +115,14 @@ func loadSignup(profile string) (rec signupRecord, found bool, err error) {
 			fmt.Sprintf("the unfinished sign-up stored for profile %q can't be read", profile)).
 			WithHint("Run 'bronto auth logout' to discard it, then sign up again.")
 	}
+	// A record from a version that didn't date it (v0.11.0, whose timeout
+	// told people to rerun) gets its day from the first time it's read.
+	if rec.Password != "" && rec.Created == 0 {
+		rec.Created = timeNow().Unix()
+		if err := saveSignup(profile, rec); err != nil {
+			return signupRecord{}, false, err
+		}
+	}
 	if rec.Password != "" && timeNow().Sub(time.Unix(rec.Created, 0)) > signupPasswordTTL {
 		if err := secrets.Delete(signupAccount(profile)); err != nil {
 			return signupRecord{}, false, err
@@ -348,8 +356,16 @@ func runHeadlessSignup(cmd *cobra.Command, b browserLoginOpts, o headlessSignupO
 			err = derr
 			return
 		}
+		if !accountExists {
+			return
+		}
 		var ce *clierr.Error
-		if accountExists && errors.As(err, &ce) {
+		switch {
+		case errors.Is(err, context.Canceled) || ctx.Err() != nil:
+			// An interrupt exits 130 without printing the error, so the way
+			// into the account is printed here, even with --quiet.
+			_, _ = fmt.Fprintln(app.Stderr, "\nSign-up stopped. "+termsafe.Text(signupUnfinishedHint(u.Email)))
+		case errors.As(err, &ce):
 			ce.Retryable = false
 			ce.Hint = signupUnfinishedHint(u.Email)
 		}

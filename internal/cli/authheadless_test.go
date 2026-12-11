@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -617,5 +618,34 @@ func TestHeadlessSignupStopsOnAnAccountRefusal(t *testing.T) {
 	_ = wantCLIErr(t, err, "auth_signup_failed", 3)
 	if len(pool.signInPw) != 1 {
 		t.Fatalf("sign-ins = %d", len(pool.signInPw))
+	}
+}
+
+// An interrupt exits without printing its error, so the way into the
+// account is printed on stderr when the password is dropped.
+func TestHeadlessSignupInterruptSaysHowIntoTheAccount(t *testing.T) {
+	headlessEnv(t, &fakePool{signIns: []error{context.Canceled}})
+	_, stderr, err := runCLI(t, headlessArgs...)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v", err)
+	}
+	if _, found := storedSignup(t); found || !strings.Contains(stderr, "Forgot password") {
+		t.Fatalf("record kept %v, stderr: %s", found, stderr)
+	}
+}
+
+// A password record from v0.11.0, which didn't date it, is kept for a day
+// from when it's first read, not taken as decades old and deleted.
+func TestHeadlessSignupDatesAnUndatedRecord(t *testing.T) {
+	headlessEnv(t, &fakePool{})
+	old := adaSignup("from-v0.11.0", "")
+	old.Created = 0
+	storeSignup(t, old)
+	stdout, _, _ := runCLI(t, "auth", "status", "-o", "json")
+	if !strings.Contains(stdout, "not finished") {
+		t.Fatalf("status = %s", stdout)
+	}
+	if rec, found := storedSignup(t); !found || rec.Password != "from-v0.11.0" || rec.Created == 0 {
+		t.Fatalf("record = %+v, found %v", rec, found)
 	}
 }
