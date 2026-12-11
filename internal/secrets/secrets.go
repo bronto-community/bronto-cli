@@ -23,6 +23,15 @@ const service = "bronto-cli"
 
 var ErrNotFound = errors.New("no stored credential")
 
+// The keychain calls, as variables so tests can make one of them fail on
+// its own (go-keyring's mock fails all of them or none). Tests still call
+// keyring.MockInit first, so the real OS keychain is never touched.
+var (
+	keyringSet    = keyring.Set
+	keyringGet    = keyring.Get
+	keyringDelete = keyring.Delete
+)
+
 func account(profile string) string {
 	if profile == "" {
 		return "default"
@@ -30,11 +39,45 @@ func account(profile string) string {
 	return profile
 }
 
+// Store saves key for profile in the OS keychain, falling back to the
+// credentials file when the keychain refuses it (no backend, or a value too
+// large for it, such as a browser session). It reports whether the fallback
+// was used.
+//
+// Get reads the keychain first, so before falling back Store removes any
+// older keychain entry for the profile: left in place, it would shadow the
+// new credential (an old API key hiding a fresh session, which logout would
+// then never revoke). When that entry can't be removed, Store fails with
+// config_keychain_error rather than write a credential Get would never read.
 func Store(profile, key string) (bool, error) {
-	if err := keyring.Set(service, account(profile), key); err != nil {
-		return true, fileStore(account(profile), key)
+	acct := account(profile)
+	if err := keyringSet(service, acct, key); err != nil {
+		if err := clearKeychain(acct); err != nil {
+			return true, err
+		}
+		return true, fileStore(acct, key)
 	}
 	return false, nil
+}
+
+// clearKeychain deletes the keychain entry for acct, if there is one. A
+// failed delete counts only when an entry is still readable afterwards:
+// a missing entry, an unsupported platform or an unavailable backend all
+// leave nothing that Get could return.
+func clearKeychain(acct string) error {
+	derr := keyringDelete(service, acct)
+	if errors.Is(derr, keyring.ErrNotFound) {
+		derr = nil
+	}
+	if _, gerr := keyringGet(service, acct); gerr == nil {
+		msg := "a keychain entry for " + acct + " could not be removed"
+		if derr != nil {
+			msg += ": " + derr.Error()
+		}
+		return clierr.New("config_keychain_error", msg).
+			WithHint("Delete the \"" + service + "\" entry for \"" + acct + "\" from the OS keychain, then retry.")
+	}
+	return nil
 }
 
 // Get resolves the stored credential for profile: the OS keychain first,
@@ -44,7 +87,7 @@ func Store(profile, key string) (bool, error) {
 // flattened to ErrNotFound, which would make it indistinguishable from "no
 // key configured" to callers such as NewApp and 'auth status'.
 func Get(profile string) (string, bool, error) {
-	key, err := keyring.Get(service, account(profile))
+	key, err := keyringGet(service, account(profile))
 	if err == nil {
 		return key, false, nil
 	}
@@ -81,14 +124,17 @@ func Get(profile string) (string, bool, error) {
 // wholesale-unavailable backend (e.g. no D-Bus / Secret Service on a
 // headless box) are all indistinguishable from Delete's point of view, and
 // none of them should block logout when the file confirms there is
-// nothing left to remove.
+// nothing left to remove. What does fail is an entry that survives: if the
+// keychain still returns a value after the delete, Delete reports
+// config_keychain_error instead of claiming the credential is gone.
 func Delete(profile string) error {
-	_ = keyring.Delete(service, account(profile))
-	ferr := fileDelete(account(profile))
+	acct := account(profile)
+	kerr := clearKeychain(acct)
+	ferr := fileDelete(acct)
 	if ferr != nil && !errors.Is(ferr, ErrNotFound) {
 		return ferr // genuine file I/O error: never mask this
 	}
-	return nil
+	return kerr
 }
 
 // configBase is the bronto directory under BRONTO_CONFIG_DIR or the OS user

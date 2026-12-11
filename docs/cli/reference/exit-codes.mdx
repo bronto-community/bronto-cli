@@ -135,6 +135,7 @@ Every code `bronto` emits is listed below. Scripts should match on `code`.
 | `config_conflict` | 2 | `bronto setup` found telemetry settings in a file that takes precedence over the one it writes, sending elsewhere; remove them there first |
 | `config_invalid_plan` | 2 | a change plan has an invalid action or targets a non-regular file |
 | `config_io_error` | 2 | a planned config file or backup could not be read or written |
+| `config_keychain_error` | 2 | an OS keychain entry for the profile could not be removed, so it would hide or outlive the credential; delete it in the keychain app and retry |
 | `config_secret_in_project_file`, `config_secret_in_config_file` | 2 | a config file contains `api_key` |
 | `config_secret_rejected` | 2 | `bronto config set` was asked to store `api_key` or `ask_api_key` in the config file |
 | `config_unknown_key` | 2 | `bronto config get` for a key with no value, or `bronto config set` for a key that isn't a setting |
