@@ -440,3 +440,132 @@ func TestHelperHoldProfileLock(t *testing.T) {
 	unlock()
 	os.Exit(0)
 }
+
+// fakeKeychain makes single keychain calls fail on top of go-keyring's
+// in-memory mock (which can only fail every call or none), so these tests
+// still never reach the real OS keychain. maxSet mimics a keychain that
+// refuses large values (macOS and Windows return ErrSetDataTooBig).
+func fakeKeychain(t *testing.T, maxSet int, deleteErr error) {
+	t.Helper()
+	keyring.MockInit()
+	t.Setenv("BRONTO_CONFIG_DIR", t.TempDir())
+	t.Cleanup(func() {
+		keyringSet, keyringGet, keyringDelete = keyring.Set, keyring.Get, keyring.Delete
+	})
+	keyringSet = func(svc, user, pass string) error {
+		if maxSet > 0 && len(pass) > maxSet {
+			return keyring.ErrSetDataTooBig
+		}
+		return keyring.Set(svc, user, pass)
+	}
+	keyringDelete = func(svc, user string) error {
+		if deleteErr != nil {
+			return deleteErr
+		}
+		return keyring.Delete(svc, user)
+	}
+}
+
+// bigSession is a value the size of a real browser session (~5 KB).
+func bigSession() string {
+	b := make([]byte, 5*1024)
+	for i := range b {
+		b[i] = 'a' + byte(i%26)
+	}
+	return "session:" + string(b)
+}
+
+func TestStoreFallbackRemovesStaleKeychainEntry(t *testing.T) {
+	fakeKeychain(t, 2048, nil)
+	if fb, err := Store("prod", "old-api-key"); err != nil || fb {
+		t.Fatalf("seed: fb=%v err=%v", fb, err)
+	}
+	session := bigSession()
+	fb, err := Store("prod", session)
+	if err != nil || !fb {
+		t.Fatalf("store: fb=%v err=%v, want the file fallback", fb, err)
+	}
+	if _, err := keyring.Get(service, "prod"); !errors.Is(err, keyring.ErrNotFound) {
+		t.Fatalf("stale keychain entry survived: err=%v", err)
+	}
+	got, fromFile, err := Get("prod")
+	if err != nil || !fromFile || got != session {
+		t.Fatalf("Get: fromFile=%v err=%v len=%d, want the stored session from the file", fromFile, err, len(got))
+	}
+}
+
+func TestStoreFallbackFailsWhenStaleEntryCannotBeRemoved(t *testing.T) {
+	fakeKeychain(t, 2048, errors.New("keychain locked"))
+	if _, err := Store("prod", "old-api-key"); err != nil {
+		t.Fatal(err)
+	}
+	session := bigSession()
+	_, err := Store("prod", session)
+	var ce *clierr.Error
+	if !errors.As(err, &ce) || ce.Code != "config_keychain_error" {
+		t.Fatalf("want config_keychain_error, got %v", err)
+	}
+	// The file is written first, so the new credential isn't lost; the
+	// error tells the user the old keychain entry still shadows it.
+	if got, ferr := fileGet("prod"); ferr != nil || got != session {
+		t.Fatalf("file should hold the new session: err=%v", ferr)
+	}
+}
+
+// A failed file write must not cost the user their old credential.
+func TestStoreFallbackKeepsOldEntryWhenFileWriteFails(t *testing.T) {
+	fakeKeychain(t, 2048, nil)
+	if _, err := Store("prod", "old-api-key"); err != nil {
+		t.Fatal(err)
+	}
+	blocker := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("BRONTO_CONFIG_DIR", blocker) // the credentials file can't be created under a file
+	if _, err := Store("prod", bigSession()); err == nil {
+		t.Fatal("want an error when the credentials file can't be written")
+	}
+	if got, fromFile, err := Get("prod"); err != nil || fromFile || got != "old-api-key" {
+		t.Fatalf("old credential lost: got=%q fromFile=%v err=%v", got, fromFile, err)
+	}
+}
+
+func TestStoreFallbackWithoutExistingEntryIgnoresDeleteError(t *testing.T) {
+	fakeKeychain(t, 2048, errors.New("keychain locked"))
+	session := bigSession()
+	if fb, err := Store("prod", session); err != nil || !fb {
+		t.Fatalf("store: fb=%v err=%v", fb, err)
+	}
+	if got, fromFile, err := Get("prod"); err != nil || !fromFile || got != session {
+		t.Fatalf("Get: fromFile=%v err=%v", fromFile, err)
+	}
+}
+
+func TestDeleteLeavesNothingBehind(t *testing.T) {
+	fakeKeychain(t, 2048, nil)
+	if _, err := Store("prod", "k"); err != nil {
+		t.Fatal(err)
+	}
+	if err := fileStore("prod", "file-copy"); err != nil {
+		t.Fatal(err)
+	}
+	if err := Delete("prod"); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	if _, _, err := Get("prod"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Get after Delete: want ErrNotFound, got %v", err)
+	}
+}
+
+func TestDeleteReportsSurvivingKeychainEntry(t *testing.T) {
+	fakeKeychain(t, 0, errors.New("keychain locked"))
+	if _, err := Store("prod", "k"); err != nil {
+		t.Fatal(err)
+	}
+	err := Delete("prod")
+	var ce *clierr.Error
+	if !errors.As(err, &ce) || ce.Code != "config_keychain_error" {
+		t.Fatalf("want config_keychain_error, got %v", err)
+	}
+}
