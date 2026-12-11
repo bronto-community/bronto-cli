@@ -33,7 +33,9 @@ func trialKeysAPI(t *testing.T, ttls *[]int64) *httptest.Server {
 			b, _ := io.ReadAll(r.Body)
 			_ = json.Unmarshal(b, &body)
 			*ttls = append(*ttls, body.TTL)
-			exp := time.Now().Add(time.Duration(body.TTL) * time.Second).Unix()
+			// The CLI's clock, which the tests freeze: the real one makes
+			// expiry checks depend on the day the tests run.
+			exp := timeNow().Add(time.Duration(body.TTL) * time.Second).Unix()
 			keys = append(keys, map[string]any{"id": "k1", "name": body.Name, "api_key": "abcdefgh", "roles": []string{"IngestionApi"}, "expires_at": exp})
 			_, _ = fmt.Fprintf(w, `{"api_key":"abcdefgh.secret%d","expires_at":%d}`, len(*ttls), exp)
 		default:
