@@ -167,7 +167,8 @@ func TestQuery_JSONLLineParses(t *testing.T) {
 func TestQuery_FieldsCommandListsMarkerKey(t *testing.T) {
 	key := skipIfNoCreds(t)
 	r := NewRunner(t, key)
-	logID := seededLogID(t)
+	logID := seededLogID(t) // returns once search sees the seeded events
+	start := time.Now()
 
 	PollUntil(t, topKeysPollBudget(), seedPollInterval, func() (bool, error) {
 		res, err := r.Run(t.Context(), "", "fields", "-d", logID, "--since", "1h", "-o", "json")
@@ -186,7 +187,13 @@ func TestQuery_FieldsCommandListsMarkerKey(t *testing.T) {
 				return true, nil
 			}
 		}
-		return false, fmt.Errorf("fields output does not list the ci_marker key yet: %s", res.Stdout)
+		if len(rows) == 0 {
+			return false, fmt.Errorf("the /top-keys index, which bronto fields reads, lists no keys at all for the "+
+				"seeded dataset %s, %s into this wait, while search already sees its events (Bronto-side index lag): %s",
+				logID, time.Since(start).Round(time.Second), res.Stdout)
+		}
+		return false, fmt.Errorf("fields lists keys for the seeded dataset %s but not ci_marker, %s into this wait, while search "+
+			"already sees its events: %s", logID, time.Since(start).Round(time.Second), res.Stdout)
 	})
 }
 
