@@ -541,6 +541,8 @@ func TestComposeFilesRespectsTheUsersFiles(t *testing.T) {
 	t.Chdir(dir)
 	t.Setenv("COMPOSE_FILE", "")
 	t.Setenv("COMPOSE_PATH_SEPARATOR", "")
+	// COMPOSE_FILE separates files with the OS path-list separator (; on Windows).
+	sep := string(os.PathListSeparator)
 	main := filepath.Join(dir, "docker-compose.yml")
 	up := func(file string) (string, string) {
 		files, warn := composeFiles(file)
@@ -552,11 +554,11 @@ func TestComposeFilesRespectsTheUsersFiles(t *testing.T) {
 	}{
 		{name: "default file: implicit, so the override applies", file: main, want: "docker compose up -d"},
 		{name: "another file", file: filepath.Join(dir, "deploy.yml"), want: "docker compose -f deploy.yml up -d"},
-		{name: "COMPOSE_FILE", env: "docker-compose.yml:docker-compose.tls.yml", file: main, want: "docker compose -f docker-compose.yml -f docker-compose.tls.yml up -d"},
-		{name: "COMPOSE_FILE, absolute", env: main + ":" + filepath.Join(dir, "docker-compose.tls.yml"), file: main, want: "docker compose -f docker-compose.yml -f docker-compose.tls.yml up -d"},
-		{name: "COMPOSE_FILE, the file relative", env: "docker-compose.yml:docker-compose.tls.yml", file: "docker-compose.yml", want: "docker compose -f docker-compose.yml -f docker-compose.tls.yml up -d"},
+		{name: "COMPOSE_FILE", env: "docker-compose.yml" + sep + "docker-compose.tls.yml", file: main, want: "docker compose -f docker-compose.yml -f docker-compose.tls.yml up -d"},
+		{name: "COMPOSE_FILE, absolute", env: main + sep + filepath.Join(dir, "docker-compose.tls.yml"), file: main, want: "docker compose -f docker-compose.yml -f docker-compose.tls.yml up -d"},
+		{name: "COMPOSE_FILE, the file relative", env: "docker-compose.yml" + sep + "docker-compose.tls.yml", file: "docker-compose.yml", want: "docker compose -f docker-compose.yml -f docker-compose.tls.yml up -d"},
 		{name: "COMPOSE_FILE without the file", env: "deploy.yml", file: main, want: "docker compose -f docker-compose.yml up -d", warn: true},
-		{name: ".env COMPOSE_FILE: docker compose reads it", dotenv: "COMPOSE_FILE=docker-compose.yml:docker-compose.tls.yml\n", file: main, want: "docker compose up -d"},
+		{name: ".env COMPOSE_FILE: docker compose reads it", dotenv: "COMPOSE_FILE=docker-compose.yml" + sep + "docker-compose.tls.yml\n", file: main, want: "docker compose up -d"},
 		{name: ".env COMPOSE_FILE without the file", dotenv: "COMPOSE_FILE=deploy.yml\n", file: main, want: "docker compose -f docker-compose.yml up -d", warn: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -575,7 +577,7 @@ func TestComposeFilesRespectsTheUsersFiles(t *testing.T) {
 	}
 	_ = os.Remove(filepath.Join(dir, ".env"))
 	// Without a file argument, COMPOSE_FILE's first file is the target.
-	t.Setenv("COMPOSE_FILE", "deploy.yml:docker-compose.tls.yml")
+	t.Setenv("COMPOSE_FILE", "deploy.yml"+sep+"docker-compose.tls.yml")
 	if tg, err := composeTarget(""); err != nil || tg.Location != "deploy.yml" {
 		t.Errorf("target = %+v, %v", tg, err)
 	}

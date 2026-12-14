@@ -53,6 +53,7 @@ dump_logs() {
   endgroup
 }
 
+# shellcheck disable=SC2329 # runs through the EXIT trap
 cleanup() {
   if [[ $created == 1 ]]; then
     kind delete cluster --name "$cluster" >/dev/null 2>&1 || true

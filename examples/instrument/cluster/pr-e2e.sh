@@ -33,6 +33,7 @@ open_prs() {
     python3 -c 'import json,sys; print(" ".join(str(p["number"]) for p in json.load(sys.stdin)))'
 }
 
+# shellcheck disable=SC2329 # runs through the EXIT trap
 cleanup() {
   local n
   for n in $(open_prs 2>/dev/null); do

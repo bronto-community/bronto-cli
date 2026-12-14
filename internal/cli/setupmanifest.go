@@ -6,7 +6,9 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/bronto-community/bronto-cli/internal/instrument"
@@ -140,11 +142,21 @@ func (m *setupManifest) file(path string) *manifestFile {
 		return nil
 	}
 	for i := range m.Files {
-		if m.Files[i].Path == path {
+		if samePath(m.Files[i].Path, path) {
 			return &m.Files[i]
 		}
 	}
 	return nil
+}
+
+// samePath reports whether two manifest paths name the same file, whatever
+// their separators or (on Windows) letter case.
+func samePath(a, b string) bool {
+	a, b = filepath.Clean(filepath.FromSlash(a)), filepath.Clean(filepath.FromSlash(b))
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
 }
 
 // putFile adds or replaces the entry for f.Path.

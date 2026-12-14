@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -348,6 +349,23 @@ func dotenvLine(line string) (string, string, bool) {
 	return strings.TrimSpace(k), strings.Trim(strings.TrimSpace(v), `"'`), true
 }
 
+// lineEnding is the line ending a file uses: CRLF when it has one, else LF.
+func lineEnding(b []byte) string {
+	if bytes.Contains(b, []byte("\r\n")) {
+		return "\r\n"
+	}
+	return "\n"
+}
+
+// splitLines is a file's lines without their line endings (CRLF or LF).
+func splitLines(b []byte) []string {
+	lines := strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
+	for i, l := range lines {
+		lines[i] = strings.TrimSuffix(l, "\r")
+	}
+	return lines
+}
+
 // setDotenv sets name=value in a .env file, replacing its line or adding
 // one, keeping every other line. It reports whether it created the file.
 func setDotenv(path, name, value string) (created bool, err error) {
@@ -360,7 +378,7 @@ func setDotenv(path, name, value string) (created bool, err error) {
 	var out []string
 	done := false
 	if len(b) > 0 {
-		for _, l := range strings.Split(strings.TrimSuffix(string(b), "\n"), "\n") {
+		for _, l := range splitLines(b) {
 			if k, _, ok := dotenvLine(l); ok && k == name {
 				if !done {
 					out = append(out, line)
@@ -374,11 +392,12 @@ func setDotenv(path, name, value string) (created bool, err error) {
 	if !done {
 		out = append(out, line)
 	}
+	eol := lineEnding(b)
 	mode := os.FileMode(0o600)
 	if info, err := os.Stat(path); err == nil {
 		mode = info.Mode().Perm()
 	}
-	return created, rewriteFile(path, []byte(strings.Join(out, "\n")+"\n"), mode)
+	return created, rewriteFile(path, []byte(strings.Join(out, eol)+eol), mode)
 }
 
 // rewriteFile is os.WriteFile for a file setup edits (.env, .gitignore,
@@ -428,7 +447,8 @@ func removeLines(path string, created bool, drop lineToDrop) (int, error) {
 	}
 	var out []string
 	n := 0
-	for _, l := range strings.Split(strings.TrimSuffix(string(b), "\n"), "\n") {
+	eol := lineEnding(b)
+	for _, l := range splitLines(b) {
 		if drop.matches(l, n) {
 			n++
 			continue
@@ -445,9 +465,9 @@ func removeLines(path string, created bool, drop lineToDrop) (int, error) {
 	if err != nil {
 		return n, err
 	}
-	content := strings.Join(out, "\n")
+	content := strings.Join(out, eol)
 	if content != "" {
-		content += "\n"
+		content += eol
 	}
 	return n, rewriteFile(path, []byte(content), info.Mode().Perm())
 }

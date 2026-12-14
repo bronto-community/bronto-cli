@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -156,7 +157,7 @@ func TestSetupComposeKeyLifecycle(t *testing.T) {
 		t.Fatalf("create: %v", keys.posts)
 	}
 	envFile := filepath.Join(dir, ".env")
-	if info, err := os.Stat(envFile); err != nil || info.Mode().Perm() != 0o600 || readFile(t, envFile) != instrument.IngestKeyEnv+"="+keys.secret(0)+"\n" {
+	if info, err := os.Stat(envFile); err != nil || (runtime.GOOS != "windows" && info.Mode().Perm() != 0o600) || readFile(t, envFile) != instrument.IngestKeyEnv+"="+keys.secret(0)+"\n" {
 		t.Fatalf(".env: %v %v", info, err)
 	}
 	if readFile(t, filepath.Join(dir, ".gitignore")) != ".env\n" {
@@ -480,7 +481,8 @@ func TestDotenvEdits(t *testing.T) {
 	if got := readFile(t, path); got != "# keys\nA=1\nBRONTO_INGEST_KEY=new\nB=2\n" {
 		t.Errorf("set: %q", got)
 	}
-	if info, _ := os.Stat(path); info.Mode().Perm() != 0o640 {
+	// Windows has no Unix permission bits: Stat reports 0666 for every writable file.
+	if info, _ := os.Stat(path); runtime.GOOS != "windows" && info.Mode().Perm() != 0o640 {
 		t.Errorf("mode %v", info.Mode())
 	}
 	if n, err := removeLines(path, true, lineToDrop{Var: "BRONTO_INGEST_KEY"}); err != nil || n != 1 {
@@ -502,5 +504,39 @@ func TestComposeProjectName(t *testing.T) {
 	t.Setenv("COMPOSE_PROJECT_NAME", "ci")
 	if got := composeProject("/src/x/compose.yaml", nil); got != "ci" {
 		t.Errorf("env: %s", got)
+	}
+}
+
+// setDotenv and removeLines keep the file's line endings.
+func TestDotenvKeepsCRLF(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".env")
+	if err := os.WriteFile(path, []byte("A=1\r\nBRONTO_INGEST_KEY=old\r\nB=2\r\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := setDotenv(path, "BRONTO_INGEST_KEY", "new"); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, path); got != "A=1\r\nBRONTO_INGEST_KEY=new\r\nB=2\r\n" {
+		t.Errorf("set: %q", got)
+	}
+	if _, err := removeLines(path, false, lineToDrop{Var: "BRONTO_INGEST_KEY"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, path); got != "A=1\r\nB=2\r\n" {
+		t.Errorf("removed: %q", got)
+	}
+}
+
+// Manifest entries are found whatever separators the path was written with.
+func TestManifestPathSeparators(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "sub", "docker-compose.yml")
+	m := &setupManifest{}
+	m.putFile(manifestFile{Path: filepath.ToSlash(p), Action: "modified"})
+	if m.file(p) == nil || m.file(filepath.Join(filepath.Dir(p), ".", "docker-compose.yml")) == nil {
+		t.Errorf("entry for %s not found", p)
+	}
+	m.putFile(manifestFile{Path: p, Action: "created"})
+	if len(m.Files) != 1 {
+		t.Errorf("duplicate entries: %+v", m.Files)
 	}
 }

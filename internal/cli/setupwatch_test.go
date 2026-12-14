@@ -73,6 +73,8 @@ func composeCopy(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The tests edit the file by exact text: keep it LF even where git checked it out as CRLF.
+	src = bytes.ReplaceAll(src, []byte("\r\n"), []byte("\n"))
 	compose := filepath.Join(t.TempDir(), "docker-compose.yml")
 	if err := os.WriteFile(compose, src, 0o600); err != nil {
 		t.Fatal(err)

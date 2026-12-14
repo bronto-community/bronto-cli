@@ -244,7 +244,7 @@ func fileUndoStep(m setupManifest, file manifestFile) (undoStep, bool) {
 	drop := func(sm *setupManifest) {
 		var keep []manifestFile
 		for _, x := range sm.Files {
-			if x.Path != path {
+			if !samePath(x.Path, path) {
 				keep = append(keep, x)
 			}
 		}
@@ -313,7 +313,7 @@ func restoreFile(m setupManifest, path string, file manifestFile) error {
 		return err
 	}
 	var content []byte
-	if sha256Hex(cur) != file.SHA256 && path == m.Target && m.Kind == instrument.KindCompose {
+	if sha256Hex(cur) != file.SHA256 && samePath(path, m.Target) && m.Kind == instrument.KindCompose {
 		s, err := instrument.StripCompose(cur)
 		if err != nil {
 			return err
