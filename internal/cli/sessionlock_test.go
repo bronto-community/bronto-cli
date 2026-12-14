@@ -84,8 +84,8 @@ func TestLoginWaitsForARefreshAndItsKeySurvives(t *testing.T) {
 		loginDone <- err
 	}()
 	select {
-	case <-loginDone:
-		t.Fatal("login wrote while a refresh held the profile lock")
+	case err := <-loginDone:
+		t.Fatalf("login wrote while a refresh held the profile lock (err: %v)", err)
 	case <-time.After(150 * time.Millisecond):
 	}
 	close(release)

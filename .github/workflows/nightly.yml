@@ -194,6 +194,25 @@ jobs:
                  /Mutator coverage:/ {print "| " pkg " | " eff " | " $3 " |"}' /tmp/mutation.log
           } >> "$GITHUB_STEP_SUMMARY"
 
+  # scores-nightly fails when the OpenSSF Scorecard or the Best Practices
+  # badge level drops below the floors in .github/openssf-floors.json, so a
+  # regression opens the nightly-failure issue. Raise the floors as the
+  # scores go up. See scripts/check-openssf-scores.sh.
+  scores-nightly:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/check-openssf-scores.sh
+
   # report-failure turns a red nightly into an issue, so API drift, a dead
   # key or a new vulnerability doesn't sit unnoticed in the Actions tab.
   # One open issue collects every failure: a new failure comments on it
@@ -201,7 +220,7 @@ jobs:
 # scheduled run passes.
   # mutation-nightly is advisory (continue-on-error) and not watched here.
   report-failure:
-    needs: [integration-nightly, vuln-nightly, race-nightly, fuzz-nightly, repro-nightly]
+    needs: [integration-nightly, vuln-nightly, race-nightly, fuzz-nightly, repro-nightly, scores-nightly]
     if: failure() && github.event_name == 'schedule'
     runs-on: ubuntu-latest
     permissions:
@@ -222,9 +241,10 @@ jobs:
           RACE: ${{ needs.race-nightly.result }}
           FUZZ: ${{ needs.fuzz-nightly.result }}
           REPRO: ${{ needs.repro-nightly.result }}
+          SCORES: ${{ needs.scores-nightly.result }}
         run: |
-          body=$(printf 'Nightly run failed: %s\n\n| Job | Result |\n| --- | --- |\n| integration-nightly | %s |\n| vuln-nightly | %s |\n| race-nightly | %s |\n| fuzz-nightly | %s |\n| repro-nightly | %s |\n' \
-            "$RUN_URL" "$INTEGRATION" "$VULN" "$RACE" "$FUZZ" "$REPRO")
+          body=$(printf 'Nightly run failed: %s\n\n| Job | Result |\n| --- | --- |\n| integration-nightly | %s |\n| vuln-nightly | %s |\n| race-nightly | %s |\n| fuzz-nightly | %s |\n| repro-nightly | %s |\n| scores-nightly | %s |\n' \
+            "$RUN_URL" "$INTEGRATION" "$VULN" "$RACE" "$FUZZ" "$REPRO" "$SCORES")
           gh label create nightly-failure --color B60205 \
             --description "The scheduled nightly workflow failed" 2>/dev/null || true
           existing=$(gh issue list --label nightly-failure --state open --limit 1 --json number --jq '.[0].number // empty')
@@ -238,7 +258,7 @@ jobs:
   # run passes every watched job, so a stale issue doesn't hide the next
   # failure. A manual run (workflow_dispatch) never closes it.
   close-fixed-issue:
-    needs: [integration-nightly, vuln-nightly, race-nightly, fuzz-nightly, repro-nightly]
+    needs: [integration-nightly, vuln-nightly, race-nightly, fuzz-nightly, repro-nightly, scores-nightly]
     if: success() && github.event_name == 'schedule'
     runs-on: ubuntu-latest
     permissions:

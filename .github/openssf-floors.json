@@ -1,0 +1,25 @@
+{
+  "scorecard": {
+    "overall": 8.4,
+    "checks": {
+      "Maintained": 10,
+      "Dangerous-Workflow": 10,
+      "Dependency-Update-Tool": 10,
+      "Security-Policy": 10,
+      "Token-Permissions": 10,
+      "Binary-Artifacts": 10,
+      "Pinned-Dependencies": 10,
+      "Vulnerabilities": 10,
+      "SAST": 10,
+      "Packaging": 10,
+      "Fuzzing": 10,
+      "License": 10,
+      "Contributors": 10,
+      "CI-Tests": 10,
+      "Signed-Releases": 8
+    }
+  },
+  "best_practices": {
+    "badge_level": "passing"
+  }
+}
