@@ -18206,43 +18206,9 @@ components:
                           items:
                             type: string
                         dataset_class:
-                          type: object
-                          properties:
-                            writer:
-                              type: string
-                              enum:
-                                - DATASET_WRITER_APPLICATION
-                                - DATASET_WRITER_MANAGED_SERVICE
-                                - DATASET_WRITER_HOST
-                                - DATASET_WRITER_AGENT
-                            type:
-                              type: string
-                              description: >-
-                                A DATASET_TYPE_ value, such as
-                                DATASET_TYPE_API_GATEWAY or
-                                DATASET_TYPE_SYSLOG_HOST.
-                            roles:
-                              type: array
-                              items:
-                                type: object
-                                properties:
-                                  role:
-                                    type: string
-                                    description: >-
-                                      A DATASET_ROLE_TYPE_ value, such as
-                                      DATASET_ROLE_TYPE_REQUEST_SERVING.
-                                  label:
-                                    type: string
-                                  where:
-                                    type: string
-                                    description: >-
-                                      A filter that keeps a query to this role's
-                                      lines.
-                            description:
-                              type: string
-                          description: >-
-                            What the log is, from the first, fixed-choice
-                            classification, or as the customer set it.
+                          $ref: '#/components/schemas/DatasetClass'
+                        profile:
+                          $ref: '#/components/schemas/DatasetProfile'
                         log_types:
                           type: array
                           description: >-
@@ -18391,6 +18357,8 @@ components:
                 description: Keys in the ranking.
               proposed_metrics:
                 type: integer
+              profile:
+                $ref: '#/components/schemas/DatasetProfile'
       description: >-
         The latest ranking of each selected dataset, or with summary=true one
         line per dataset. Fields left at their default value are omitted, so an
@@ -23509,6 +23477,8 @@ components:
         range is not specified, the delta is computed against the time range
         immediately preceding the requested one
     Action:
+      required:
+        - type
       type: object
       properties:
         type:
@@ -23820,6 +23790,61 @@ components:
               type: string
               description: The allowable number of bytes that can be searched per month.
               example: '100000'
+    DatasetClass:
+      type: object
+      properties:
+        writer:
+          type: string
+          enum:
+            - DATASET_WRITER_APPLICATION
+            - DATASET_WRITER_MANAGED_SERVICE
+            - DATASET_WRITER_HOST
+            - DATASET_WRITER_AGENT
+        type:
+          type: string
+          description: >-
+            A DATASET_TYPE_ value, such as DATASET_TYPE_API_GATEWAY or
+            DATASET_TYPE_SYSLOG_HOST. DATASET_TYPE_MULTI_FUNCTION when the log
+            does several things, each one in roles.
+        roles:
+          type: array
+          items:
+            type: object
+            properties:
+              role:
+                type: string
+                description: >-
+                  A DATASET_ROLE_TYPE_ value, such as
+                  DATASET_ROLE_TYPE_REQUEST_SERVING.
+              label:
+                type: string
+              where:
+                type: string
+                description: A filter that keeps a query to this role's lines.
+        description:
+          type: string
+      description: >-
+        What the log is, from the first, fixed-choice classification, or as the
+        customer set it.
+    DatasetProfile:
+      type: object
+      properties:
+        dataset_class:
+          $ref: '#/components/schemas/DatasetClass'
+        log_types:
+          type: array
+          description: The kinds of line the log carries, most prevalent first.
+          items:
+            type: string
+        version_key:
+          type: string
+          description: >-
+            The key that carries the version of what wrote the log, such as
+            service.version, found by fixed rules on key names and values.
+            Absent when the log has none.
+      description: >-
+        Logs only. What is known about the log, gathered when it was ranked.
+        Absent from a summary until the log is next ranked.
     WidgetSource:
       required:
         - id
