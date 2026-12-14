@@ -64,6 +64,8 @@ Run `make lint` (config in `.golangci.yml`) before opening a PR — CI enforces 
 
 Coverage is ratcheted (`make coverage`, gate against `.github/coverage-baseline.txt`), but coverage only proves code *ran*, not that a wrong result would be *caught*. `make mutation` runs [gremlins](https://github.com/go-gremlins/gremlins) mutation testing over the core-logic packages: it injects small bugs (flip a `<`, negate a condition, change `+` to `-`) and reports how many your tests *kill*. A surviving mutant means a line is covered but under-asserted — tighten the assertion (a golden/exact-value check, not just "no error"). This is **advisory**, surfaced in the nightly run summary; it is deliberately not a gate (its timeout behaviour is too flaky, and mutation scores of ~65–85% are normal). Config lives in `.gremlins.yaml`; fuzz-bearing packages (`timerange`, `query`) and the large `cli` command layer are skipped for speed.
 
+The nightly workflow also runs `make race` (unit tests under the race detector) and `make fuzz` (each native fuzz target for five minutes; PR runs only replay the seed corpora). If a fuzz run finds a crash, the job uploads the failing input: add it under the package's `testdata/fuzz/` with the fix, so it stays a regression test. A new fuzz target goes into `FUZZ_TARGETS` in the Makefile.
+
 ## The live integration suite
 
 `integration/` black-box tests the built binary against a **real** Bronto account (`make it`; CI's `integration` job on every PR, plus the nightly run). Nothing else in the repo needs credentials — without them every live test `t.Skip()`s visibly and the hermetic checks still run.

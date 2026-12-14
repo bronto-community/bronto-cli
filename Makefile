@@ -1,4 +1,4 @@
-.PHONY: build test lint check-spec spec-baseline spec-update lint-workflows check-actions release-dry snapshot coverage coverage-baseline it it-local browser demo-traces vuln mutation
+.PHONY: build test lint check-spec spec-baseline spec-update lint-workflows check-actions release-dry snapshot coverage coverage-baseline it it-local browser demo-traces vuln mutation race fuzz
 
 build:
 	CGO_ENABLED=0 go build -o bronto ./cmd/bronto
@@ -129,6 +129,21 @@ vuln:
 # mutation.sh and .gremlins.yaml.
 mutation:
 	scripts/mutation.sh
+
+# race runs the unit tests under Go's data-race detector (needs cgo).
+race:
+	go test -race -count=1 ./...
+
+# fuzz runs every native Go fuzz target for FUZZTIME each (go test can fuzz
+# only one target per run). A crash leaves its input under the package's
+# testdata/fuzz/; commit it so the case stays a regression test.
+FUZZTIME ?= 30s
+FUZZ_TARGETS := ./internal/query:FuzzParse ./internal/query:FuzzSanitize ./internal/timerange:FuzzResolveSince
+fuzz:
+	@set -e; for t in $(FUZZ_TARGETS); do \
+		echo "==> $${t%%:*} $${t##*:}"; \
+		go test "$${t%%:*}" -run '^$$' -fuzz "^$${t##*:}$$" -fuzztime $(FUZZTIME); \
+	done
 
 # Docs site (docs/, Mintlify). Each docs concern contributes its
 # targets through a fragment in docs/mk/; docs-check is what CI runs.
