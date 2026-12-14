@@ -51,7 +51,7 @@ jobs:
           # future work (goreleaser args + SECURITY.md together), and it
           # also needs bronto-community/setup-bronto-cli updated: that
           # action verifies the .sig/.pem pair with cosign v2.6.0.
-          cosign-release: "v2.6.0"
+          cosign-release: "v2.6.6"
 
       - name: Install syft
         uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
@@ -91,7 +91,7 @@ jobs:
           # token, OIDC signing), so it must not float to whatever v2.x
           # was published last. Keep in sync with the Makefile's
           # release-dry/snapshot pin.
-          version: v2.17.0
+          version: v2.20.6
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

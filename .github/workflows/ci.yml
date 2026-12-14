@@ -219,7 +219,7 @@ jobs:
           go-version-file: go.mod
       - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
-          version: v2.12.2
+          version: v2.16.0
 
   # repo-gates replaces generate-clean, which could never fail: the repo
   # has no go:generate directives, so `go generate && git diff` was a
@@ -242,7 +242,7 @@ jobs:
       - run: make check-spec
       - run: make lint-workflows
       - name: Install zizmor
-        run: pipx install zizmor==1.24.1
+        run: pipx install zizmor==1.33.1
       - run: make check-actions
 
   # pre-commit runs the same hooks developers get locally (gitleaks,
