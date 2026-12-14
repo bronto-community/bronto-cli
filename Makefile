@@ -1,4 +1,4 @@
-.PHONY: build test lint check-spec spec-baseline spec-update lint-workflows check-actions release-dry snapshot coverage coverage-baseline it it-local browser demo-traces vuln mutation race fuzz install
+.PHONY: build test lint check-spec spec-baseline spec-update lint-workflows check-actions release-dry snapshot repro coverage coverage-baseline it it-local browser demo-traces vuln mutation race fuzz install
 
 build:
 	CGO_ENABLED=0 go build -o bronto ./cmd/bronto
@@ -126,6 +126,10 @@ release-dry:
 # without publishing anything, for verifying packaging end-to-end.
 snapshot:
 	go run github.com/goreleaser/goreleaser/v2@v2.17.0 release --snapshot --clean --skip=publish
+
+# repro builds a snapshot twice and fails if the artifacts differ.
+repro:
+	scripts/repro-check.sh
 
 # vuln scans all packages against the Go vulnerability database.
 vuln:

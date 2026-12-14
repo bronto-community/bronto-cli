@@ -132,6 +132,29 @@ jobs:
           path: internal/**/testdata/fuzz/
           if-no-files-found: ignore
 
+  # repro-nightly proves the release build is repeatable (OpenSSF
+  # build_repeatable): it builds a goreleaser snapshot twice from the same
+  # commit and fails if any archive, package or binary differs. Not
+  # PR-triggered, so it adds no required status check.
+  repro-nightly:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: make repro
+
   # mutation-nightly is an ADVISORY quality signal — gremlins mutation
   # testing over the core-logic packages, estimating whether the tests would
   # CATCH a bug rather than merely run the code (which line coverage already
@@ -178,7 +201,7 @@ jobs:
 # scheduled run passes.
   # mutation-nightly is advisory (continue-on-error) and not watched here.
   report-failure:
-    needs: [integration-nightly, vuln-nightly, race-nightly, fuzz-nightly]
+    needs: [integration-nightly, vuln-nightly, race-nightly, fuzz-nightly, repro-nightly]
     if: failure() && github.event_name == 'schedule'
     runs-on: ubuntu-latest
     permissions:
@@ -198,9 +221,10 @@ jobs:
           VULN: ${{ needs.vuln-nightly.result }}
           RACE: ${{ needs.race-nightly.result }}
           FUZZ: ${{ needs.fuzz-nightly.result }}
+          REPRO: ${{ needs.repro-nightly.result }}
         run: |
-          body=$(printf 'Nightly run failed: %s\n\n| Job | Result |\n| --- | --- |\n| integration-nightly | %s |\n| vuln-nightly | %s |\n| race-nightly | %s |\n| fuzz-nightly | %s |\n' \
-            "$RUN_URL" "$INTEGRATION" "$VULN" "$RACE" "$FUZZ")
+          body=$(printf 'Nightly run failed: %s\n\n| Job | Result |\n| --- | --- |\n| integration-nightly | %s |\n| vuln-nightly | %s |\n| race-nightly | %s |\n| fuzz-nightly | %s |\n| repro-nightly | %s |\n' \
+            "$RUN_URL" "$INTEGRATION" "$VULN" "$RACE" "$FUZZ" "$REPRO")
           gh label create nightly-failure --color B60205 \
             --description "The scheduled nightly workflow failed" 2>/dev/null || true
           existing=$(gh issue list --label nightly-failure --state open --limit 1 --json number --jq '.[0].number // empty')
@@ -214,7 +238,7 @@ jobs:
   # run passes every watched job, so a stale issue doesn't hide the next
   # failure. A manual run (workflow_dispatch) never closes it.
   close-fixed-issue:
-    needs: [integration-nightly, vuln-nightly, race-nightly, fuzz-nightly]
+    needs: [integration-nightly, vuln-nightly, race-nightly, fuzz-nightly, repro-nightly]
     if: success() && github.event_name == 'schedule'
     runs-on: ubuntu-latest
     permissions:

@@ -22,34 +22,49 @@ builds:
       - arm64
     flags:
       - -trimpath
+    # Reproducible builds: binary mtime and the stamped date come from the
+    # commit, not the wall clock (see the nightly `repro-nightly` job).
+    mod_timestamp: "{{ .CommitTimestamp }}"
     ldflags:
       - -s -w
       - -X github.com/bronto-community/bronto-cli/internal/version.Version={{ .Version }}
       - -X github.com/bronto-community/bronto-cli/internal/version.Commit={{ .ShortCommit }}
-      - -X github.com/bronto-community/bronto-cli/internal/version.Date={{ .Date }}
+      - -X github.com/bronto-community/bronto-cli/internal/version.Date={{ .CommitDate }}
 
 archives:
   - id: bronto
     ids:
       - bronto
     formats: [tar.gz]
+    # File times inside the archives come from the commit too.
+    builds_info:
+      mtime: "{{ .CommitDate }}"
     format_overrides:
       - goos: windows
         formats: [zip]
     name_template: >-
       {{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}
     files:
-      - LICENSE
-      - TRADEMARK.md
-      - README.md
-      - skill.md
-      - llms.txt
+      - src: LICENSE
+        info: &file_info
+          mtime: "{{ .CommitDate }}"
+      - src: TRADEMARK.md
+        info: *file_info
+      - src: README.md
+        info: *file_info
+      - src: skill.md
+        info: *file_info
+      - src: llms.txt
+        info: *file_info
       - src: completions/bronto.bash
         dst: completions/bronto.bash
+        info: *file_info
       - src: completions/bronto.zsh
         dst: completions/bronto.zsh
+        info: *file_info
       - src: completions/bronto.fish
         dst: completions/bronto.fish
+        info: *file_info
 
 checksum:
   name_template: checksums.txt
@@ -111,6 +126,8 @@ nfpms:
     ids:
       - bronto
     package_name: bronto
+    # Package build time and file times come from the commit.
+    mtime: "{{ .CommitDate }}"
     vendor: bronto-cli contributors
     homepage: https://github.com/bronto-community/bronto-cli
     maintainer: bronto-cli contributors <noreply@github.com>
