@@ -19,6 +19,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
+	"github.com/zalando/go-keyring"
 )
 
 func TestEndpointInventoryShape(t *testing.T) {
@@ -183,6 +184,9 @@ const (
 // fails after its first calls has still shown which endpoints it uses.
 func recordRequests(t *testing.T, args []string) []string {
 	t.Helper()
+	// Start from an empty keyring: a session stored by an earlier test
+	// would make the auth logout probe revoke it against the real Cognito.
+	keyring.MockInit()
 	var mu sync.Mutex
 	seen := map[string]bool{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

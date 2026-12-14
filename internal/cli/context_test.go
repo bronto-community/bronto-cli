@@ -9,6 +9,7 @@ import (
 
 	"github.com/bronto-community/bronto-cli/internal/clierr"
 	"github.com/bronto-community/bronto-cli/internal/secrets"
+	"github.com/zalando/go-keyring"
 )
 
 func TestMain(m *testing.M) {
@@ -16,6 +17,11 @@ func TestMain(m *testing.M) {
 	// Individual tests that need a specific lookup stub it themselves
 	// (with save/restore), composing cleanly with this default.
 	secretLookup = func(string) (string, bool, error) { return "", false, secrets.ErrNotFound }
+	// Commands that call the secrets package directly (auth logout, for
+	// one) bypass secretLookup, so the keyring itself is mocked too: run
+	// alone, a test of such a command would otherwise read and delete
+	// entries in the developer's real keychain.
+	keyring.MockInit()
 	// setup reads telemetry settings from the environment, so an agent that
 	// runs these tests (Claude Code exports OTEL_* and TRACEPARENT) would
 	// change what they plan. Tests that need such a variable set it.
