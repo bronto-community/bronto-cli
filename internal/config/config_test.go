@@ -298,10 +298,10 @@ func TestBaseURLFromEnv(t *testing.T) {
 
 	// flag > env
 	cfg, err = Load(LoadOptions{
-		Flags: map[string]string{"base_url": "http://flag:1"},
+		Flags: map[string]string{"base_url": "http://localhost:1"},
 		Getenv: func(k string) string {
 			if k == "BRONTO_BASE_URL" {
-				return "http://env:2"
+				return "http://localhost:2"
 			}
 			return ""
 		},
@@ -311,7 +311,7 @@ func TestBaseURLFromEnv(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := cfg.BaseURL(); got != "http://flag:1" {
+	if got := cfg.BaseURL(); got != "http://localhost:1" {
 		t.Fatalf("BaseURL = %q, want the flag to beat the env", got)
 	}
 }
