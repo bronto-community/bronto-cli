@@ -31,27 +31,41 @@ func TestMascotFrameShape(t *testing.T) {
 	}
 }
 
-func TestRenderMascotLineColorAndMono(t *testing.T) {
-	row := " yok "
-	mono := renderMascotLine(row, pickMascotStyle(false))
-	if mono != " ░▒█ " {
+func TestRenderMascotRowsColorAndMono(t *testing.T) {
+	// two pixel rows make one terminal row; columns: both set (same kind),
+	// both set (different kinds), top only, bottom only, neither.
+	rows := []string{"yyo  ", "yk y "}
+	mono := renderMascotRows(rows, pickMascotStyle(false))
+	// mono draws only the body: the 'k' outline pixel is left blank
+	if len(mono) != 1 || mono[0] != "█▀▀▄" {
 		t.Fatalf("mono render = %q", mono)
-	}
-	// spaces stay spaces
-	if !strings.HasPrefix(mono, " ") || !strings.HasSuffix(mono, " ") {
-		t.Fatalf("spaces not preserved: %q", mono)
 	}
 
 	t.Setenv("COLORTERM", "truecolor")
-	col := renderMascotLine(row, pickMascotStyle(true))
-	if strings.Count(col, "█") != 3 || !strings.Contains(col, "\x1b[38;2;247;194;55m") {
+	col := renderMascotRows(rows, pickMascotStyle(true))
+	if len(col) != 1 {
 		t.Fatalf("truecolor render = %q", col)
+	}
+	for _, want := range []string{
+		"\x1b[38;2;247;194;55m█",               // y over y: one solid cell
+		"\x1b[38;2;247;194;55;48;2;40;30;12m▀", // y over k: fg top, bg bottom
+		"\x1b[38;2;221;150;18m▀",               // o over nothing
+		"\x1b[38;2;247;194;55m▄",               // nothing over y
+	} {
+		if !strings.Contains(col[0], want) {
+			t.Fatalf("truecolor render %q lacks %q", col[0], want)
+		}
 	}
 
 	t.Setenv("COLORTERM", "")
-	c256 := renderMascotLine(row, pickMascotStyle(true))
-	if strings.Count(c256, "█") != 3 || !strings.Contains(c256, "\x1b[38;5;220m") {
+	c256 := renderMascotRows(rows, pickMascotStyle(true))
+	if !strings.Contains(c256[0], "\x1b[38;5;220;48;5;234m▀") {
 		t.Fatalf("256-color render = %q", c256)
+	}
+
+	// an odd last pixel row renders against an empty partner
+	if odd := renderMascotRows([]string{"y"}, pickMascotStyle(false)); len(odd) != 1 || odd[0] != "▀" {
+		t.Fatalf("odd row render = %q", odd)
 	}
 }
 
@@ -93,7 +107,7 @@ func TestSpeechBubbleWraps(t *testing.T) {
 func countInk(rows []string) int {
 	n := 0
 	for _, r := range rows {
-		n += strings.Count(r, "█") + strings.Count(r, "░") + strings.Count(r, "▒")
+		n += strings.Count(r, "█") + strings.Count(r, "▀") + strings.Count(r, "▄")
 	}
 	return n
 }
@@ -111,17 +125,21 @@ func TestCompositePlacesFigures(t *testing.T) {
 func TestCompositeVerticalPlacement(t *testing.T) {
 	st := pickMascotStyle(false)
 	fig := trimmedFrameOf(mascotFrameTiny)
-	// same figure at two different y bands must land on different rows
-	out := composite(fig, [][2]int{{2, 0}, {2, 10}}, 60, 20, st)
+	// same figure at two different y bands (in pixel rows) must land on
+	// different terminal rows: two pixel rows per terminal row
+	out := composite(fig, [][2]int{{2, 0}, {2, 24}}, 60, 48, st)
+	if len(out) != 24 {
+		t.Fatalf("48 pixel rows should render as 24 lines, got %d", len(out))
+	}
 	top, bottom := false, false
 	for i, line := range out {
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
-		if i < len(fig) {
+		if i < (len(fig)+1)/2 {
 			top = true
 		}
-		if i >= 10 {
+		if i >= 12 {
 			bottom = true
 		}
 	}
@@ -143,7 +161,7 @@ func TestGrazeStaticWhenPiped(t *testing.T) {
 	if strings.Contains(out.String(), "\x1b[?25l") || strings.Contains(out.String(), "\x1b[1A") {
 		t.Fatalf("piped graze must not animate:\n%q", out.String())
 	}
-	if strings.Count(out.String(), "\n") < 20 {
+	if strings.Count(out.String(), "\n") < (len(mascotFrame)+1)/2 {
 		t.Fatalf("expected the full figure, got:\n%s", out.String())
 	}
 }
