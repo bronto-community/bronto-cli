@@ -154,7 +154,7 @@ func TestGrazeStaticWhenPiped(t *testing.T) {
 	var out bytes.Buffer
 	root.SetOut(&out)
 	root.SetErr(&bytes.Buffer{})
-	root.SetArgs([]string{"graze", "--api-key", "k"})
+	root.SetArgs([]string{"graze"})
 	if err := root.Execute(); err != nil {
 		t.Fatal(err)
 	}
@@ -172,7 +172,7 @@ func TestRumbleTipAndMessage(t *testing.T) {
 		var out bytes.Buffer
 		root.SetOut(&out)
 		root.SetErr(&bytes.Buffer{})
-		root.SetArgs(append([]string{"rumble", "--api-key", "k"}, args...))
+		root.SetArgs(append([]string{"rumble"}, args...))
 		if err := root.Execute(); err != nil {
 			t.Fatal(err)
 		}
