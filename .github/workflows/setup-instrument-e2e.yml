@@ -5,7 +5,7 @@ name: Setup instrument e2e
 # GenAI spans in the test org. Jobs: e2e (compose, examples/instrument/compose/ci-e2e.sh),
 # cluster (kind, examples/instrument/cluster/ci-e2e.sh) and pr (`setup cluster --pr`
 # against a throwaway GitHub repository, examples/instrument/cluster/pr-e2e.sh; off until
-# the repository variable SETUP_E2E_PR_REPO names that repository in bronto-community).
+# the repository variable SETUP_E2E_PR_REPO names that repository as owner/repo).
 on:
   pull_request:
     paths:
@@ -82,10 +82,11 @@ jobs:
         run: examples/instrument/cluster/ci-e2e.sh
 
   pr:
-    # Off until a throwaway repository exists in bronto-community, the
-    # bronto-community-bot App is installed on it, and the repository variable
-    # SETUP_E2E_PR_REPO holds its name. Never point it at a real repository.
-    # Pull requests from forks get no App secrets, so they skip it.
+    # Off until the repository variable SETUP_E2E_PR_REPO names a throwaway
+    # repository as owner/repo (e.g. bronto-community-bot/setup-e2e-target) and the
+    # secret SETUP_E2E_PR_TOKEN holds a fine-grained token for that repository only
+    # (Contents and Pull requests: read and write). Never point it at a real repository.
+    # Pull requests from forks get no secrets, so they skip it.
     if: >-
       vars.SETUP_E2E_PR_REPO != '' &&
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
@@ -102,21 +103,10 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      # A token for that one repository only, with just what --pr needs.
-      - name: Mint a token for the throwaway repository
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        id: token
-        with:
-          app-id: ${{ secrets.BRONTO_COMMUNITY_BOT_APP_ID }}
-          private-key: ${{ secrets.BRONTO_COMMUNITY_BOT_PRIVATE_KEY }}
-          owner: bronto-community
-          repositories: ${{ vars.SETUP_E2E_PR_REPO }}
-          permission-contents: write
-          permission-pull-requests: write
       # Opens the pull request, reruns to check it is updated rather than duplicated,
       # then closes it and deletes the branch.
       - name: Run --pr e2e
         env:
-          GH_TOKEN: ${{ steps.token.outputs.token }}
-          PR_REPO: bronto-community/${{ vars.SETUP_E2E_PR_REPO }}
+          GH_TOKEN: ${{ secrets.SETUP_E2E_PR_TOKEN }}
+          PR_REPO: ${{ vars.SETUP_E2E_PR_REPO }}
         run: examples/instrument/cluster/pr-e2e.sh "$PR_REPO"
