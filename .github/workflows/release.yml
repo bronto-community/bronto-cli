@@ -28,7 +28,7 @@ jobs:
     environment: release
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           # Audit during the same burn-in window as ci.yml's integration job;
           # this is the most credential-sensitive workflow, so it flips to
@@ -51,7 +51,7 @@ jobs:
           # future work (goreleaser args + SECURITY.md together), and it
           # also needs bronto-community/setup-bronto-cli updated: that
           # action verifies the .sig/.pem pair with cosign v2.6.0.
-          cosign-release: "v2.6.0"
+          cosign-release: "v2.6.6"
 
       - name: Install syft
         uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
@@ -91,7 +91,7 @@ jobs:
           # token, OIDC signing), so it must not float to whatever v2.x
           # was published last. Keep in sync with the Makefile's
           # release-dry/snapshot pin.
-          version: v2.17.0
+          version: v2.20.6
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -108,9 +108,25 @@ jobs:
       # verify-one-file-covers-all pattern as the cosign signature. Verify
       # with: gh attestation verify <artifact> --repo bronto-community/bronto-cli
       - name: Attest build provenance
+        id: attest
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-checksums: dist/checksums.txt
+
+      # The attestation above lives in GitHub's attestation store. Attach the
+      # same signed bundle to the release as an .intoto.jsonl asset too: the
+      # OpenSSF Scorecard Signed-Releases check only counts provenance it finds
+      # among a release's assets, and it lets people verify without network
+      # access: gh attestation verify <artifact> --bundle <file> plus
+      # --custom-trusted-root (see SECURITY.md).
+      - name: Attach provenance to the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          out="bronto_${GITHUB_REF_NAME#v}.intoto.jsonl"
+          jq -c . "$BUNDLE" > "$out"
+          gh release upload "$GITHUB_REF_NAME" "$out" --clobber --repo "$GITHUB_REPOSITORY"
 
       - name: Stage docker build context
         # The image builds COPY these prebuilt binaries (goreleaser just
@@ -269,7 +285,7 @@ jobs:
     steps:
       - name: Harden Runner
         if: runner.os == 'Linux'  # harden-runner is Linux-only
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
 
@@ -293,3 +309,49 @@ jobs:
           got=$(bronto version | sed -n 's/.*"version":"\([^"]*\)".*/\1/p')
           [ "$got" = "${TAG#v}" ] || { echo "::error::bronto reports $got, expected ${TAG#v}"; exit 1; }
           bronto ping
+
+      # Runs on one Linux leg only: the assets are the same for every
+      # runner. Missing assets or provenance fail the release check.
+      - name: Check release assets and provenance
+        if: matrix.runner == 'ubuntu-latest'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          gh release view "$TAG" --json assets --jq '.assets[].name' | sort > assets.txt
+          echo "Release assets:"; cat assets.txt
+
+          # Expected: an archive and an SBOM per platform (the os/arch matrix
+          # in .goreleaser.yaml), plus the checksum signature files and the
+          # provenance bundle.
+          expected=$(mktemp)
+          for f in checksums.txt checksums.txt.sig checksums.txt.pem "bronto_${version}.intoto.jsonl"; do
+            echo "$f" >> "$expected"
+          done
+          for os in darwin linux windows; do
+            for arch in amd64 arm64; do
+              ext=tar.gz; [ "$os" = windows ] && ext=zip
+              echo "bronto_${version}_${os}_${arch}.${ext}" >> "$expected"
+              echo "bronto_${version}_${os}_${arch}.${ext}.sbom.json" >> "$expected"
+            done
+          done
+          sort -o "$expected" "$expected"
+          missing=$(comm -23 "$expected" assets.txt)
+          if [ -n "$missing" ]; then
+            echo "::error::release $TAG is missing assets:"
+            echo "$missing"
+            exit 1
+          fi
+
+          archive="bronto_${version}_linux_amd64.tar.gz"
+          mkdir verify && cd verify
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern "$archive" --pattern "bronto_${version}.intoto.jsonl"
+          # Offline against the attached bundle, then online against the
+          # attestation store.
+          gh attestation verify "$archive" --repo "$GITHUB_REPOSITORY" \
+            --bundle "bronto_${version}.intoto.jsonl"
+          gh attestation verify "$archive" --repo "$GITHUB_REPOSITORY"

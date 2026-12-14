@@ -7,7 +7,7 @@ icon: "plug"
 `bronto setup` connects a coding agent to Bronto in one step:
 
 - **MCP** (Claude Code, Codex, Cursor): adds the Bronto MCP server, so the agent can search your logs, traces and metrics. The agent signs in to Bronto itself, in the browser, with OAuth.
-- **Telemetry** (Claude Code, Codex): turns on the agent's built-in OpenTelemetry export and points it at Bronto, with a 30-day, ingestion-only [API key](https://docs.bronto.io/Account-Management/API-Keys). What's sent is the agent's own logs, metrics and traces, in its own format. Prompts, responses and tool content are sent only with `--content`.
+- **Telemetry** (Claude Code, Codex): turns on the agent's built-in OpenTelemetry export and points it at Bronto, with a 30-day, ingestion-only [API key](https://docs.bronto.io/Account-Management/API-Keys). What's sent is the agent's own logs, metrics and traces, in its own format. Prompts, responses and tool output are sent only with `--content` (or when you say yes to it in the prompt). Codex sends each tool call's arguments either way: see "Content" under [Telemetry](#telemetry).
 
 ```sh
 bronto setup claude-code              # show the plan for both, ask, then apply

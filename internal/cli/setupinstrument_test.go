@@ -548,7 +548,7 @@ func TestComposeFilesRespectsTheUsersFiles(t *testing.T) {
 	}
 	for _, c := range []struct {
 		name, env, dotenv, file, want string
-		warn                         bool
+		warn                          bool
 	}{
 		{name: "default file: implicit, so the override applies", file: main, want: "docker compose up -d"},
 		{name: "another file", file: filepath.Join(dir, "deploy.yml"), want: "docker compose -f deploy.yml up -d"},

@@ -466,8 +466,8 @@ func runInstrument(cmd *cobra.Command, f instrumentFlags, t instrument.Target, d
 		Tier: tier, CaptureContent: f.captureContent, PR: pr, RunID: runID,
 		Endpoint: endpoint, ServiceNamespace: f.namespace, Install: f.apply, SharedOBI: f.sharedOBI,
 		PRRepo: prRepo, PRPrefix: prPrefix, AllNamespaces: f.allNamespaces,
-		ComposeFiles:       composeFilesFor,
-		Existing:           found, ExistingMode: mode,
+		ComposeFiles: composeFilesFor,
+		Existing:     found, ExistingMode: mode,
 	})
 	if err != nil {
 		return clierr.New("instrument_plan_failed", err.Error())

@@ -136,15 +136,9 @@ func detectShell(path string, b []byte) []otelFinding {
 	return out
 }
 func detectClaude(path, scope string, b []byte) ([]otelFinding, error) {
-	doc, err := jsonObject(b)
+	doc, env, err := claudeSettings(path, b)
 	if err != nil {
 		return nil, err
-	}
-	env := map[string]string{}
-	if raw, ok := doc["env"]; ok {
-		if err := json.Unmarshal(raw, &env); err != nil || env == nil {
-			return nil, clierr.New("config_parse_error", path+": env must be an object of strings")
-		}
 	}
 	out := detectOTelEnv(path, scope, env)
 	if _, ok := doc["otelHeadersHelper"]; ok {
@@ -184,6 +178,21 @@ func detectCodex(path, scope string, b []byte) ([]otelFinding, error) {
 		}
 	}
 	return out, nil
+}
+
+// claudeSettings is a Claude Code settings file and the "env" in it.
+func claudeSettings(path string, b []byte) (map[string]json.RawMessage, map[string]string, error) {
+	doc, err := jsonObject(b)
+	if err != nil {
+		return nil, nil, err
+	}
+	env := map[string]string{}
+	if raw, ok := doc["env"]; ok {
+		if err := json.Unmarshal(raw, &env); err != nil || env == nil {
+			return nil, nil, clierr.New("config_parse_error", path+": env must be an object of strings")
+		}
+	}
+	return doc, env, nil
 }
 
 // Managed paths verified against https://code.claude.com/docs/en/managed-settings.
@@ -233,6 +242,7 @@ func inspectOTel(home, work, override, goos, agent string, env map[string]string
 	if goos == "windows" {
 		sources = append(sources, windowsProfileSources(env)...)
 	}
+	settingsEnv := map[string]bool{} // name=value of each Claude Code settings env entry
 	for _, s := range sources {
 		b, err := read(s.Path)
 		if errors.Is(err, os.ErrNotExist) || b == nil && err == nil {
@@ -248,6 +258,14 @@ func inspectOTel(home, work, override, goos, agent string, env map[string]string
 			f = detectShell(s.Path, b)
 		case "json":
 			f, err = detectClaude(s.Path, s.Scope, b)
+			// Project settings are ignored by effectiveSettings, so they
+			// mustn't hide a variable the environment really sets.
+			if err == nil && s.Scope != "project" {
+				_, senv, _ := claudeSettings(s.Path, b)
+				for k, v := range senv {
+					settingsEnv[k+"="+v] = true
+				}
+			}
 		case "toml":
 			f, err = detectCodex(s.Path, s.Scope, b)
 		}
@@ -265,6 +283,25 @@ func inspectOTel(home, work, override, goos, agent string, env map[string]string
 			c = "collector"
 		}
 		out = append(out, otelFinding{addr, "listener", "local collector", v, c})
+	}
+	if env["CLAUDECODE"] == "1" {
+		out = dropClaudeCodeEnv(out, env, settingsEnv)
+	}
+	return out
+}
+
+// dropClaudeCodeEnv leaves out what Claude Code puts in the environment of
+// the commands it runs: the "env" of its settings files. Run there, setup
+// would otherwise report its own settings as also set in the environment.
+// It compares the values themselves, not the findings' redacted ones, which
+// look the same for two different keys.
+func dropClaudeCodeEnv(in []otelFinding, env map[string]string, settings map[string]bool) []otelFinding {
+	out := in[:0:0]
+	for _, f := range in {
+		if f.Scope == "environment" && settings[f.Name+"="+env[f.Name]] {
+			continue
+		}
+		out = append(out, f)
 	}
 	return out
 }

@@ -32,6 +32,14 @@ send data.
 Flags beat environment variables, which beat config files, so a one-off
 `--base-url` always wins.
 
+<Warning>
+**Plain `http://` is only for local use.** The bronto CLI sends the API key with
+every request, so it refuses an `http://` `base_url` or `ingest_url` unless the host
+is loopback (`localhost`, `127.0.0.0/8` or `::1`), with the error code
+`config_insecure_url`. Use `https://` for anything else. On a private network you
+trust, set `BRONTO_ALLOW_INSECURE_HTTP=1` to allow it.
+</Warning>
+
 ## One profile per environment
 
 To avoid exporting variables in every shell, store each environment in its own profile:

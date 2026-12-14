@@ -100,7 +100,7 @@ func (l *Listener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	q := r.URL.Query()
 	if subtle.ConstantTimeCompare([]byte(q.Get("state")), []byte(l.state)) != 1 {
-		writePage(w, http.StatusBadRequest, "This sign-in link doesn't match the one the bronto CLI is waiting for. Run 'bronto auth login' again.")
+		writePage(w, http.StatusBadRequest, "This sign-in link doesn't match the one the bronto CLI is waiting for. Start the sign-in again from the bronto CLI.")
 		return
 	}
 

@@ -22,38 +22,35 @@ import (
 // animal doesn't stampede — but trackways are real evidence of herd
 // movement. Hence graze / herd / rumble, not stampede / roar.
 
-// mascot ANSI colors: truecolor sampled from the logo, plus a 256-color
-// fallback for terminals without truecolor.
-const (
-	mascotReset   = "\x1b[0m"
-	mascotHideTC  = "\x1b[38;2;247;194;55m" // #f7c237
-	mascotFacetTC = "\x1b[38;2;221;150;18m" // #dd9612
-	mascotEdgeTC  = "\x1b[38;2;40;30;12m"   // #281e0c (readable on dark)
-	mascotHide256 = "\x1b[38;5;220m"
-	mascotFac256  = "\x1b[38;5;172m"
-	mascotEdge256 = "\x1b[38;5;234m"
+// mascotReset ends any color a mascot cell started.
+const mascotReset = "\x1b[0m"
+
+// Pixel colors as SGR color parameters (after "38;" or "48;"): truecolor
+// sampled from the logo, plus 256-color approximations for terminals
+// without truecolor.
+var (
+	mascotColorsTC  = map[byte]string{'y': "2;247;194;55", 'o': "2;221;150;18", 'k': "2;40;30;12"}
+	mascotColors256 = map[byte]string{'y': "5;220", 'o': "5;172", 'k': "5;234"}
 )
 
-// mascotStyle bundles the per-cell strings for one rendering mode.
+// mascotStyle says how to draw pixels: colors maps a pixel kind to its
+// SGR color parameters; nil means monochrome.
 type mascotStyle struct {
-	hide, facet, edge, reset string
-	// mono maps a cell kind to a density glyph when color is off.
-	mono map[byte]rune
+	colors map[byte]string
 }
 
-// pickMascotStyle chooses colored vs monochrome. Monochrome uses ink
-// density (░ light hide, ▒ facet, █ outline) so the figure reads on both
-// light and dark terminals with no background detection. Colored prefers
-// truecolor (sampled from the logo) and falls back to the 256-color
-// approximations when COLORTERM doesn't advertise 24-bit.
+// pickMascotStyle chooses colored vs monochrome. Monochrome draws the
+// figure's body as a solid silhouette, which reads on light and dark
+// terminals alike. Colored prefers truecolor and falls back to 256 colors when
+// COLORTERM doesn't advertise 24-bit.
 func pickMascotStyle(color bool) mascotStyle {
 	if !color {
-		return mascotStyle{mono: map[byte]rune{'y': '░', 'o': '▒', 'k': '█'}}
+		return mascotStyle{}
 	}
 	if trueColor() {
-		return mascotStyle{hide: mascotHideTC, facet: mascotFacetTC, edge: mascotEdgeTC, reset: mascotReset}
+		return mascotStyle{colors: mascotColorsTC}
 	}
-	return mascotStyle{hide: mascotHide256, facet: mascotFac256, edge: mascotEdge256, reset: mascotReset}
+	return mascotStyle{colors: mascotColors256}
 }
 
 // trueColor reports whether the terminal advertises 24-bit color.
@@ -62,40 +59,77 @@ func trueColor() bool {
 	return ct == "truecolor" || ct == "24bit"
 }
 
-// renderMascotLine renders one grid row into a printable string.
-func renderMascotLine(row string, st mascotStyle) string {
-	var sb strings.Builder
-	for i := 0; i < len(row); i++ {
-		c := row[i]
-		if st.mono != nil {
-			if g, ok := st.mono[c]; ok {
-				sb.WriteRune(g)
-			} else {
-				sb.WriteByte(' ')
-			}
-			continue
-		}
-		switch c {
-		case 'y':
-			sb.WriteString(st.hide + "█" + st.reset)
-		case 'o':
-			sb.WriteString(st.facet + "█" + st.reset)
-		case 'k':
-			sb.WriteString(st.edge + "█" + st.reset)
+// pixelAt returns the pixel kind at column i of a frame row, ' ' past its end.
+func pixelAt(row string, i int) byte {
+	if i < len(row) {
+		return row[i]
+	}
+	return ' '
+}
+
+// renderMascotCell draws one terminal cell from two stacked pixels with
+// half-block glyphs: the upper pixel in the foreground color of ▀ and the
+// lower one in its background, so every cell holds both exactly.
+func renderMascotCell(sb *strings.Builder, top, bottom byte, st mascotStyle) {
+	if st.colors == nil {
+		// Monochrome: only the body is ink. The outline is left blank, so it
+		// shows as the gaps between the legs and along the facet lines.
+		t, b := top == 'y' || top == 'o', bottom == 'y' || bottom == 'o'
+		switch {
+		case t && b:
+			sb.WriteRune('█')
+		case t:
+			sb.WriteRune('▀')
+		case b:
+			sb.WriteRune('▄')
 		default:
 			sb.WriteByte(' ')
 		}
+		return
 	}
-	return sb.String()
+	t, b := top != ' ', bottom != ' '
+	switch {
+	case t && b && top == bottom:
+		sb.WriteString("\x1b[38;" + st.colors[top] + "m█" + mascotReset)
+	case t && b:
+		sb.WriteString("\x1b[38;" + st.colors[top] + ";48;" + st.colors[bottom] + "m▀" + mascotReset)
+	case t:
+		sb.WriteString("\x1b[38;" + st.colors[top] + "m▀" + mascotReset)
+	case b:
+		sb.WriteString("\x1b[38;" + st.colors[bottom] + "m▄" + mascotReset)
+	default:
+		sb.WriteByte(' ')
+	}
 }
 
-// renderMascot returns the full figure as lines, each shifted right by pad
-// columns (for placing multiple in a herd or animating a march).
+// renderMascotRows turns pixel rows into terminal lines, two pixel rows
+// per line (an odd last row gets an empty partner).
+func renderMascotRows(rows []string, st mascotStyle) []string {
+	out := make([]string, 0, (len(rows)+1)/2)
+	for y := 0; y < len(rows); y += 2 {
+		top, bottom := rows[y], ""
+		if y+1 < len(rows) {
+			bottom = rows[y+1]
+		}
+		w := max(len(top), len(bottom))
+		var sb strings.Builder
+		for i := 0; i < w; i++ {
+			renderMascotCell(&sb, pixelAt(top, i), pixelAt(bottom, i), st)
+		}
+		out = append(out, strings.TrimRight(sb.String(), " "))
+	}
+	return out
+}
+
+// renderMascot returns the full figure as terminal lines, each shifted
+// right by pad columns.
 func renderMascot(frame []string, st mascotStyle, pad int) []string {
 	prefix := strings.Repeat(" ", pad)
-	out := make([]string, len(frame))
-	for i, row := range frame {
-		out[i] = prefix + renderMascotLine(row, st)
+	out := renderMascotRows(frame, st)
+	for i, line := range out {
+		if line != "" {
+			out[i] = prefix + line
+		}
 	}
 	return out
 }
@@ -265,7 +299,8 @@ func printMascotStatic(app *App, st mascotStyle, pad int) {
 	}
 }
 
-// mascotFrameHeight is the row count of the figure.
+// mascotFrameHeight is the figure's height in pixel rows (two per
+// terminal row).
 var mascotFrameHeight = len(mascotFrame)
 
 // mascotFrameWidth is the widest grid row (before color escapes).
@@ -311,7 +346,7 @@ func marchMascots(ctx context.Context, app *App, st mascotStyle, count int) erro
 			break
 		}
 		if drawn {
-			_, _ = fmt.Fprintf(app.Stdout, "\x1b[%dA", h) // cursor up h rows
+			_, _ = fmt.Fprintf(app.Stdout, "\x1b[%dA", (h+1)/2) // cursor up one figure
 		}
 		placements := make([][2]int, count)
 		for n := 0; n < count; n++ {
@@ -329,8 +364,9 @@ func marchMascots(ctx context.Context, app *App, st mascotStyle, count int) erro
 	return nil
 }
 
-// composite stamps `frame` at each (x, y) placement onto a width×height
-// rune canvas and returns the rendered lines. The canvas is exactly the
+// composite stamps `frame` at each (x, y) placement onto a canvas width
+// columns wide and height pixel rows tall, and returns the rendered
+// terminal lines (two pixel rows each). The canvas is exactly the
 // terminal width so no line ever soft-wraps onto a second physical row
 // (which would desync the cursor-up redraw).
 func composite(frame []string, placements [][2]int, width, height int, st mascotStyle) []string {
@@ -344,15 +380,15 @@ func composite(frame []string, placements [][2]int, width, height int, st mascot
 	for _, p := range placements {
 		blitAt(rows, frame, p[0], p[1])
 	}
-	out := make([]string, height)
+	lines := make([]string, height)
 	for i, r := range rows {
-		out[i] = renderCanvasLine(string(trimRightRunes(r)), st)
+		lines[i] = string(trimRightRunes(r))
 	}
-	return out
+	return renderMascotRows(lines, st)
 }
 
-// blitAt stamps a classified frame onto the rune canvas at (x, y). Cells
-// off the canvas are clipped; ' ' cells are transparent.
+// blitAt stamps a classified frame onto the rune canvas at (x, y), in
+// pixels. Pixels off the canvas are clipped; ' ' pixels are transparent.
 func blitAt(rows [][]rune, frame []string, x, y int) {
 	for i, row := range frame {
 		ry := y + i
@@ -421,6 +457,7 @@ func rainHerd(ctx context.Context, app *App, st mascotStyle, count int) error {
 	if w, hgt, err := term.GetSize(int(os.Stdout.Fd())); err == nil && w > 0 && hgt > 0 {
 		width, height = w, hgt-1
 	}
+	height *= 2 // the canvas is in pixel rows, two per terminal row
 	fig := trimmedFrameOf(mascotFrameTiny)
 	fw, fh := frameWidthOf(fig), len(fig)
 	if height < fh+1 {
@@ -441,7 +478,7 @@ func rainHerd(ctx context.Context, app *App, st mascotStyle, count int) error {
 			placements[i] = [2]int{d.x, d.y}
 		}
 		if drawn {
-			_, _ = fmt.Fprintf(app.Stdout, "\x1b[%dA", height)
+			_, _ = fmt.Fprintf(app.Stdout, "\x1b[%dA", height/2)
 		}
 		for _, line := range composite(fig, placements, width, height, st) {
 			_, _ = fmt.Fprintf(app.Stdout, "\x1b[2K%s\n", line)
@@ -502,38 +539,6 @@ func planRain(width, height, fw, fh, count int, rng *rainRNG) []rainDrop {
 		}
 	}
 	return drops
-}
-
-// renderCanvasLine colors a composited row (its runes are already cell
-// kinds 'y'/'o'/'k' or spaces).
-func renderCanvasLine(row string, st mascotStyle) string {
-	var sb strings.Builder
-	for _, c := range row {
-		if st.mono != nil {
-			switch c {
-			case 'y':
-				sb.WriteRune('░')
-			case 'o':
-				sb.WriteRune('▒')
-			case 'k':
-				sb.WriteRune('█')
-			default:
-				sb.WriteRune(' ')
-			}
-			continue
-		}
-		switch c {
-		case 'y':
-			sb.WriteString(st.hide + "█" + st.reset)
-		case 'o':
-			sb.WriteString(st.facet + "█" + st.reset)
-		case 'k':
-			sb.WriteString(st.edge + "█" + st.reset)
-		default:
-			sb.WriteRune(' ')
-		}
-	}
-	return sb.String()
 }
 
 func trimRightRunes(r []rune) []rune {

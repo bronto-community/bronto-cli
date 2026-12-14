@@ -16,6 +16,15 @@ func TestMain(m *testing.M) {
 	// Individual tests that need a specific lookup stub it themselves
 	// (with save/restore), composing cleanly with this default.
 	secretLookup = func(string) (string, bool, error) { return "", false, secrets.ErrNotFound }
+	// setup reads telemetry settings from the environment, so an agent that
+	// runs these tests (Claude Code exports OTEL_* and TRACEPARENT) would
+	// change what they plan. Tests that need such a variable set it.
+	for _, e := range os.Environ() {
+		k, _, _ := strings.Cut(e, "=")
+		if strings.HasPrefix(k, "OTEL_") || k == "TRACEPARENT" || k == "TRACESTATE" || k == "CLAUDE_CODE_ENABLE_TELEMETRY" {
+			_ = os.Unsetenv(k)
+		}
+	}
 	os.Exit(m.Run())
 }
 

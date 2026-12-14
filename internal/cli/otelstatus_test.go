@@ -109,6 +109,66 @@ func TestCodexManagedTelemetryKeepsItsScope(t *testing.T) {
 	}
 }
 
+// Run by Claude Code, setup sees Claude Code's own settings env in its
+// environment: those aren't telemetry set elsewhere. A variable the settings
+// don't set, or set to another value, still is.
+func TestClaudeCodeSettingsEnvIsNotTheEnvironment(t *testing.T) {
+	settings := []byte(`{"env":{"OTEL_EXPORTER_OTLP_ENDPOINT":"https://ingestion.eu.bronto.io","CLAUDE_CODE_ENABLE_TELEMETRY":"1"}}`)
+	read := func(p string) ([]byte, error) {
+		if strings.HasSuffix(filepath.ToSlash(p), "/.claude/settings.json") {
+			return settings, nil
+		}
+		return nil, os.ErrNotExist
+	}
+	env := map[string]string{
+		"OTEL_EXPORTER_OTLP_ENDPOINT":  "https://ingestion.eu.bronto.io",
+		"CLAUDE_CODE_ENABLE_TELEMETRY": "1",
+		"OTEL_EXPORTER_OTLP_HEADERS":   "x-other=1",
+	}
+	inEnv := func(f []otelFinding) []string {
+		var names []string
+		for _, x := range f {
+			if x.Scope == "environment" {
+				names = append(names, x.Name)
+			}
+		}
+		return names
+	}
+	none := func(string) bool { return false }
+	if got := inEnv(inspectOTel("home", "work", "", "linux", "claude-code", env, read, none)); len(got) != 3 {
+		t.Fatalf("outside Claude Code: environment = %v", got)
+	}
+	env["CLAUDECODE"] = "1"
+	if got := inEnv(inspectOTel("home", "work", "", "linux", "claude-code", env, read, none)); len(got) != 1 || got[0] != "OTEL_EXPORTER_OTLP_HEADERS" {
+		t.Fatalf("inside Claude Code: environment = %v", got)
+	}
+
+	// Two different keys look the same once redacted: the environment's is
+	// still reported, and the settings' own one isn't.
+	settings = []byte(`{"env":{"OTEL_EXPORTER_OTLP_HEADERS":"x-bronto-api-key=settings-key"}}`)
+	env = map[string]string{"CLAUDECODE": "1", "OTEL_EXPORTER_OTLP_HEADERS": "x-bronto-api-key=other-key"}
+	if got := inEnv(inspectOTel("home", "work", "", "linux", "claude-code", env, read, none)); len(got) != 1 {
+		t.Fatalf("another key: environment = %v", got)
+	}
+	env["OTEL_EXPORTER_OTLP_HEADERS"] = "x-bronto-api-key=settings-key"
+	if got := inEnv(inspectOTel("home", "work", "", "linux", "claude-code", env, read, none)); len(got) != 0 {
+		t.Fatalf("the settings' key: environment = %v", got)
+	}
+
+	// Project settings aren't applied by setup, so a matching project file
+	// doesn't hide a variable the shell really sets.
+	project := func(p string) ([]byte, error) {
+		if filepath.ToSlash(p) == "work/.claude/settings.json" {
+			return []byte(`{"env":{"OTEL_EXPORTER_OTLP_ENDPOINT":"https://vendor.example"}}`), nil
+		}
+		return nil, os.ErrNotExist
+	}
+	env = map[string]string{"CLAUDECODE": "1", "OTEL_EXPORTER_OTLP_ENDPOINT": "https://vendor.example"}
+	if got := inEnv(inspectOTel("home", "work", "", "linux", "claude-code", env, project, none)); len(got) != 1 {
+		t.Fatalf("a project file hid the shell's endpoint: environment = %v", got)
+	}
+}
+
 func TestStatusReadAndParseErrorsContinue(t *testing.T) {
 	f := inspectOTel("home", "work", "", "linux", "claude-code", nil, func(path string) ([]byte, error) {
 		if strings.HasSuffix(path, ".zshrc") {

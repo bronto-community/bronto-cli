@@ -37,6 +37,10 @@ which stores it in the OS keychain and makes the profile the default.
   turned off for your organization.
 - New to Bronto? `bronto auth login --signup` opens account creation first, then signs
   you in.
+- No browser at all, for example a container or a cloud sandbox?
+  `bronto auth login --signup --headless --email <address> --first-name <first> --last-name <last> --org-name <organization> --region eu --accept-terms`
+  creates the account in the terminal and stores an API key as the profile once you click
+  the link in the verification email, on any device.
 - On a machine without a browser, such as over SSH, `--no-browser` prints the URL. Open it
   on a machine that can reach the CLI's `127.0.0.1` callback, for example through an SSH
   port forward.

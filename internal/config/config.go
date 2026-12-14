@@ -5,6 +5,7 @@ package config
 
 import (
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -166,9 +167,41 @@ func Load(opts LoadOptions) (*Config, error) {
 			if err := validateURLSetting(k, v.Val); err != nil {
 				return nil, err
 			}
+			if k != "mcp_url" && opts.Getenv(allowInsecureHTTPEnv) == "" {
+				if err := refuseCleartextURL(k, v.Val); err != nil {
+					return nil, err
+				}
+			}
 		}
 	}
 	return c, nil
+}
+
+// allowInsecureHTTPEnv is the explicit opt-in for sending the API key over
+// plain http:// to a non-loopback host.
+const allowInsecureHTTPEnv = "BRONTO_ALLOW_INSECURE_HTTP"
+
+// refuseCleartextURL rejects an http:// base_url or ingest_url whose host
+// isn't loopback: the API key would cross the network unencrypted. It
+// expects a URL validateURLSetting already accepted.
+func refuseCleartextURL(key, val string) error {
+	u, err := url.Parse(val)
+	if err != nil {
+		return err
+	}
+	if u.Scheme != "http" {
+		return nil
+	}
+	host := u.Hostname()
+	if strings.EqualFold(host, "localhost") {
+		return nil
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		return nil
+	}
+	return clierr.New("config_insecure_url",
+		fmt.Sprintf("%s uses http:// for the non-local host %q, which would send the API key unencrypted", key, host)).
+		WithHint("Use an https:// URL. For a trusted private network, set " + allowInsecureHTTPEnv + "=1 to allow it.")
 }
 
 // ValidateURL checks a URL-valued setting that Load leaves alone because

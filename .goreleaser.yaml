@@ -22,34 +22,49 @@ builds:
       - arm64
     flags:
       - -trimpath
+    # Reproducible builds: binary mtime and the stamped date come from the
+    # commit, not the wall clock (see the nightly `repro-nightly` job).
+    mod_timestamp: "{{ .CommitTimestamp }}"
     ldflags:
       - -s -w
       - -X github.com/bronto-community/bronto-cli/internal/version.Version={{ .Version }}
       - -X github.com/bronto-community/bronto-cli/internal/version.Commit={{ .ShortCommit }}
-      - -X github.com/bronto-community/bronto-cli/internal/version.Date={{ .Date }}
+      - -X github.com/bronto-community/bronto-cli/internal/version.Date={{ .CommitDate }}
 
 archives:
   - id: bronto
     ids:
       - bronto
     formats: [tar.gz]
+    # File times inside the archives come from the commit too.
+    builds_info:
+      mtime: "{{ .CommitDate }}"
     format_overrides:
       - goos: windows
         formats: [zip]
     name_template: >-
       {{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}
     files:
-      - LICENSE
-      - TRADEMARK.md
-      - README.md
-      - skill.md
-      - llms.txt
+      - src: LICENSE
+        info: &file_info
+          mtime: "{{ .CommitDate }}"
+      - src: TRADEMARK.md
+        info: *file_info
+      - src: README.md
+        info: *file_info
+      - src: skill.md
+        info: *file_info
+      - src: llms.txt
+        info: *file_info
       - src: completions/bronto.bash
         dst: completions/bronto.bash
+        info: *file_info
       - src: completions/bronto.zsh
         dst: completions/bronto.zsh
+        info: *file_info
       - src: completions/bronto.fish
         dst: completions/bronto.fish
+        info: *file_info
 
 checksum:
   name_template: checksums.txt
@@ -76,20 +91,33 @@ sboms:
 changelog:
   sort: asc
   use: github
+  # Short hashes: full 40-character SHAs crowd every line.
+  abbrev: 7
   filters:
     exclude:
-      - "^docs:"
-      - "^test:"
-      - "^chore:"
+      # Conventional Commit types that don't change what users get, with or
+      # without a scope (chore(deps): from Dependabot, test(it): ...). A
+      # breaking change (type!:) is never excluded.
+      - '^(?:[0-9a-f]+: )?(docs|test|chore|ci|style)(\([\w-]+\))?:'
       - Merge pull request
       - Merge branch
   groups:
-    - title: Features
-      regexp: '^.*?feat(\([[:word:]]+\))??!?:.+$'
+    # Lines start with the commit hash ("<sha>: fix(api-keys): ..."). Scopes
+    # may contain hyphens, hence [\w-]+.
+    # Security fixes use the "security" scope (fix(security): ...) and come
+    # first, so a release that fixes a vulnerability says so up front.
+    - title: Security
+      regexp: '^(?:[0-9a-f]+: )?\w+\(security\)!?:.+$'
       order: 0
-    - title: Bug fixes
-      regexp: '^.*?fix(\([[:word:]]+\))??!?:.+$'
+    - title: Breaking changes
+      regexp: '^(?:[0-9a-f]+: )?\w+(\([\w-]+\))?!:.+$'
       order: 1
+    - title: Features
+      regexp: '^(?:[0-9a-f]+: )?feat(\([\w-]+\))?:.+$'
+      order: 2
+    - title: Bug fixes
+      regexp: '^(?:[0-9a-f]+: )?fix(\([\w-]+\))?:.+$'
+      order: 3
     - title: Others
       order: 999
 
@@ -98,6 +126,8 @@ nfpms:
     ids:
       - bronto
     package_name: bronto
+    # Package build time and file times come from the commit.
+    mtime: "{{ .CommitDate }}"
     vendor: bronto-cli contributors
     homepage: https://github.com/bronto-community/bronto-cli
     maintainer: bronto-cli contributors <noreply@github.com>
@@ -145,22 +175,14 @@ homebrew_casks:
     # dialog. The OS.mac? guard is required: xattr/quarantine are macOS-only
     # and running the hook unconditionally breaks `brew install` on Linux.
     #
-    # Homebrew 7.0 deprecated the `postflight` block this renders into. The
-    # tap's audit workflow rewrites this exact line into `postflight_steps`
-    # in place (.github/scripts/postflight-steps.sh there), so keep it
-    # byte-identical or update that script too. Don't move it to
-    # custom_block: that lands at the top of the cask, and brew style's
-    # stanza-order autocorrect can delete a moved postflight_steps block.
-    # Switch to the native stanza once goreleaser/goreleaser#6870 ships
-    # (v2.19.0) and the pin in release.yml is bumped.
-    #
-    # Written as a modifier `if` because the tap runs `brew style`, whose
-    # Style/IfUnlessModifier cop rejects a multi-line `if` around a single
-    # statement. At 98 characters it stays under the 118-char cask limit.
+    # Homebrew 7.0 deprecated the `postflight` block, so this uses the native
+    # `install_steps` (goreleaser v2.19+), which renders `postflight_steps`.
     hooks:
       post:
-        install: |
-          system_command "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", staged_path] if OS.mac?
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}"]
+          end
 
 scoops:
   - name: bronto

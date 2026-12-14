@@ -23,7 +23,7 @@ jobs:
       contents: read
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           # Same audit-mode-during-burn-in posture as ci.yml's `integration`
           # job; see that job's comment for the full rationale and the
@@ -72,7 +72,7 @@ jobs:
       contents: read
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -82,6 +82,78 @@ jobs:
         with:
           go-version-file: go.mod
       - run: make vuln
+
+  # race-nightly runs the unit tests under the data-race detector. It's too
+  # slow to add to every PR, and races are rare enough to catch overnight.
+  race-nightly:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: make race
+
+  # fuzz-nightly fuzzes every native Go fuzz target (query parser, query
+  # sanitizer, time ranges); PR runs only replay their seed corpora. A crash
+  # fails the job and uploads the failing input: commit it under the
+  # package's testdata/fuzz/ so it becomes a regression test.
+  fuzz-nightly:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: make fuzz FUZZTIME=5m
+      - name: Upload failing fuzz inputs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-failures
+          path: internal/**/testdata/fuzz/
+          if-no-files-found: ignore
+
+  # repro-nightly proves the release build is repeatable (OpenSSF
+  # build_repeatable): it builds a goreleaser snapshot twice from the same
+  # commit and fails if any archive, package or binary differs. Not
+  # PR-triggered, so it adds no required status check.
+  repro-nightly:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: make repro
 
   # mutation-nightly is an ADVISORY quality signal — gremlins mutation
   # testing over the core-logic packages, estimating whether the tests would
@@ -98,7 +170,7 @@ jobs:
       contents: read
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -122,20 +194,40 @@ jobs:
                  /Mutator coverage:/ {print "| " pkg " | " eff " | " $3 " |"}' /tmp/mutation.log
           } >> "$GITHUB_STEP_SUMMARY"
 
+  # scores-nightly fails when the OpenSSF Scorecard or the Best Practices
+  # badge level drops below the floors in .github/openssf-floors.json, so a
+  # regression opens the nightly-failure issue. Raise the floors as the
+  # scores go up. See scripts/check-openssf-scores.sh.
+  scores-nightly:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/check-openssf-scores.sh
+
   # report-failure turns a red nightly into an issue, so API drift, a dead
   # key or a new vulnerability doesn't sit unnoticed in the Actions tab.
   # One open issue collects every failure: a new failure comments on it
-  # instead of opening another. Close the issue once the cause is fixed.
+  # instead of opening another. close-fixed-issue closes it again once a
+# scheduled run passes.
   # mutation-nightly is advisory (continue-on-error) and not watched here.
   report-failure:
-    needs: [integration-nightly, vuln-nightly]
+    needs: [integration-nightly, vuln-nightly, race-nightly, fuzz-nightly, repro-nightly, scores-nightly]
     if: failure() && github.event_name == 'schedule'
     runs-on: ubuntu-latest
     permissions:
       issues: write
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
 
@@ -146,9 +238,13 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           INTEGRATION: ${{ needs.integration-nightly.result }}
           VULN: ${{ needs.vuln-nightly.result }}
+          RACE: ${{ needs.race-nightly.result }}
+          FUZZ: ${{ needs.fuzz-nightly.result }}
+          REPRO: ${{ needs.repro-nightly.result }}
+          SCORES: ${{ needs.scores-nightly.result }}
         run: |
-          body=$(printf 'Nightly run failed: %s\n\n| Job | Result |\n| --- | --- |\n| integration-nightly | %s |\n| vuln-nightly | %s |\n' \
-            "$RUN_URL" "$INTEGRATION" "$VULN")
+          body=$(printf 'Nightly run failed: %s\n\n| Job | Result |\n| --- | --- |\n| integration-nightly | %s |\n| vuln-nightly | %s |\n| race-nightly | %s |\n| fuzz-nightly | %s |\n| repro-nightly | %s |\n| scores-nightly | %s |\n' \
+            "$RUN_URL" "$INTEGRATION" "$VULN" "$RACE" "$FUZZ" "$REPRO" "$SCORES")
           gh label create nightly-failure --color B60205 \
             --description "The scheduled nightly workflow failed" 2>/dev/null || true
           existing=$(gh issue list --label nightly-failure --state open --limit 1 --json number --jq '.[0].number // empty')
@@ -156,4 +252,30 @@ jobs:
             gh issue comment "$existing" --body "$body"
           else
             gh issue create --title "Nightly workflow failed" --label nightly-failure --body "$body"
+          fi
+
+  # close-fixed-issue closes the open nightly-failure issue once a scheduled
+  # run passes every watched job, so a stale issue doesn't hide the next
+  # failure. A manual run (workflow_dispatch) never closes it.
+  close-fixed-issue:
+    needs: [integration-nightly, vuln-nightly, race-nightly, fuzz-nightly, repro-nightly, scores-nightly]
+    if: success() && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      - name: Close the nightly-failure issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          existing=$(gh issue list --label nightly-failure --state open --limit 1 --json number --jq '.[0].number // empty')
+          if [ -n "$existing" ]; then
+            gh issue close "$existing" --comment "The nightly passes again: $RUN_URL"
           fi

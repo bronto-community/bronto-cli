@@ -79,6 +79,43 @@ func TestHeadersHelperWindowsPaths(t *testing.T) {
 	}
 }
 
+// Without a keychain (an agent's sandbox), the key goes in the credentials
+// file and the helper reads it there only: an older key still in the
+// keychain, which the agent itself can reach, must not be sent instead.
+func TestHeadersHelperWithoutAKeychainReadsTheFileOnly(t *testing.T) {
+	oldExe, oldGOOS, oldKC := brontoExecutable, helperGOOS, otelKeychain
+	t.Cleanup(func() {
+		brontoExecutable, helperGOOS, otelKeychain = oldExe, oldGOOS, oldKC
+		delete(fakeKeychain, "claude-code")
+		delete(fakeKeyFile, "claude-code")
+	})
+	helperGOOS = "linux"
+	t.Setenv("BRONTO_CONFIG_DIR", "")
+	brontoExecutable = func() (string, error) { return "/usr/local/bin/bronto", nil }
+
+	otelKeychain = func() bool { return true }
+	with, _ := headersHelperCommand("claude-code")
+	otelKeychain = func() bool { return false }
+	without, err := headersHelperCommand("claude-code")
+	if err != nil || with != "'/usr/local/bin/bronto' setup headers claude-code" ||
+		without != "'/usr/local/bin/bronto' setup headers claude-code --key-store file" {
+		t.Fatalf("with a keychain %q, without %q, %v", with, without, err)
+	}
+	if !isOurHeadersHelper(without, "claude-code") {
+		t.Fatal("the file-store helper isn't recognised as setup's own")
+	}
+
+	fakeKeychain["claude-code"] = "older-key"
+	fakeKeyFile["claude-code"] = "new-key"
+	out := new(strings.Builder)
+	cmd := newSetupHeadersCmd()
+	cmd.SetArgs([]string{"claude-code", "--key-store", "file"})
+	cmd.SetOut(out)
+	if err := cmd.Execute(); err != nil || !strings.Contains(out.String(), `"new-key"`) {
+		t.Fatalf("%v: %s", err, out)
+	}
+}
+
 // The helper reads the fallback credentials file setup wrote to, even when the
 // agent runs it without setup's BRONTO_CONFIG_DIR.
 func TestSetupHeadersReadsTheConfigDirItWasGiven(t *testing.T) {

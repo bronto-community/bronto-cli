@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -120,7 +121,7 @@ func TestEndpoints(t *testing.T) {
 func TestAuthorizeURL(t *testing.T) {
 	e := Endpoints{LoginURL: "https://app.eu.bronto.io"}
 	for _, signup := range []bool{false, true} {
-		u := e.AuthorizeURL("http://127.0.0.1:5000/callback", "st", "pk", signup)
+		u := e.AuthorizeURL("http://127.0.0.1:5000/callback", "st", "pk", signup, "", nil)
 		want := "https://app.eu.bronto.io/cli/authorize?key=pk&redirect_uri=http%3A%2F%2F127.0.0.1%3A5000%2Fcallback&state=st"
 		if signup {
 			want = "https://app.eu.bronto.io/cli/authorize?key=pk&mode=signup&redirect_uri=http%3A%2F%2F127.0.0.1%3A5000%2Fcallback&state=st"
@@ -128,6 +129,16 @@ func TestAuthorizeURL(t *testing.T) {
 		if u != want {
 			t.Errorf("signup=%v:\n got %s\nwant %s", signup, u, want)
 		}
+	}
+	u := e.AuthorizeURL("http://127.0.0.1:5000/callback", "st", "pk", true, "ada+cli@example.com", nil)
+	if !strings.Contains(u, "&login_hint=ada%2Bcli%40example.com&") {
+		t.Errorf("login hint: %s", u)
+	}
+	// Extra parameters never replace the sign-in's own.
+	u = e.AuthorizeURL("http://127.0.0.1:5000/callback", "st", "pk", false, "",
+		url.Values{"utm_source": {"bronto-cli"}, "state": {"forged"}})
+	if q, _ := url.Parse(u); q.Query().Get("utm_source") != "bronto-cli" || q.Query().Get("state") != "st" {
+		t.Errorf("extra parameters: %s", u)
 	}
 }
 

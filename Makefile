@@ -1,7 +1,15 @@
-.PHONY: build test lint check-spec spec-baseline spec-update lint-workflows check-actions release-dry snapshot coverage coverage-baseline it it-local browser demo-traces vuln mutation
+.PHONY: build test lint check-spec spec-baseline spec-update lint-workflows check-actions release-dry snapshot repro coverage coverage-baseline it it-local browser demo-traces vuln mutation race fuzz install
 
 build:
 	CGO_ENABLED=0 go build -o bronto ./cmd/bronto
+
+# install copies the built binary to $(DESTDIR)$(PREFIX)/bin, following the
+# usual conventions: PREFIX picks the location (make install
+# PREFIX=$HOME/.local) and DESTDIR stages it for packaging.
+PREFIX ?= /usr/local
+install: build
+	install -d "$(DESTDIR)$(PREFIX)/bin"
+	install -m 0755 bronto "$(DESTDIR)$(PREFIX)/bin/bronto"
 
 test:
 	go test ./...
@@ -12,7 +20,7 @@ test:
 # GOLANGCI_LINT_CACHE wins. CI lints through golangci-lint-action, not this
 # target.
 lint:
-	GOLANGCI_LINT_CACHE="$${GOLANGCI_LINT_CACHE:-$(CURDIR)/.local/golangci-lint-cache}" go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.12.2 run
+	GOLANGCI_LINT_CACHE="$${GOLANGCI_LINT_CACHE:-$(CURDIR)/.local/golangci-lint-cache}" go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0 run
 
 # check-spec verifies api/openapi.yaml against the digest recorded in
 # api/vendored.sha256 (--self-test first proves the gate can go red). This
@@ -43,12 +51,12 @@ lint-workflows:
 # (correctness — bad expressions, shellcheck inside run: blocks) and zizmor
 # (security — credential persistence, cache poisoning, template injection,
 # excessive permissions). actionlint is a pinned Go tool; zizmor is a Rust
-# tool developers install once (pipx install zizmor==1.24.1, or see
+# tool developers install once (pipx install zizmor==1.33.1, or see
 # https://docs.zizmor.sh). CI's repo-gates job installs the same pinned
 # zizmor before running this.
 check-actions:
 	go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
-	@command -v zizmor >/dev/null 2>&1 || { echo "zizmor not installed: pipx install zizmor==1.24.1 (https://docs.zizmor.sh)"; exit 1; }
+	@command -v zizmor >/dev/null 2>&1 || { echo "zizmor not installed: pipx install zizmor==1.33.1 (https://docs.zizmor.sh)"; exit 1; }
 	zizmor .github/workflows/
 
 # coverage runs the full coverage pipeline (unit tests + optional
@@ -112,16 +120,20 @@ browser:
 # Pinned to the same version release.yml runs, so what's validated locally
 # is what the release executes (lint-workflows rejects floating versions).
 release-dry:
-	go run github.com/goreleaser/goreleaser/v2@v2.17.0 check
+	go run github.com/goreleaser/goreleaser/v2@v2.20.6 check
 
 # snapshot runs a full local release build (all platforms) into dist/
 # without publishing anything, for verifying packaging end-to-end.
 snapshot:
-	go run github.com/goreleaser/goreleaser/v2@v2.17.0 release --snapshot --clean --skip=publish
+	go run github.com/goreleaser/goreleaser/v2@v2.20.6 release --snapshot --clean --skip=publish
+
+# repro builds a snapshot twice and fails if the artifacts differ.
+repro:
+	scripts/repro-check.sh
 
 # vuln scans all packages against the Go vulnerability database.
 vuln:
-	go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...
+	go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
 # mutation runs advisory mutation testing (gremlins) over the core-logic
 # packages — an estimate of whether tests would CATCH a bug, not just run
@@ -129,6 +141,21 @@ vuln:
 # mutation.sh and .gremlins.yaml.
 mutation:
 	scripts/mutation.sh
+
+# race runs the unit tests under Go's data-race detector (needs cgo).
+race:
+	go test -race -count=1 ./...
+
+# fuzz runs every native Go fuzz target for FUZZTIME each (go test can fuzz
+# only one target per run). A crash leaves its input under the package's
+# testdata/fuzz/; commit it so the case stays a regression test.
+FUZZTIME ?= 30s
+FUZZ_TARGETS := ./internal/query:FuzzParse ./internal/query:FuzzSanitize ./internal/timerange:FuzzResolveSince
+fuzz:
+	@set -e; for t in $(FUZZ_TARGETS); do \
+		echo "==> $${t%%:*} $${t##*:}"; \
+		go test "$${t%%:*}" -run '^$$' -fuzz "^$${t##*:}$$" -fuzztime $(FUZZTIME); \
+	done
 
 # Docs site (docs/, Mintlify). Each docs concern contributes its
 # targets through a fragment in docs/mk/; docs-check is what CI runs.

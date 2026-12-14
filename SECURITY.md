@@ -44,6 +44,16 @@ Verify that an artifact was built by this repo's release workflow with:
 gh attestation verify bronto_<version>_<os>_<arch>.tar.gz --repo bronto-community/bronto-cli
 ```
 
+Each release also attaches the same provenance as `bronto_<version>.intoto.jsonl`.
+To verify without network access, save the trust roots while online, then pass
+both files:
+
+```sh
+gh attestation trusted-root > trusted_root.jsonl
+gh attestation verify bronto_<version>_<os>_<arch>.tar.gz --repo bronto-community/bronto-cli \
+  --bundle bronto_<version>.intoto.jsonl --custom-trusted-root trusted_root.jsonl
+```
+
 SPDX SBOMs for every archive are attached to each release; container images
 on ghcr.io and Docker Hub (`brontoio/bronto-cli`, the same digests) carry
 provenance and SBOM attestations.

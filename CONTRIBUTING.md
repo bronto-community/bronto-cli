@@ -11,6 +11,8 @@ make lint    # golangci-lint run
 ./bronto --help
 ```
 
+`make install` copies the built binary to `$(DESTDIR)$(PREFIX)/bin` (`PREFIX` defaults to `/usr/local`; for example `make install PREFIX=$HOME/.local`).
+
 No code generation, network access, or Bronto account is needed to build and run the test suite — `internal/*_test.go` files exercise a fake `httptest.Server` rather than the real API.
 
 ## Architecture map
@@ -62,7 +64,9 @@ Write the failing test first. Every package in `internal/` has a corresponding `
 
 Run `make lint` (config in `.golangci.yml`) before opening a PR — CI enforces it.
 
-Coverage is ratcheted (`make coverage`, gate against `.github/coverage-baseline.txt`), but coverage only proves code *ran*, not that a wrong result would be *caught*. `make mutation` runs [gremlins](https://github.com/go-gremlins/gremlins) mutation testing over the core-logic packages: it injects small bugs (flip a `<`, negate a condition, change `+` to `-`) and reports how many your tests *kill*. A surviving mutant means a line is covered but under-asserted — tighten the assertion (a golden/exact-value check, not just "no error"). This is **advisory**, surfaced in the nightly run summary; it is deliberately not a gate (its timeout behaviour is too flaky, and mutation scores of ~65–85% are normal). Config lives in `.gremlins.yaml`; fuzz-bearing packages (`timerange`, `query`) and the large `cli` command layer are skipped for speed.
+Coverage is ratcheted (`make coverage`, gate against `.github/coverage-baseline.txt`) with a hard floor of 80%. A PR that lowers the baseline file fails the `coverage-baseline` check unless it carries the `coverage-drop` label, so a lower bar is always a visible decision. Coverage only proves code *ran*, not that a wrong result would be *caught*. `make mutation` runs [gremlins](https://github.com/go-gremlins/gremlins) mutation testing over the core-logic packages: it injects small bugs (flip a `<`, negate a condition, change `+` to `-`) and reports how many your tests *kill*. A surviving mutant means a line is covered but under-asserted — tighten the assertion (a golden/exact-value check, not just "no error"). This is **advisory**, surfaced in the nightly run summary; it is deliberately not a gate (its timeout behaviour is too flaky, and mutation scores of ~65–85% are normal). Config lives in `.gremlins.yaml`; fuzz-bearing packages (`timerange`, `query`) and the large `cli` command layer are skipped for speed.
+
+The nightly workflow also runs `make race` (unit tests under the race detector) and `make fuzz` (each native fuzz target for five minutes; PR runs only replay the seed corpora). If a fuzz run finds a crash, the job uploads the failing input: add it under the package's `testdata/fuzz/` with the fix, so it stays a regression test. A new fuzz target goes into `FUZZ_TARGETS` in the Makefile.
 
 ## The live integration suite
 
@@ -111,7 +115,7 @@ The choice is usually easy. If the fix is small and lands in code the PR already
 
 ## Conventional commits
 
-Commit subjects follow [Conventional Commits](https://www.conventionalcommits.org/): `feat:`, `fix:`, `test:`, `docs:`, `chore:`, `refactor:`, etc., e.g. `feat: config resolution with precedence, source tracking, profiles`. The release changelog (`.goreleaser.yaml`) groups `feat:`/`fix:` commits into their own sections and excludes `docs:`/`test:`/`chore:` entirely, so an inaccurate prefix will misfile (or hide) your change in release notes.
+Commit subjects follow [Conventional Commits](https://www.conventionalcommits.org/): `feat:`, `fix:`, `test:`, `docs:`, `chore:`, `refactor:`, etc., e.g. `feat: config resolution with precedence, source tracking, profiles`. The release changelog (`.goreleaser.yaml`) groups `feat:`/`fix:` commits into their own sections, puts commits with the `security` scope (`fix(security): ...`) in a Security section at the top and excludes `docs:`/`test:`/`chore:` entirely, so an inaccurate prefix will misfile (or hide) your change in release notes.
 
 ## The vendored spec
 
@@ -128,4 +132,4 @@ CI does not accept a broken spec. `resourcespec_test.go` parses `api/openapi.yam
 
 `make check-spec` (CI: `repo-gates`) guards the vendored spec: `api/openapi.yaml` must match the digest recorded in `api/vendored.sha256`. A re-vendor (`make spec-update`, which records the digest) must commit the updated record in the same PR — that diff is the reviewable governance step, same pattern as the coverage baseline. `make lint-workflows` (same CI job) enforces exact version pins in workflows, the Makefile's tool invocations, and Dockerfile base images.
 
-**Required status checks.** `.github/required-status-checks.txt` mirrors the branch-protection ruleset's required checks, and the `cichecks` tripwire (in the `test` job) fails if any entry names a job that `.github/workflows/ci.yml` no longer produces. When you rename or remove a CI job that is a required check — or change which checks the ruleset requires — update **both** the ruleset and this file in the same change. This is what prevents a renamed job from silently wedging every PR on a required context that never reports (as `generate-clean` → `repo-gates` once did).
+**Required status checks.** `.github/required-status-checks.txt` mirrors the branch-protection ruleset's required checks, and the `cichecks` tripwire (in the `test` job) fails if any entry names a job that no workflow under `.github/workflows/` produces on pull requests any more (jobs in schedule-, tag- or `workflow_call`-only workflows don't count). When you rename or remove a CI job that is a required check — or change which checks the ruleset requires — update **both** the ruleset and this file in the same change. This is what prevents a renamed job from silently wedging every PR on a required context that never reports (as `generate-clean` → `repo-gates` once did).

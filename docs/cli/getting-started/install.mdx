@@ -94,6 +94,10 @@ go install github.com/bronto-community/bronto-cli/cmd/bronto@latest
 This builds from source with your local Go toolchain and puts `bronto` in
 `$(go env GOPATH)/bin`. `bronto version` reports `dev` for builds made this way.
 
+From a clone of the repository, `make install` builds `bronto` and installs it
+to `/usr/local/bin`. Set `PREFIX` to install elsewhere, for example
+`make install PREFIX=$HOME/.local`, and `DESTDIR` to stage the files for a package.
+
 </Tab>
 <Tab title="Docker">
 
@@ -163,6 +167,16 @@ CLI:
 
 ```sh
 gh attestation verify bronto_<version>_<os>_<arch>.tar.gz --repo bronto-community/bronto-cli
+```
+
+Each release also attaches the same provenance as `bronto_<version>.intoto.jsonl`.
+To verify without network access, save the trust roots while online, then pass
+both files:
+
+```sh
+gh attestation trusted-root > trusted_root.jsonl
+gh attestation verify bronto_<version>_<os>_<arch>.tar.gz --repo bronto-community/bronto-cli \
+  --bundle bronto_<version>.intoto.jsonl --custom-trusted-root trusted_root.jsonl
 ```
 
 The container images on ghcr.io and Docker Hub also carry provenance and SBOM attestations.

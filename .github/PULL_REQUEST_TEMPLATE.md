@@ -8,6 +8,7 @@
 
 ## Verification
 
+- [ ] Tests added or updated for new behavior, and a regression test for a bug fix, or a reason why not (see [TDD and lint expectations](../CONTRIBUTING.md#tdd-and-lint-expectations))
 - [ ] `make test` green
 - [ ] `make lint` green
 - [ ] `make coverage` gate passes
