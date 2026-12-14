@@ -147,7 +147,7 @@ The pieces apply uses, for one-off changes: a widget plots the metric definition
 
 ## Utility commands
 
-`bronto ping` (reachability + latency), `bronto version` (`-o json` for machine parsing), `bronto config list` (resolved config with provenance), `bronto usage --since 7d` (ingestion/search volume).
+`bronto ping` (reachability + latency), `bronto version` (`-o json` for machine parsing; `--verbose` adds Go version, OS/arch, active profile, region, API URL and config file path, and never fails on a broken config), `bronto config list` (resolved config with provenance), `bronto usage --since 7d` (ingestion/search volume).
 
 ## Query validation
 
