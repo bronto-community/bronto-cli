@@ -89,15 +89,20 @@ changelog:
   groups:
     # Lines start with the commit hash ("<sha>: fix(api-keys): ..."). Scopes
     # may contain hyphens, hence [\w-]+.
+    # Security fixes use the "security" scope (fix(security): ...) and come
+    # first, so a release that fixes a vulnerability says so up front.
+    - title: Security
+      regexp: '^(?:[0-9a-f]+: )?\w+\(security\)!?:.+$'
+      order: 0
     - title: Breaking changes
       regexp: '^(?:[0-9a-f]+: )?\w+(\([\w-]+\))?!:.+$'
-      order: 0
+      order: 1
     - title: Features
       regexp: '^(?:[0-9a-f]+: )?feat(\([\w-]+\))?:.+$'
-      order: 1
+      order: 2
     - title: Bug fixes
       regexp: '^(?:[0-9a-f]+: )?fix(\([\w-]+\))?:.+$'
-      order: 2
+      order: 3
     - title: Others
       order: 999
 

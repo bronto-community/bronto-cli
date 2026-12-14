@@ -6,6 +6,10 @@
 # integration-timing branch jitter without letting real regressions
 # through. When coverage climbs more than NUDGE points above the
 # baseline, print an advisory nudge to ratchet the baseline up.
+#
+# FLOOR is a hard minimum that doesn't depend on the baseline file: neither
+# the current total nor the committed baseline may be below it. 80% is the
+# OpenSSF Best Practices Silver requirement (test_statement_coverage80).
 set -euo pipefail
 
 # Force a locale with '.' as the decimal separator for awk's numeric
@@ -19,6 +23,7 @@ baseline_file="${BASELINE_FILE:-$root/.github/coverage-baseline.txt}"
 coverage_file="${COVERAGE_FILE:-$root/coverage.filtered.txt}"
 tolerance="0.3"
 nudge="1.0"
+floor="80.0"
 
 if [[ ! -f "$coverage_file" ]]; then
 	echo "coverage-gate: $coverage_file not found; run scripts/coverage.sh first" >&2
@@ -40,9 +45,17 @@ if [[ -z "$total" ]]; then
 	exit 1
 fi
 
-echo "coverage-gate: baseline=${baseline}% current=${total}% (tolerance=${tolerance})"
+echo "coverage-gate: baseline=${baseline}% current=${total}% (tolerance=${tolerance}, floor=${floor})"
 
-awk -v total="$total" -v baseline="$baseline" -v tol="$tolerance" -v nudge="$nudge" 'BEGIN {
+awk -v total="$total" -v baseline="$baseline" -v tol="$tolerance" -v nudge="$nudge" -v floor="$floor" 'BEGIN {
+	if (baseline < floor) {
+		printf "coverage-gate: FAIL: baseline %.1f%% is below the hard floor of %.1f%%\n", baseline, floor > "/dev/stderr"
+		exit 1
+	}
+	if (total < floor) {
+		printf "coverage-gate: FAIL: current coverage %.1f%% is below the hard floor of %.1f%%; add tests to close the gap\n", total, floor > "/dev/stderr"
+		exit 1
+	}
 	min = baseline - tol
 	if (total < min) {
 		printf "coverage-gate: FAIL: current coverage %.1f%% is below baseline %.1f%% (tolerance %.1f%%)\n", total, baseline, tol > "/dev/stderr"

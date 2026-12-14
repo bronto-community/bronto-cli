@@ -174,7 +174,8 @@ jobs:
   # report-failure turns a red nightly into an issue, so API drift, a dead
   # key or a new vulnerability doesn't sit unnoticed in the Actions tab.
   # One open issue collects every failure: a new failure comments on it
-  # instead of opening another. Close the issue once the cause is fixed.
+  # instead of opening another. close-fixed-issue closes it again once a
+# scheduled run passes.
   # mutation-nightly is advisory (continue-on-error) and not watched here.
   report-failure:
     needs: [integration-nightly, vuln-nightly, race-nightly, fuzz-nightly]
@@ -207,4 +208,30 @@ jobs:
             gh issue comment "$existing" --body "$body"
           else
             gh issue create --title "Nightly workflow failed" --label nightly-failure --body "$body"
+          fi
+
+  # close-fixed-issue closes the open nightly-failure issue once a scheduled
+  # run passes every watched job, so a stale issue doesn't hide the next
+  # failure. A manual run (workflow_dispatch) never closes it.
+  close-fixed-issue:
+    needs: [integration-nightly, vuln-nightly, race-nightly, fuzz-nightly]
+    if: success() && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      - name: Close the nightly-failure issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          existing=$(gh issue list --label nightly-failure --state open --limit 1 --json number --jq '.[0].number // empty')
+          if [ -n "$existing" ]; then
+            gh issue close "$existing" --comment "The nightly passes again: $RUN_URL"
           fi
