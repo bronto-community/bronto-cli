@@ -1,7 +1,15 @@
-.PHONY: build test lint check-spec spec-baseline spec-update lint-workflows check-actions release-dry snapshot coverage coverage-baseline it it-local browser demo-traces vuln mutation race fuzz
+.PHONY: build test lint check-spec spec-baseline spec-update lint-workflows check-actions release-dry snapshot coverage coverage-baseline it it-local browser demo-traces vuln mutation race fuzz install
 
 build:
 	CGO_ENABLED=0 go build -o bronto ./cmd/bronto
+
+# install copies the built binary to $(DESTDIR)$(PREFIX)/bin, following the
+# usual conventions: PREFIX picks the location (make install
+# PREFIX=$HOME/.local) and DESTDIR stages it for packaging.
+PREFIX ?= /usr/local
+install: build
+	install -d "$(DESTDIR)$(PREFIX)/bin"
+	install -m 0755 bronto "$(DESTDIR)$(PREFIX)/bin/bronto"
 
 test:
 	go test ./...

@@ -1,0 +1,43 @@
+name: Coverage baseline
+
+# Fails a pull request that lowers .github/coverage-baseline.txt, unless the
+# PR carries the coverage-drop label. With no required approvals, lowering
+# the bar in the same PR as the drop would otherwise pass the coverage gate
+# unnoticed. Runs on label changes too, so adding the label re-runs it; it
+# only reads two small files, so running on every PR is cheap.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+jobs:
+  coverage-baseline:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compare with the base branch's baseline
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          ALLOW_DROP: ${{ contains(github.event.pull_request.labels.*.name, 'coverage-drop') }}
+          LC_NUMERIC: C
+        run: |
+          git fetch --no-tags --depth=1 origin "$BASE_REF"
+          base=$(git show FETCH_HEAD:.github/coverage-baseline.txt | tr -d '[:space:]')
+          head=$(tr -d '[:space:]' < .github/coverage-baseline.txt)
+          echo "coverage baseline: base=${base}% this PR=${head}%"
+          if awk -v h="$head" -v b="$base" 'BEGIN { exit !(h < b) }'; then
+            if [ "$ALLOW_DROP" = "true" ]; then
+              echo "::warning::This PR lowers the coverage baseline from ${base}% to ${head}% (coverage-drop label set)."
+            else
+              echo "::error::This PR lowers the coverage baseline from ${base}% to ${head}%. Add tests, or add the coverage-drop label if the drop is deliberate."
+              exit 1
+            fi
+          fi

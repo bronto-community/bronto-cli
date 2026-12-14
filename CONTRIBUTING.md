@@ -11,6 +11,8 @@ make lint    # golangci-lint run
 ./bronto --help
 ```
 
+`make install` copies the built binary to `$(DESTDIR)$(PREFIX)/bin` (`PREFIX` defaults to `/usr/local`; for example `make install PREFIX=$HOME/.local`).
+
 No code generation, network access, or Bronto account is needed to build and run the test suite — `internal/*_test.go` files exercise a fake `httptest.Server` rather than the real API.
 
 ## Architecture map
@@ -62,7 +64,7 @@ Write the failing test first. Every package in `internal/` has a corresponding `
 
 Run `make lint` (config in `.golangci.yml`) before opening a PR — CI enforces it.
 
-Coverage is ratcheted (`make coverage`, gate against `.github/coverage-baseline.txt`), but coverage only proves code *ran*, not that a wrong result would be *caught*. `make mutation` runs [gremlins](https://github.com/go-gremlins/gremlins) mutation testing over the core-logic packages: it injects small bugs (flip a `<`, negate a condition, change `+` to `-`) and reports how many your tests *kill*. A surviving mutant means a line is covered but under-asserted — tighten the assertion (a golden/exact-value check, not just "no error"). This is **advisory**, surfaced in the nightly run summary; it is deliberately not a gate (its timeout behaviour is too flaky, and mutation scores of ~65–85% are normal). Config lives in `.gremlins.yaml`; fuzz-bearing packages (`timerange`, `query`) and the large `cli` command layer are skipped for speed.
+Coverage is ratcheted (`make coverage`, gate against `.github/coverage-baseline.txt`) with a hard floor of 80%. A PR that lowers the baseline file fails the `coverage-baseline` check unless it carries the `coverage-drop` label, so a lower bar is always a visible decision. Coverage only proves code *ran*, not that a wrong result would be *caught*. `make mutation` runs [gremlins](https://github.com/go-gremlins/gremlins) mutation testing over the core-logic packages: it injects small bugs (flip a `<`, negate a condition, change `+` to `-`) and reports how many your tests *kill*. A surviving mutant means a line is covered but under-asserted — tighten the assertion (a golden/exact-value check, not just "no error"). This is **advisory**, surfaced in the nightly run summary; it is deliberately not a gate (its timeout behaviour is too flaky, and mutation scores of ~65–85% are normal). Config lives in `.gremlins.yaml`; fuzz-bearing packages (`timerange`, `query`) and the large `cli` command layer are skipped for speed.
 
 The nightly workflow also runs `make race` (unit tests under the race detector) and `make fuzz` (each native fuzz target for five minutes; PR runs only replay the seed corpora). If a fuzz run finds a crash, the job uploads the failing input: add it under the package's `testdata/fuzz/` with the fix, so it stays a regression test. A new fuzz target goes into `FUZZ_TARGETS` in the Makefile.
 
@@ -113,7 +115,7 @@ The choice is usually easy. If the fix is small and lands in code the PR already
 
 ## Conventional commits
 
-Commit subjects follow [Conventional Commits](https://www.conventionalcommits.org/): `feat:`, `fix:`, `test:`, `docs:`, `chore:`, `refactor:`, etc., e.g. `feat: config resolution with precedence, source tracking, profiles`. The release changelog (`.goreleaser.yaml`) groups `feat:`/`fix:` commits into their own sections and excludes `docs:`/`test:`/`chore:` entirely, so an inaccurate prefix will misfile (or hide) your change in release notes.
+Commit subjects follow [Conventional Commits](https://www.conventionalcommits.org/): `feat:`, `fix:`, `test:`, `docs:`, `chore:`, `refactor:`, etc., e.g. `feat: config resolution with precedence, source tracking, profiles`. The release changelog (`.goreleaser.yaml`) groups `feat:`/`fix:` commits into their own sections, puts commits with the `security` scope (`fix(security): ...`) in a Security section at the top and excludes `docs:`/`test:`/`chore:` entirely, so an inaccurate prefix will misfile (or hide) your change in release notes.
 
 ## The vendored spec
 
