@@ -116,8 +116,9 @@ jobs:
       # The attestation above lives in GitHub's attestation store. Attach the
       # same signed bundle to the release as an .intoto.jsonl asset too: the
       # OpenSSF Scorecard Signed-Releases check only counts provenance it finds
-      # among a release's assets, and it lets people verify offline with
-      # gh attestation verify <artifact> --bundle <file> --repo bronto-community/bronto-cli
+      # among a release's assets, and it lets people verify without network
+      # access: gh attestation verify <artifact> --bundle <file> plus
+      # --custom-trusted-root (see SECURITY.md).
       - name: Attach provenance to the release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
