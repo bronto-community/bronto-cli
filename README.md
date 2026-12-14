@@ -60,6 +60,8 @@ make test
 
 See [CONTRIBUTING.md](./CONTRIBUTING.md) for the architecture map, test and lint expectations, and how to work on the docs.
 
+[GOVERNANCE.md](./GOVERNANCE.md) explains how decisions are made, [MAINTAINERS.md](./MAINTAINERS.md) lists who makes them, and [ROADMAP.md](./ROADMAP.md) says what's planned for the next year. Report vulnerabilities as described in [SECURITY.md](./SECURITY.md).
+
 ## Telemetry
 
 The bronto CLI doesn't phone home: it sends no analytics or usage data to Bronto or the maintainers. By default the only network calls it makes are the ones you ask for, to the Bronto API and ingestion endpoints you've configured.
