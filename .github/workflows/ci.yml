@@ -217,9 +217,16 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+      # No golangci-lint cache (#290): after a go.sum change the action
+      # restored an older analysis cache through a partial restore-key and
+      # saved it under the new exact key, and every later run reported
+      # false SA5011 findings until the cache was deleted by hand. setup-go
+      # still caches modules and the build cache; an uncached lint run
+      # costs about 20 seconds more.
       - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: v2.16.0
+          skip-cache: true
 
   # repo-gates replaces generate-clean, which could never fail: the repo
   # has no go:generate directives, so `go generate && git diff` was a
