@@ -36,7 +36,7 @@ func newSetupCmd() *cobra.Command {
 			"  bronto setup codex --trial\n" +
 			"  bronto setup verify claude-code\n" +
 			"  bronto setup app --dry-run\n" +
-			"  bronto setup verify --run <run id> --expect genai\n" +
+			"  bronto setup verify --service support-agent --expect genai\n" +
 			"  bronto setup status\n" +
 			"  bronto setup remove claude-code",
 		Args: func(cmd *cobra.Command, args []string) error {

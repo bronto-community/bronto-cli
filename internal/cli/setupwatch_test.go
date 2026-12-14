@@ -92,9 +92,12 @@ func chatSpan(svc, model string) map[string]any {
 // service's first GenAI call as it arrives, and a link.
 func TestSetupComposeInteractive(t *testing.T) {
 	ups := fakeDocker(t)
-	t.Setenv(instrument.IngestKeyEnv, "k")
+	t.Setenv(instrument.IngestKeyEnv, "")
 	compose := composeCopy(t)
-	srv, wheres := fakeSpanSearch(t, []map[string]any{chatSpan("agent", "claude-sonnet-5-5"), chatSpan("api", "gpt-5-mini")}, nil)
+	var wheres []string
+	rows := []map[string]any{chatSpan("agent", "claude-sonnet-5-5"), chatSpan("api", "gpt-5-mini")}
+	keys := newFakeKeys(t, spanSearchHandler(t, &rows, nil, &wheres))
+	srv := keys.server(t)
 	out, notes, err := setupRun(t, srv.URL, "y\n\n", true, "setup", "compose", compose, "--tier", "baseline")
 	if err != nil {
 		t.Fatalf("%v\n%s\n%s", err, out, notes)
@@ -118,11 +121,20 @@ func TestSetupComposeInteractive(t *testing.T) {
 	if strings.Contains(out+notes, "run") && strings.Contains(out+notes, "run id") {
 		t.Errorf("run ids are internal:\n%s\n%s", out, notes)
 	}
-	if len(*ups) != 1 || len((*ups)[0].Env) != 0 {
+	// The new key goes to .env and, so a key in the shell can't win, to
+	// docker compose up.
+	secret := keys.secret(0)
+	if len(*ups) != 1 || !slices.Equal((*ups)[0].Env, []string{instrument.IngestKeyEnv + "=" + secret}) {
 		t.Errorf("docker runs = %+v", *ups)
 	}
-	if len(*wheres) != 1 || !strings.HasSuffix((*wheres)[0], "AND Span:gen_ai.operation.name = 'chat'") {
-		t.Errorf("searches = %q", *wheres)
+	if env, _ := os.ReadFile(filepath.Join(filepath.Dir(compose), ".env")); string(env) != instrument.IngestKeyEnv+"="+secret+"\n" {
+		t.Errorf(".env = %q", env)
+	}
+	if !strings.Contains(notes, "✓ created ingestion key bronto-ingest-compose-") || strings.Contains(out+notes, secret) {
+		t.Errorf("key creation:\n%s\n%s", out, notes)
+	}
+	if len(wheres) != 1 || !strings.HasSuffix(wheres[0], "AND Span:gen_ai.operation.name = 'chat'") {
+		t.Errorf("searches = %q", wheres)
 	}
 	// The record bronto setup verify reads.
 	rec, err := readLastSetup()
@@ -134,7 +146,7 @@ func TestSetupComposeInteractive(t *testing.T) {
 		t.Errorf("record = %+v", rec)
 	}
 	b, _ := os.ReadFile(filepath.Join(os.Getenv("BRONTO_CONFIG_DIR"), "bronto", "last-setup.json"))
-	if strings.Contains(string(b), "\"k\"") || strings.Contains(string(b), "test") {
+	if strings.Contains(string(b), secret) || strings.Contains(string(b), "test") {
 		t.Errorf("no secrets in the record:\n%s", b)
 	}
 }
@@ -151,12 +163,12 @@ func TestSetupComposeWaitExitCodes(t *testing.T) {
 	}{
 		"no wait by default": {nil, nil, 0},
 		"no data":            {nil, []string{"--wait", "50ms"}, 6},
-		"some services":      {[]map[string]any{chatSpan("api", "m")}, []string{"--wait", "50ms"}, 1},
+		"some services":      {[]map[string]any{chatSpan("api", "m")}, []string{"--wait", "50ms"}, 7},
 		"all services":       {[]map[string]any{chatSpan("api", "m"), chatSpan("agent", "m")}, []string{"--wait", "1m"}, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			srv, wheres := fakeSpanSearch(t, tc.rows, nil)
-			args := append([]string{"setup", "compose", composeCopy(t), "--yes", "--tier", "baseline", "-o", "json"}, tc.args...)
+			args := append([]string{"setup", "compose", composeCopy(t), "--yes", "--tier", "baseline", "--key-from-env", "-o", "json"}, tc.args...)
 			out, notes, err := setupRun(t, srv.URL, "", false, args...)
 			code := 0
 			var st *StatusExit
@@ -175,7 +187,7 @@ func TestSetupComposeWaitExitCodes(t *testing.T) {
 			if tc.args == nil && (len(*wheres) != 0 || !strings.Contains(notes, "Check that data arrives: bronto setup verify")) {
 				t.Errorf("waited without --wait: %q\n%s", *wheres, notes)
 			}
-			if tc.code == 1 && !strings.Contains(notes, "✗ agent  no GenAI call yet") {
+			if tc.code == 7 && !strings.Contains(notes, "✗ agent  no GenAI call yet") {
 				t.Errorf("missing service not named:\n%s", notes)
 			}
 		})
@@ -186,16 +198,16 @@ func TestSetupComposeUpChoices(t *testing.T) {
 	t.Run("--no-up", func(t *testing.T) {
 		ups := fakeDocker(t)
 		t.Setenv(instrument.IngestKeyEnv, "k")
-		_, notes, err := setupRun(t, "http://127.0.0.1:1", "", false, "setup", "compose", composeCopy(t), "--yes", "--tier", "baseline", "--no-up")
+		_, notes, err := setupRun(t, "http://127.0.0.1:1", "", false, "setup", "compose", composeCopy(t), "--yes", "--tier", "baseline", "--no-up", "--key-from-env")
 		if err != nil || len(*ups) != 0 || !strings.Contains(notes, "$ docker compose up -d") {
 			t.Errorf("%v, runs %+v\n%s", err, *ups, notes)
 		}
 	})
-	t.Run("no ingestion key", func(t *testing.T) {
+	t.Run("--key-from-env without a key", func(t *testing.T) {
 		ups := fakeDocker(t)
 		t.Setenv(instrument.IngestKeyEnv, "")
-		_, notes, err := setupRun(t, "http://127.0.0.1:1", "", false, "setup", "compose", composeCopy(t), "--yes", "--tier", "baseline")
-		if err != nil || len(*ups) != 0 || !strings.Contains(notes, "! BRONTO_INGEST_KEY isn't set") || !strings.Contains(notes, "BRONTO_INGEST_KEY=<ingestion key>") {
+		_, notes, err := setupRun(t, "http://127.0.0.1:1", "", false, "setup", "compose", composeCopy(t), "--yes", "--tier", "baseline", "--key-from-env")
+		if codeOf(err) != "usage_missing_ingest_key" || len(*ups) != 0 {
 			t.Errorf("%v, runs %+v\n%s", err, *ups, notes)
 		}
 	})
@@ -226,7 +238,7 @@ func TestSetupVerifyLastSetup(t *testing.T) {
 	srv, wheres := fakeSpanSearch(t, []map[string]any{chatSpan("agent", "m")}, []string{"agent"})
 	out, _, err := setupRun(t, srv.URL, "", false, "setup", "verify", "-o", "json")
 	var st *StatusExit
-	if !errors.As(err, &st) || st.Code != 1 {
+	if !errors.As(err, &st) || st.Code != 7 {
 		t.Fatalf("api sent nothing, so it needs attention: %v\n%s", err, out)
 	}
 	var rep instrument.Report

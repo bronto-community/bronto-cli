@@ -1,8 +1,11 @@
 name: Setup instrument e2e
 
-# End-to-end check for `bronto setup compose`: OBI (eBPF) sidecars instrument the
-# uninstrumented samples, and `setup compose --wait` must see each one's first GenAI
-# spans in the test org. Runs examples/instrument/compose/ci-e2e.sh.
+# End-to-end checks for `bronto setup compose` and `bronto setup cluster`: OBI (eBPF)
+# instruments the uninstrumented samples, and setup's --wait must see each one's first
+# GenAI spans in the test org. Jobs: e2e (compose, examples/instrument/compose/ci-e2e.sh),
+# cluster (kind, examples/instrument/cluster/ci-e2e.sh) and pr (`setup cluster --pr`
+# against a throwaway GitHub repository, examples/instrument/cluster/pr-e2e.sh; off until
+# the repository variable SETUP_E2E_PR_REPO names that repository in bronto-community).
 on:
   pull_request:
     paths:
@@ -21,6 +24,10 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, ubuntu-24.04-arm]
+        # tls: the mock LLM serves HTTPS, so OBI reads the calls through the apps' TLS
+        # libraries (OpenSSL for Python, Node's TLS) as it must for the real providers.
+        tls: [false, true]
+    name: e2e (${{ matrix.os }}${{ matrix.tls && ', tls' || '' }})
     runs-on: ${{ matrix.os }}
     environment: bronto-it
     timeout-minutes: 30
@@ -45,4 +52,71 @@ jobs:
           BRONTO_IT_INGEST_KEY: ${{ secrets.BRONTO_IT_INGEST_KEY }}
           BRONTO_IT_ORG_ID: ${{ vars.BRONTO_IT_ORG_ID }}
           BRONTO_IT_REGION: ${{ vars.BRONTO_IT_REGION || 'eu' }}
+          MOCK_TLS: ${{ matrix.tls && '1' || '' }}
         run: examples/instrument/compose/ci-e2e.sh
+
+  cluster:
+    runs-on: ubuntu-latest
+    environment: bronto-it
+    timeout-minutes: 30
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      # Creates a kind cluster with its own kubeconfig, deploys the samples, mock LLM and
+      # a traffic loop, runs `bronto setup cluster --apply --yes` (with --wait 3m when the
+      # secrets exist), checks the collector's own trace output, and deletes the cluster.
+      - name: Run cluster e2e
+        env:
+          BRONTO_IT_MGMT_KEY: ${{ secrets.BRONTO_IT_MGMT_KEY }}
+          BRONTO_IT_INGEST_KEY: ${{ secrets.BRONTO_IT_INGEST_KEY }}
+          BRONTO_IT_ORG_ID: ${{ vars.BRONTO_IT_ORG_ID }}
+          BRONTO_IT_REGION: ${{ vars.BRONTO_IT_REGION || 'eu' }}
+        run: examples/instrument/cluster/ci-e2e.sh
+
+  pr:
+    # Off until a throwaway repository exists in bronto-community, the
+    # bronto-community-bot App is installed on it, and the repository variable
+    # SETUP_E2E_PR_REPO holds its name. Never point it at a real repository.
+    # Pull requests from forks get no App secrets, so they skip it.
+    if: >-
+      vars.SETUP_E2E_PR_REPO != '' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      # A token for that one repository only, with just what --pr needs.
+      - name: Mint a token for the throwaway repository
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: token
+        with:
+          app-id: ${{ secrets.BRONTO_COMMUNITY_BOT_APP_ID }}
+          private-key: ${{ secrets.BRONTO_COMMUNITY_BOT_PRIVATE_KEY }}
+          owner: bronto-community
+          repositories: ${{ vars.SETUP_E2E_PR_REPO }}
+          permission-contents: write
+          permission-pull-requests: write
+      # Opens the pull request, reruns to check it is updated rather than duplicated,
+      # then closes it and deletes the branch.
+      - name: Run --pr e2e
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          PR_REPO: bronto-community/${{ vars.SETUP_E2E_PR_REPO }}
+        run: examples/instrument/cluster/pr-e2e.sh "$PR_REPO"

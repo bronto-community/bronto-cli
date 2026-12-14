@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -29,18 +30,31 @@ import (
 // instrumentFlags are the flags the three commands share. --dry-run is
 // the global flag.
 type instrumentFlags struct {
-	yes, json, captureContent, pr bool
-	tier, namespace, runID        string
+	yes, json, captureContent bool
+	tier, namespace, runID    string
 	// After applying: wait for GenAI spans (see setupwatch.go).
 	wait   time.Duration
 	noWait bool
-	// setup cluster only.
-	out   string
-	apply bool
+	// setup cluster only. pr is --pr: owner/repo, or prFromOrigin.
+	out, pr              string
+	apply, allNamespaces bool
 	// setup compose only.
 	sharedOBI, noUp bool
 	// setup app only: --agent and friends.
 	app *appAgentFlags
+	// Something already there: amend, replace or add.
+	existing string
+	// --undo removes what the recorded setup added; --force even where it
+	// changed since.
+	undo, force bool
+	// setup compose and cluster: the ingestion key.
+	keys keyFlags
+	// ingestKey and keepSecret are what the cluster applier stores: set
+	// after the key is planned (and created), not by flags.
+	ingestKey  string
+	keepSecret bool
+	// github is --pr's client, set once the plan is approved.
+	github *instrument.GitHub
 }
 
 func (f *instrumentFlags) register(cmd *cobra.Command) {
@@ -49,7 +63,6 @@ func (f *instrumentFlags) register(cmd *cobra.Command) {
 	fl.BoolVar(&f.json, "json", false, "print the plan as JSON (the same as -o json)")
 	fl.StringVar(&f.tier, "tier", string(instrument.TierAuto), "auto, baseline (OBI with GenAI capture plus a collector, no code changes) or full (code instrumentation by a coding agent)")
 	fl.BoolVar(&f.captureContent, "capture-content", false, "also send prompts, completions and tool arguments (off by default)")
-	fl.BoolVar(&f.pr, "pr", false, "deliver the changes as a pull request instead of local files")
 	fl.StringVar(&f.namespace, "namespace", "", "service.namespace for the instrumented services (the log collection)")
 	fl.DurationVar(&f.wait, "wait", defaultSetupWait, "after applying, wait up to this long for each service's first GenAI call (without --wait, only on a terminal)")
 	fl.BoolVar(&f.noWait, "no-wait", false, "don't wait for GenAI calls after applying")
@@ -58,7 +71,19 @@ func (f *instrumentFlags) register(cmd *cobra.Command) {
 	// BRONTO_INSTRUMENT_RUN_ID. Hidden: users never need it.
 	fl.StringVar(&f.runID, "run-id", "", "tag the verify run with this id (CI)")
 	_ = fl.MarkHidden("run-id")
+	fl.StringVar(&f.existing, "existing", "", "when telemetry is already set up here: amend (change it: update an earlier bronto setup in place, give the rest a step to send to Bronto too), replace (Bronto's setup in its place) or add (Bronto's next to it)")
+	fl.BoolVar(&f.undo, "undo", false, "remove exactly what bronto setup added to this target (from this machine's setup record), after showing the plan")
+	fl.BoolVar(&f.force, "force", false, "with --undo: also remove what changed since setup added it")
 	_ = cmd.RegisterFlagCompletionFunc("tier", cobra.FixedCompletions([]string{"auto", "baseline", "full"}, cobra.ShellCompDirectiveNoFileComp))
+	_ = cmd.RegisterFlagCompletionFunc("existing", cobra.FixedCompletions([]string{"amend", "replace", "add"}, cobra.ShellCompDirectiveNoFileComp))
+}
+
+// registerKeys adds the ingestion key flags (setup compose and cluster).
+func (f *instrumentFlags) registerKeys(cmd *cobra.Command) {
+	fl := cmd.Flags()
+	fl.BoolVar(&f.keys.rotate, "rotate-key", false, "create a new ingestion key even if the one stored for this target still works, roll it out, then revoke the old one")
+	fl.StringVar(&f.keys.ttl, "key-ttl", "", "give a new ingestion key this lifetime (90d, 720h; at most 810d); default: no expiry")
+	fl.BoolVar(&f.keys.fromEnv, "key-from-env", false, "use the ingestion key in "+instrument.IngestKeyEnv+" instead of creating one; nothing is created or stored in .env")
 }
 
 // Seams for tests.
@@ -74,7 +99,7 @@ func defaultInstrumentApplier(p instrument.Plan, f instrumentFlags) instrument.A
 	case instrument.KindCompose:
 		return instrument.FileApplier{Dir: filepath.Dir(p.Target.Location)}
 	case instrument.KindCluster:
-		return instrument.ClusterApplier{Out: f.out, Install: f.apply, IngestKey: os.Getenv(instrument.IngestKeyEnv), Exec: instrumentExec}
+		return instrument.ClusterApplier{Out: f.out, Install: f.apply, IngestKey: f.ingestKey, KeepSecret: f.keepSecret, Exec: instrumentExec, GitHub: f.github}
 	}
 	return instrument.NotImplementedApplier{}
 }
@@ -143,14 +168,17 @@ func newSetupAppCmd() *cobra.Command {
 			"waits on a terminal for the app's first GenAI call (--wait, --no-wait). With --agent\n" +
 			"claude (prototype), Claude Code runs headless with the plan and the embedded playbooks,\n" +
 			"limited to editing files here and running the --smoke command; bronto then runs the\n" +
-			"smoke command once with Bronto export and waits for its GenAI calls. --agent none\n" +
-			"prints the agent prompt instead.",
+			"smoke command once with Bronto export and waits for its GenAI calls. In a git\n" +
+			"repository the agent's changes are committed on a new branch, bronto/setup-instrumentation,\n" +
+			"with your git configuration (if the commit fails they stay uncommitted). --agent none\n" +
+			"prints the agent prompt instead.\n\n" + existingAndUndoHelp,
 		Example: "  bronto setup app --dry-run\n" +
 			"  bronto setup app ./services/agent --dry-run --json\n" +
 			"  bronto setup app --tier baseline --dry-run\n" +
 			"  bronto setup app ./services/agent\n" +
 			"  bronto setup app --agent none > prompt.md\n" +
-			"  bronto setup app --agent claude --smoke ./smoke.sh --yes",
+			"  bronto setup app --agent claude --smoke ./smoke.sh --yes\n" +
+			"  bronto setup app --undo",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			loc := "."
@@ -184,19 +212,27 @@ func newSetupComposeCmd() *cobra.Command {
 			"nor the Docker socket. --shared-obi plans one bronto-obi for every container instead,\n" +
 			"privileged in the host's PID namespace and with the Docker socket mounted. The rest of the\n" +
 			"file stays as it is, comments included; applying again replaces the services an earlier\n" +
-			"run added. The ingestion key is read from BRONTO_INGEST_KEY (the shell or .env) and never\n" +
-			"written into a file. OBI needs Linux with BTF (Docker Desktop's VM works). --tier auto\n" +
+			"run added. The collector reads its ingestion key from BRONTO_INGEST_KEY, never from the\n" +
+			"compose file: applying creates an ingestion-only key bronto-ingest-compose-<project>\n" +
+			"(no expiry unless --key-ttl) and stores it in .env next to the file, which it adds to\n" +
+			".gitignore in a git repository; a rerun reuses it, --rotate-key replaces it (the old\n" +
+			"key is revoked once the stack runs with the new one), and --key-from-env uses yours from\n" +
+			"the shell instead. OBI needs Linux with BTF (Docker Desktop's VM works). --tier auto\n" +
 			"is the baseline; with --tier full, services built from local code with an agent\n" +
 			"framework get code-change steps for a coding agent instead of a sidecar.\n\n" +
 			"After applying, it offers to start the stack (docker compose up -d; --yes starts it,\n" +
 			"--no-up skips it), then waits on a terminal for each service's first GenAI call and\n" +
 			"prints it as it arrives (--wait, --no-wait; elsewhere only with --wait). Ctrl-C stops\n" +
-			"waiting; bronto setup verify checks the same services later.",
+			"waiting; bronto setup verify checks the same services later.\n\n" + existingAndUndoHelp,
 		Example: "  bronto setup compose --dry-run\n" +
 			"  bronto setup compose deploy/docker-compose.yml --dry-run --json\n" +
 			"  bronto setup compose\n" +
 			"  bronto setup compose --yes --wait 5m\n" +
-			"  bronto setup compose --shared-obi --dry-run",
+			"  bronto setup compose --shared-obi --dry-run\n" +
+			"  bronto setup compose --rotate-key --yes\n" +
+			"  BRONTO_INGEST_KEY=... bronto setup compose --key-from-env --yes\n" +
+			"  bronto setup compose --existing add --yes\n" +
+			"  bronto setup compose --undo",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			file := ""
@@ -211,6 +247,7 @@ func newSetupComposeCmd() *cobra.Command {
 		},
 	}
 	f.register(cmd)
+	f.registerKeys(cmd)
 	cmd.Flags().BoolVar(&f.noUp, "no-up", false, "don't offer to start the stack (docker compose up -d) after applying")
 	cmd.Flags().BoolVar(&f.sharedOBI, "shared-obi", false, "one OBI for every container (host PID namespace, mounts the Docker socket) instead of a sidecar per service")
 	return cmd
@@ -227,27 +264,68 @@ func newSetupClusterCmd() *cobra.Command {
 			"--out (default: here). When that directory is in a git repository, such as the GitOps\n" +
 			"repository behind the cluster, they go to a new local branch instead, with a pull request\n" +
 			"description in the git directory; the working tree and current branch stay untouched, and\n" +
-			"nothing is pushed. --apply also installs them into the cluster: the ingestion key from\n" +
-			"BRONTO_INGEST_KEY as secret bronto/bronto-ingest and both charts with helm, then waits on\n" +
-			"a terminal for the first GenAI calls from the workloads it found (--wait, --no-wait).",
+			"nothing is pushed. --pr opens a pull request on GitHub instead: on the repository given\n" +
+			"(--pr=owner/repo) or the origin of the clone --out is in, through the GitHub API (no push,\n" +
+			"no local commit), on branch bronto/instrument-cluster-<context>; rerunning updates that\n" +
+			"branch and its open pull request. The token comes from GH_TOKEN, GITHUB_TOKEN or gh auth\n" +
+			"token. --apply also installs them into the cluster: an ingestion-only key\n" +
+			"bronto-ingest-cluster-<context> (created, no expiry unless --key-ttl; --key-from-env uses\n" +
+			"BRONTO_INGEST_KEY instead) as secret bronto/bronto-ingest, labelled\n" +
+			"app.kubernetes.io/managed-by=bronto-setup, and both charts with helm, then waits on a\n" +
+			"terminal for the first GenAI calls from the workloads it found (--wait, --no-wait). A\n" +
+			"rerun keeps the key in the secret; --rotate-key replaces it, restarts the collector and\n" +
+			"then revokes the old key. Without --apply no key is created.\n\n" +
+			"OBI instruments only the namespaces where it found workloads with an LLM client\n" +
+			"(--all-namespaces: every namespace but the system ones). On GKE Autopilot, EKS Fargate and\n" +
+			"OpenShift, OBI's privileged DaemonSet can't run: setup cluster stops and says what to do\n" +
+			"instead.\n\n" + existingAndUndoHelp,
 		Example: "  bronto setup cluster --dry-run\n" +
 			"  bronto setup cluster kind-dev --dry-run --json\n" +
 			"  bronto setup cluster --out ~/src/gitops/clusters/prod --yes\n" +
-			"  BRONTO_INGEST_KEY=... bronto setup cluster kind-dev --apply --yes",
+			"  bronto setup cluster prod --out ~/src/gitops/clusters/prod --pr --yes\n" +
+			"  bronto setup cluster prod --pr=acme/gitops --dry-run\n" +
+			"  bronto setup cluster kind-dev --apply --yes\n" +
+			"  BRONTO_INGEST_KEY=... bronto setup cluster kind-dev --apply --key-from-env --yes\n" +
+			"  bronto setup cluster kind-dev --undo",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			kctx := ""
 			if len(args) == 1 {
 				kctx = args[0]
+				// --pr takes its value only with =: "--pr owner/repo" made
+				// owner/repo the context.
+				if f.pr == prFromOrigin && instrument.ValidRepo(kctx) && !isKubeContext(cmd.Context(), kctx) {
+					return clierr.New("usage_invalid_args", kctx+" isn't a kube context").
+						WithHint("For the pull request's repository, write --pr=" + kctx + ".")
+				}
 			}
 			return runInstrument(cmd, f, instrument.Target{Kind: instrument.KindCluster, Location: kctx}, instrument.ClusterDetector{Kubectl: instrumentKubectl})
 		},
 	}
 	f.register(cmd)
+	f.registerKeys(cmd)
 	cmd.Flags().StringVar(&f.out, "out", ".", "directory to write the Helm values into; inside a git repository they go to a new local branch with a pull request description instead (never pushed)")
 	cmd.Flags().BoolVar(&f.apply, "apply", false, "also install into the cluster with kubectl and helm (key from "+instrument.IngestKeyEnv+")")
+	cmd.Flags().StringVar(&f.pr, "pr", "", "open a pull request on GitHub: --pr=owner/repo, or --pr alone for the origin of the clone --out is in")
+	cmd.Flags().Lookup("pr").NoOptDefVal = prFromOrigin
+	cmd.Flags().BoolVar(&f.allNamespaces, "all-namespaces", false, "let OBI instrument every namespace but the system ones, not only those with AI workloads")
 	return cmd
 }
+
+// existingAndUndoHelp is the part of setup app, compose and cluster's
+// help about what is already there and --undo.
+const existingAndUndoHelp = "When telemetry is already set up there (a collector, OBI or Beyla, the OpenTelemetry\n" +
+	"Operator, an OpenTelemetry SDK, or what an earlier bronto setup added that this machine has\n" +
+	"no record of), applying stops and says what it found (a terminal asks): --existing amend\n" +
+	"changes what is there (an earlier bronto setup is updated in place; the rest is kept and\n" +
+	"gets a step to send to Bronto too; compose adds no second OBI), replace puts Bronto's setup\n" +
+	"in its place (compose removes a foreign OBI; anything else gets a step to remove it), add\n" +
+	"puts Bronto's next to it. A rerun of a setup recorded here updates it in place.\n\n" +
+	"Everything setup adds is recorded per target in last-setup.json next to the CLI's config\n" +
+	"(content hashes, no secrets), and --undo removes exactly that, after showing the plan:\n" +
+	"stops what it started, restores or deletes the files, takes out the lines it added, deletes\n" +
+	"its branch, secret and namespace, and revokes the keys it created. What changed since stops\n" +
+	"it (a terminal asks); --force undoes it all the same."
 
 var remoteRepoRe = regexp.MustCompile(`^(?:https?://)?(?:github\.com/)?([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?$`)
 
@@ -267,6 +345,14 @@ func appTarget(loc string) (instrument.Target, error) {
 }
 
 func composeTarget(file string) (instrument.Target, error) {
+	if file == "" {
+		// COMPOSE_FILE names the project's files: the first is the main one.
+		if v, base, _ := composeFileVar("."); v != "" {
+			if entries := splitComposeFile(v, base, composePathSeparator(".")); len(entries) > 0 {
+				file = displayPath(entries[0])
+			}
+		}
+	}
 	if file == "" {
 		for _, name := range composeFileNames {
 			if _, err := os.Stat(name); err == nil {
@@ -293,10 +379,25 @@ func runInstrument(cmd *cobra.Command, f instrumentFlags, t instrument.Target, d
 	if f.noWait && cmd.Flags().Changed("wait") {
 		return clierr.New("usage_conflicting_flags", "pass --wait or --no-wait, not both")
 	}
+	if f.keys.fromEnv && (f.keys.rotate || f.keys.ttl != "") {
+		return clierr.New("usage_conflicting_flags", "--key-from-env uses your key: --rotate-key and --key-ttl are for keys setup creates")
+	}
+	if f.force && !f.undo {
+		return clierr.New("usage_invalid_flags", "--force goes with --undo")
+	}
+	var ttl time.Duration
+	if f.keys.ttl != "" {
+		if ttl, err = parseKeyTTL(f.keys.ttl); err != nil {
+			return err
+		}
+	}
 	if f.json && !cmd.Flags().Changed("output") {
 		if err := cmd.Flags().Set("output", "json"); err != nil {
 			return err
 		}
+	}
+	if f.undo {
+		return runUndo(cmd, f, t)
 	}
 	app, err := newApp(cmd, appOptions{noCredentials: true})
 	if err != nil {
@@ -306,13 +407,18 @@ func runInstrument(cmd *cobra.Command, f instrumentFlags, t instrument.Target, d
 	if err != nil {
 		return err
 	}
-	d, err := det.Detect(cmd.Context(), t)
+	ctx := cmd.Context()
+	d, err := det.Detect(ctx, t)
 	if err != nil {
 		var ce *clierr.Error
 		if errors.As(err, &ce) {
 			return err
 		}
 		return clierr.New("instrument_detect_failed", err.Error())
+	}
+	if d.Platform != nil && d.Platform.Blocks {
+		msg, hint := d.Platform.Stop()
+		return clierr.New("instrument_cluster_unsupported", msg).WithHint(hint)
 	}
 	// Run ids are for CI and tests only (the hidden --run-id, or the
 	// collector's own variable): without one, nothing generated mentions
@@ -324,20 +430,77 @@ func runInstrument(cmd *cobra.Command, f instrumentFlags, t instrument.Target, d
 	if runID != "" && !runIDRe.MatchString(runID) {
 		return clierr.New("usage_invalid_flags", "--run-id "+runID+": use letters, digits, '.', '_' and '-' (up to 64)")
 	}
-	pr := f.pr
-	if t.Kind == instrument.KindCluster && f.out != "" && inGitRepo(cmd.Context(), f.out) {
+	pr := f.pr != ""
+	var prRepo, prPrefix string
+	if pr {
+		if prRepo, prPrefix, err = prTarget(ctx, f.pr, f.out); err != nil {
+			return err
+		}
+	} else if t.Kind == instrument.KindCluster && f.out != "" && inGitRepo(ctx, f.out) {
 		pr = true
 	}
-	p, err := instrument.DefaultPlanner{}.Plan(cmd.Context(), d, instrument.Options{
+	// What setup recorded here before, and what is already there.
+	target := manifestTarget(ctx, t)
+	man, err := readManifest(t.Kind, target)
+	if err != nil {
+		app.Notef("! can't read the setup record (%v): treating this as a first setup\n", err)
+		man = nil
+	}
+	valuesDir := "" // where an earlier setup cluster's Helm values would be
+	if t.Kind == instrument.KindCluster && (f.pr == "" || f.pr == prFromOrigin) {
+		valuesDir = f.out
+	}
+	found := findExisting(ctx, d, t.Location, valuesDir, man)
+	agentRun := f.app != nil && f.app.agent == "claude"
+	applying := !app.DryRun && (t.Kind != instrument.KindApp || agentRun)
+	mode, proceed, err := decideExisting(cmd, app, f, found, applying)
+	if err != nil || !proceed {
+		return err
+	}
+	var composeFilesFor []string
+	composeWarn := ""
+	if t.Kind == instrument.KindCompose {
+		composeFilesFor, composeWarn = composeFiles(t.Location)
+	}
+	p, err := instrument.DefaultPlanner{}.Plan(ctx, d, instrument.Options{
 		Tier: tier, CaptureContent: f.captureContent, PR: pr, RunID: runID,
 		Endpoint: endpoint, ServiceNamespace: f.namespace, Install: f.apply, SharedOBI: f.sharedOBI,
-		ComposeDefaultFile: t.Kind == instrument.KindCompose && isDefaultComposeFile(t.Location),
+		PRRepo: prRepo, PRPrefix: prPrefix, AllNamespaces: f.allNamespaces,
+		ComposeFiles:       composeFilesFor,
+		Existing:           found, ExistingMode: mode,
 	})
 	if err != nil {
 		return clierr.New("instrument_plan_failed", err.Error())
 	}
+	if composeWarn != "" {
+		p.Warnings = append(p.Warnings, composeWarn)
+	}
+	if mode == "" && instrument.NeedsDecision(found) {
+		p.Warnings = append(p.Warnings, "Telemetry is already set up here (see "+strings.Join(existingNames(found), ", ")+"): applying stops unless --existing amend, replace or add says how to proceed.")
+	}
+	// The ingestion key (compose, cluster).
+	var kc keyChoice
+	gitignore := false
+	switch t.Kind {
+	case instrument.KindCompose:
+		dir := filepath.Dir(t.Location)
+		if kc, err = planComposeKey(f.keys, dir, composeProject(t.Location, d.Source), man, ttl); err != nil {
+			return err
+		}
+		gitignore = kc.plan.Source == instrument.KeyCreate && gitignoreNeeded(ctx, dir)
+		planComposeKeyFiles(&p, kc, dir, gitignore)
+	case instrument.KindCluster:
+		kctx := target
+		if kc, err = planClusterKey(f.keys, f.apply, kctx, man, ttl, func() bool { return clusterSecretExists(ctx, t.Location) }); err != nil {
+			return err
+		}
+		planClusterKeyStep(&p, kc)
+	}
+	if t.Kind != instrument.KindApp {
+		p.Key = &kc.plan
+	}
 	if f.app != nil && f.app.agent != "" {
-		return runAppAgent(cmd, app, f, p)
+		return runAppAgent(cmd, app, f, p, target)
 	}
 	if err := onboardingOutput(app, p, planText(p, regionOf(app))); err != nil {
 		return err
@@ -366,12 +529,49 @@ func runInstrument(cmd *cobra.Command, f instrumentFlags, t instrument.Target, d
 			return nil
 		}
 	}
-	if f.apply && os.Getenv(instrument.IngestKeyEnv) == "" {
-		return clierr.New("usage_missing_ingest_key", instrument.IngestKeyEnv+" isn't set: --apply stores it as the collector's secret").
-			WithHint("Export an ingestion-only key as " + instrument.IngestKeyEnv + ", never the CLI's management key.")
+	if p.PullRequest != nil {
+		if f.github, err = githubClient(ctx); err != nil {
+			return err
+		}
 	}
 	appliedAt := timeNow()
-	res, err := instrumentApplier(p, f).Apply(cmd.Context(), p)
+	// Create the key first: the target is useless without it. It goes into
+	// the record at once, so --undo revokes it even if what follows fails.
+	var capp *App
+	if kc.plan.Source == instrument.KeyCreate || len(kc.revoke) > 0 {
+		if capp, err = newApp(cmd, appOptions{}); err != nil {
+			var ce *clierr.Error
+			if errors.As(err, &ce) {
+				return ce.WithHint("Creating an ingestion key needs the CLI's credentials (bronto auth login). Or bring your own: export " + instrument.IngestKeyEnv + " and pass --key-from-env.")
+			}
+			return err
+		}
+	}
+	var newKey *createdKey
+	if kc.plan.Source == instrument.KeyCreate {
+		k, err := createIngestKey(ctx, capp, kc.plan.Name, kc.ttl)
+		if err != nil {
+			if k.ID != "" {
+				recordManifest(app, t.Kind, target, func(m *setupManifest) { m.Keys = append(m.Keys, k.manifestKey) })
+			}
+			return err
+		}
+		newKey, kc.secret = &k, k.secret
+		recordManifest(app, t.Kind, target, func(m *setupManifest) { m.Keys = append(m.Keys, k.manifestKey) })
+		app.Notef("✓ created ingestion key %s (%s)\n", k.Name, keyLife(k.ExpiresAt))
+	}
+	f.ingestKey = kc.secret
+	f.keepSecret = kc.plan.Source == instrument.KeyReuse
+	baseDir := f.out
+	if t.Kind == instrument.KindCompose {
+		baseDir = filepath.Dir(t.Location)
+		if err := storeComposeKey(app, t, target, baseDir, kc, newKey, gitignore); err != nil {
+			return err
+		}
+	}
+	before := snapshotFiles(p, baseDir)
+	nsExisted := t.Kind == instrument.KindCluster && f.apply && clusterNamespaceExists(ctx, t.Location)
+	res, err := instrumentApplier(p, f).Apply(ctx, p)
 	actions := map[string]instrument.FileAction{}
 	for _, fc := range p.Files {
 		actions[filepath.Base(fc.Path)] = fc.Action
@@ -386,11 +586,22 @@ func runInstrument(cmd *cobra.Command, f instrumentFlags, t instrument.Target, d
 	for _, r := range res.Ran {
 		app.Notef("✓ ran %s\n", r)
 	}
+	recordApplied(ctx, app, t, target, f, p, before, res, newKey, nsExisted)
 	if err != nil {
 		return clierr.New("instrument_apply_failed", err.Error()).
-			WithHint("Fix the cause and rerun; applying again replaces what an earlier run wrote or installed.")
+			WithHint("Fix the cause and rerun; applying again replaces what an earlier run wrote or installed. bronto setup " + string(t.Kind) + " --undo removes it.")
 	}
-	if res.Branch != "" {
+	switch {
+	case res.PRURL != "":
+		verb := "updated"
+		if res.PRCreated {
+			verb = "opened"
+		}
+		app.Notef("✓ %s pull request %s (branch %s)\n", verb, res.PRURL, res.Branch)
+		if res.Commit == "" {
+			app.Notef("  the branch already had these files: no new commit\n")
+		}
+	case res.Branch != "":
 		app.Notef("✓ committed to local branch %s (%s); nothing was pushed\n", res.Branch, short(res.Commit))
 		app.Notef("  pull request description: %s\n", res.PRDescription)
 	}
@@ -398,11 +609,25 @@ func runInstrument(cmd *cobra.Command, f instrumentFlags, t instrument.Target, d
 	running := false
 	switch t.Kind {
 	case instrument.KindCompose:
-		if running, err = composeUp(cmd, app, f, p); err != nil {
+		upKey := "" // a new key: it must win over an old one in the shell
+		if newKey != nil {
+			upKey = newKey.secret
+		}
+		if running, err = composeUp(cmd, app, f, p, upKey); err != nil {
 			return err
 		}
 	case instrument.KindCluster:
 		running = f.apply
+		if running && newKey != nil && man.hasResource("helm-release") {
+			// The collector reads the key at start: restart it on the new one.
+			if err := restartCollector(ctx, app, t.Location); err != nil {
+				return err
+			}
+		}
+	}
+	// Rotation: the new key is in use, so the old ones can go.
+	if len(kc.revoke) > 0 {
+		revokeOld(ctx, app, capp, t.Kind, target, kc.revoke, running)
 	}
 	printNext(app, p, running)
 	return waitAfterSetup(cmd, app, f, rec, running)
@@ -444,19 +669,97 @@ func displayPath(path string) string {
 	return path
 }
 
-// isDefaultComposeFile reports whether file is the compose file docker
-// compose picks in its directory without -f (and COMPOSE_FILE isn't set).
-func isDefaultComposeFile(file string) bool {
-	if os.Getenv("COMPOSE_FILE") != "" {
-		return false
-	}
+// composeFiles is how setup's docker compose commands, run from the
+// compose file's directory, name the compose files: as the user's own
+// docker compose up there would. nil leaves it to docker compose: the
+// file is the default one (so docker-compose.override.yml applies too),
+// or the directory's .env sets COMPOSE_FILE and lists it. With COMPOSE_FILE
+// in the environment they are its files, as -f (relative paths resolved
+// against the working directory, not the compose file's). When
+// COMPOSE_FILE leaves the file out, it is the file alone, and warn says
+// why the user's own docker compose up won't start what setup added.
+func composeFiles(file string) (files []string, warn string) {
 	dir := filepath.Dir(file)
+	abs, err := filepath.Abs(file)
+	if err != nil {
+		return []string{filepath.Base(file)}, ""
+	}
+	if v, base, fromEnv := composeFileVar(dir); v != "" {
+		entries := splitComposeFile(v, base, composePathSeparator(dir))
+		if !slices.ContainsFunc(entries, func(e string) bool { return canonicalPath(e) == canonicalPath(abs) }) {
+			return []string{filepath.Base(file)}, "COMPOSE_FILE (" + v + ") doesn't list " + displayPath(file) + ": setup starts it with -f, but your own docker compose up won't start what setup added until you add it to COMPOSE_FILE."
+		}
+		if !fromEnv {
+			return nil, "" // the directory's .env: docker compose reads it there
+		}
+		for i, e := range entries {
+			if rel, err := filepath.Rel(filepath.Dir(abs), e); err == nil && !strings.HasPrefix(rel, "..") {
+				entries[i] = rel
+			}
+		}
+		return entries, ""
+	}
 	for _, name := range composeFileNames {
 		if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
-			return name == filepath.Base(file)
+			if name == filepath.Base(file) {
+				return nil, ""
+			}
+			break
 		}
 	}
-	return false
+	return []string{filepath.Base(file)}, ""
+}
+
+// composeFileVar is COMPOSE_FILE: from the environment (fromEnv), whose
+// relative paths are relative to the working directory, or else from the
+// .env file in dir, whose relative paths are relative to dir. base is the
+// directory they are relative to.
+func composeFileVar(dir string) (value, base string, fromEnv bool) {
+	if v := os.Getenv("COMPOSE_FILE"); v != "" {
+		wd, err := os.Getwd()
+		if err != nil {
+			wd = "."
+		}
+		return v, wd, true
+	}
+	return dotenvValue(filepath.Join(dir, ".env"), "COMPOSE_FILE"), dir, false
+}
+
+// canonicalPath is path with symlinks resolved, when it exists.
+func canonicalPath(path string) string {
+	if p, err := filepath.EvalSymlinks(path); err == nil {
+		return p
+	}
+	return path
+}
+
+func composePathSeparator(dir string) string {
+	if v := os.Getenv("COMPOSE_PATH_SEPARATOR"); v != "" {
+		return v
+	}
+	if v := dotenvValue(filepath.Join(dir, ".env"), "COMPOSE_PATH_SEPARATOR"); v != "" {
+		return v
+	}
+	return string(os.PathListSeparator)
+}
+
+// splitComposeFile is COMPOSE_FILE's files as absolute paths, relative
+// ones resolved against base.
+func splitComposeFile(v, base, sep string) []string {
+	var out []string
+	for _, e := range strings.Split(v, sep) {
+		if e = strings.TrimSpace(e); e == "" {
+			continue
+		}
+		if !filepath.IsAbs(e) {
+			e = filepath.Join(base, e)
+		}
+		if a, err := filepath.Abs(e); err == nil {
+			e = a
+		}
+		out = append(out, e)
+	}
+	return out
 }
 
 // composeFileNames are the files docker compose looks for, in its order.
@@ -469,7 +772,7 @@ func ingestKeyAvailable(dir string) bool {
 	if os.Getenv(instrument.IngestKeyEnv) != "" {
 		return true
 	}
-	b, err := os.ReadFile(filepath.Join(dir, ".env")) // #nosec G304 -- the compose project's own .env
+	b, err := os.ReadFile(filepath.Join(dir, ".env")) // #nosec G304 -- the compose project's own .env (its directory: the user's argument, or setup's own record)
 	if err != nil {
 		return false
 	}
@@ -485,13 +788,14 @@ func ingestKeyAvailable(dir string) bool {
 // composeUp starts the stack after applying, when the user wants it:
 // --yes starts it, --no-up skips it, otherwise it asks. It reports
 // whether the stack was started.
-func composeUp(cmd *cobra.Command, app *App, f instrumentFlags, p instrument.Plan) (bool, error) {
+func composeUp(cmd *cobra.Command, app *App, f instrumentFlags, p instrument.Plan, key string) (bool, error) {
 	if f.noUp {
 		return false, nil
 	}
 	dir := filepath.Dir(p.Target.Location)
-	argv := instrument.ComposeUpArgs(filepath.Base(p.Target.Location), isDefaultComposeFile(p.Target.Location))
-	if !ingestKeyAvailable(dir) {
+	files, _ := composeFiles(p.Target.Location)
+	argv := instrument.ComposeUpArgs(files)
+	if key == "" && !ingestKeyAvailable(dir) {
 		app.Notef("! %s isn't set (in the shell or %s): set it to an ingestion key, then start the stack.\n", instrument.IngestKeyEnv, displayPath(filepath.Join(dir, ".env")))
 		return false, nil
 	}
@@ -504,6 +808,11 @@ func composeUp(cmd *cobra.Command, app *App, f instrumentFlags, p instrument.Pla
 	var env []string
 	if p.RunID != "" {
 		env = []string{instrument.RunIDEnv + "=" + p.RunID}
+	}
+	if key != "" {
+		// The key setup just stored (or --key-from-env's): it wins over a
+		// different one in the shell, which docker compose prefers to .env.
+		env = append(env, instrument.IngestKeyEnv+"="+key)
 	}
 	app.Notef("Starting the stack (%s)...\n", instrument.ShellJoin(argv))
 	start := time.Now()
@@ -619,12 +928,38 @@ func planText(p instrument.Plan, region string) string {
 	if p.Target.Kind == instrument.KindCompose {
 		dir = filepath.Dir(p.Target.Location)
 	}
-	width := 0
-	for _, fc := range p.Files {
-		width = max(width, len(displayPath(filepath.Join(dir, fc.Path))))
+	shown := func(i int) string {
+		if pr := p.PullRequest; pr != nil && i < len(pr.Files) {
+			return pr.Files[i]
+		}
+		return displayPath(filepath.Join(dir, p.Files[i].Path))
 	}
-	for _, fc := range p.Files {
-		fmt.Fprintf(&b, "  %-6s  %-*s  %s\n", fc.Action, width, displayPath(filepath.Join(dir, fc.Path)), fc.Summary)
+	if pr := p.PullRequest; pr != nil {
+		base := pr.Base
+		if base == "" {
+			base = "the default branch"
+		}
+		fmt.Fprintf(&b, "  Pull request on %s, branch %s → %s: %q\n", pr.Repo, pr.Branch, base, pr.Title)
+	}
+	width := 0
+	for i := range p.Files {
+		width = max(width, len(shown(i)))
+	}
+	for i, fc := range p.Files {
+		fmt.Fprintf(&b, "  %-6s  %-*s  %s\n", fc.Action, width, shown(i), fc.Summary)
+	}
+	if p.Key != nil {
+		fmt.Fprintf(&b, "  key     %s\n", keyText(p.Key))
+	}
+	for _, e := range p.Existing {
+		how := ""
+		switch {
+		case e.Recorded:
+			how = ": updated in place"
+		case p.ExistingMode != "":
+			how = ": --existing " + string(p.ExistingMode)
+		}
+		fmt.Fprintf(&b, "  found   %s%s\n", e.Label(), how)
 	}
 	keySet := p.Target.Kind == instrument.KindCompose && ingestKeyAvailable(dir)
 	n := 0
@@ -691,7 +1026,7 @@ func planHeadline(p instrument.Plan) string {
 		if p.Target.Location != "" {
 			where = p.Target.Location
 		}
-		return "OBI DaemonSet + collector in " + where
+		return "OBI DaemonSet (" + obiScope(p) + ") + collector in " + where
 	}
 	svc := p.Export.ServiceName
 	if p.Tier == instrument.TierFull {
@@ -707,6 +1042,25 @@ func planHeadline(p instrument.Plan) string {
 		return "instrument " + svc + " in code (" + strings.Join(comps, ", ") + ")"
 	}
 	return "export " + svc + "'s telemetry"
+}
+
+// obiScope says which namespaces a cluster plan's OBI instruments.
+func obiScope(p instrument.Plan) string {
+	for _, fc := range p.Files {
+		if fc.Path == instrument.HelmOBIValues && strings.Contains(fc.Content, "k8s_namespace: '*'") {
+			return "every namespace but the system ones"
+		}
+	}
+	var ns []string
+	for _, s := range p.Detection.Services {
+		if contains(p.Verify.Services, s.Name) && !contains(ns, s.Namespace) {
+			ns = append(ns, s.Namespace)
+		}
+	}
+	if len(ns) == 1 {
+		return "namespace " + ns[0]
+	}
+	return "namespaces " + strings.Join(ns, ", ")
 }
 
 func onOffText(b bool) string {

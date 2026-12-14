@@ -1,4 +1,5 @@
-"""Fake LLM server for instrumentation samples. Stdlib only, plain HTTP, no model tokens.
+"""Fake LLM server for instrumentation samples. Stdlib only, no model tokens. Plain HTTP by default,
+HTTPS with --tls-cert and --tls-key (the real providers are HTTPS).
 
 Serves Anthropic POST /v1/messages and OpenAI POST /v1/chat/completions.
 Turn logic: if the request declares tools and has no tool result yet, reply with one
@@ -8,10 +9,11 @@ stream_options.include_usage (final chunk with empty choices and a usage object)
 Responses carry the provider's usual response headers (anthropic-ratelimit-*, openai-version),
 as the real APIs do: zero-code instrumentation such as OBI recognises providers by them.
 
-    python mock_llm.py [--port 8089]
+    python mock_llm.py [--port 8089] [--tls-cert cert.pem --tls-key key.pem]
 """
 import argparse
 import json
+import ssl
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -168,5 +170,13 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=8089)
     ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--tls-cert", help="serve HTTPS with this certificate (PEM)")
+    ap.add_argument("--tls-key", help="private key for --tls-cert (PEM)")
     a = ap.parse_args()
-    ThreadingHTTPServer((a.host, a.port), Handler).serve_forever()
+    server = ThreadingHTTPServer((a.host, a.port), Handler)
+    if a.tls_cert:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(a.tls_cert, a.tls_key)
+        ctx.set_alpn_protocols(["http/1.1"])
+        server.socket = ctx.wrap_socket(server.socket, server_side=True)
+    server.serve_forever()

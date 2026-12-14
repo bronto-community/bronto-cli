@@ -1,5 +1,12 @@
 # CI-only override, used by ci-e2e.sh next to the file `bronto setup compose` patches.
+# The apps' published ports go, so parallel runs (each its own compose project) don't collide.
 services:
+  cli-test-instrument-pydantic-ai:
+    ports: !reset []
+  cli-test-instrument-langgraph:
+    ports: !reset []
+  cli-test-instrument-vercel-ai-sdk:
+    ports: !reset []
   bronto-collector:
     command:
       - --config=/etc/otelcol-contrib/config.yaml

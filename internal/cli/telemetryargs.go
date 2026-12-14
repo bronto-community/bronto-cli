@@ -81,6 +81,8 @@ var flagClasses = map[string]argClass{
 	"run":       argValue, // a generated run id
 	"run-id":    argValue,
 	"namespace": argValue, // service.namespace
+	"existing":  argValue, // amend, replace or add
+	"key-ttl":   argValue, // a length: 90d, 720h
 	// setup app --agent
 	"agent":        argValue, // claude or none
 	"model":        argValue,
@@ -90,6 +92,7 @@ var flagClasses = map[string]argClass{
 	"bucket":     argName, // S3 bucket name
 	"config-dir": argName, // local path
 	"out":        argName, // local path (setup cluster)
+	"pr":         argName, // owner/repo (setup cluster)
 	"download":   argName, // local path
 	"exclude":    argName, // regex
 	"filename":   argName, // local path

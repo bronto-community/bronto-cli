@@ -1,0 +1,12 @@
+# CI-only overlay for the collector release `bronto setup cluster` installs
+# (helm upgrade --reuse-values -f this file): traces also go to the debug
+# exporter, so ci-e2e.sh can check them in the collector's log without Bronto
+# credentials. Lists replace on merge; the processors stay as setup wrote them.
+config:
+  exporters:
+    debug/ci:
+      verbosity: detailed
+  service:
+    pipelines:
+      traces:
+        exporters: [otlp_http/bronto, debug/ci]

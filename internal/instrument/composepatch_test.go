@@ -37,7 +37,7 @@ services:
 volumes:
     data: {}
 `
-	out, err := patchCompose([]byte(src), testAdd())
+	out, err := patchCompose([]byte(src), testAdd(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,11 +70,11 @@ volumes:
 // services were edited in between.
 func TestPatchComposeIdempotent(t *testing.T) {
 	src := "services:\n  app:\n    image: app\n\nnetworks:\n  default: {}\n"
-	once, err := patchCompose([]byte(src), testAdd())
+	once, err := patchCompose([]byte(src), testAdd(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	twice, err := patchCompose([]byte(once), testAdd())
+	twice, err := patchCompose([]byte(once), testAdd(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +83,7 @@ func TestPatchComposeIdempotent(t *testing.T) {
 	}
 	// A service after ours (the user added one) stays.
 	edited := strings.Replace(once, "\nnetworks:", "  later:\n    image: later\n\nnetworks:", 1)
-	again, err := patchCompose([]byte(edited), testAdd())
+	again, err := patchCompose([]byte(edited), testAdd(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +93,7 @@ func TestPatchComposeIdempotent(t *testing.T) {
 }
 
 func TestPatchComposeCRLF(t *testing.T) {
-	out, err := patchCompose([]byte("services:\r\n  app:\r\n    image: app\r\n"), testAdd())
+	out, err := patchCompose([]byte("services:\r\n  app:\r\n    image: app\r\n"), testAdd(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +110,7 @@ func TestPatchComposeRefuses(t *testing.T) {
 		"not yaml":      "services: [\n",
 		"a list":        "- a\n",
 	} {
-		if _, err := patchCompose([]byte(src), testAdd()); err == nil {
+		if _, err := patchCompose([]byte(src), testAdd(), nil); err == nil {
 			t.Errorf("%s: want an error", name)
 		}
 	}
@@ -141,13 +141,13 @@ func TestPatchExampleComposeGolden(t *testing.T) {
 // removes what an earlier run added and no longer applies.
 func TestPatchComposeRemovesStaleServices(t *testing.T) {
 	src := "services:\n  app:\n    image: app\n  worker:\n    image: worker\n"
-	shared, err := patchCompose([]byte(src), testAdd())
+	shared, err := patchCompose([]byte(src), testAdd(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	b := testBaseline(false)
 	b.Sidecars = []OBISidecar{{Service: "app", Ports: []int{8000}}, {Service: "worker"}}
-	two, err := patchCompose([]byte(shared), b.composeServices())
+	two, err := patchCompose([]byte(shared), b.composeServices(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +160,7 @@ func TestPatchComposeRemovesStaleServices(t *testing.T) {
 		}
 	}
 	b.Sidecars = b.Sidecars[:1]
-	one, err := patchCompose([]byte(two), b.composeServices())
+	one, err := patchCompose([]byte(two), b.composeServices(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

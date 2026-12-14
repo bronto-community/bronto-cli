@@ -61,7 +61,7 @@ func newSetupVerifyCmd() *cobra.Command {
 			"instead; --run matches the resource attribute bronto.instrument.run_id. --expect genai\n" +
 			"also checks for GenAI spans (invoke_agent, chat, execute_tool) and gen_ai.request.model\n" +
 			"and gen_ai.usage.*; --expect no-content checks that no message content arrived. Prints a\n" +
-			"report with a fix hint for each failed check and exits 0 when healthy, 1 when something\n" +
+			"report with a fix hint for each failed check and exits 0 when healthy, 7 when something\n" +
 			"needs attention and 6 when no data has arrived yet (--wait polls until it does).",
 		Example: "  bronto setup verify\n  bronto setup verify claude-code\n  bronto setup verify codex --wait 5m\n" +
 			"  bronto setup verify --service support-agent,research-agent --expect genai\n" +

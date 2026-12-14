@@ -1,0 +1,170 @@
+# The cluster version of ../compose: a mock LLM and three uninstrumented agent
+# apps in namespace cli-test-instrument, and a traffic loop that uses them from
+# namespace cli-test-instrument-traffic. `bronto setup cluster` finds the apps
+# by their LLM environment variables and scopes OBI to their namespace, so the
+# traffic loop is not instrumented. OBI names each app's telemetry after its
+# Deployment, hence the cli-test-instrument- prefix (test-org rule).
+#
+# Images are built from ../compose/*.Dockerfile and loaded into the cluster
+# (ci-e2e.sh does both).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: cli-test-instrument
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: cli-test-instrument-traffic
+---
+# Fake Anthropic + OpenAI API: canned replies, tool calls, usage. No tokens spent.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mock-llm
+  namespace: cli-test-instrument
+spec:
+  selector:
+    matchLabels: {app: mock-llm}
+  template:
+    metadata:
+      labels: {app: mock-llm}
+    spec:
+      containers:
+        - name: mock-llm
+          image: cli-test-instrument/mock-llm:ci
+          ports: [{containerPort: 8080}]
+          readinessProbe:
+            tcpSocket: {port: 8080}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mock-llm
+  namespace: cli-test-instrument
+spec:
+  selector: {app: mock-llm}
+  ports: [{port: 8080}]
+---
+# Pydantic AI, Anthropic client (streams over SSE).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cli-test-instrument-pydantic-ai
+  namespace: cli-test-instrument
+spec:
+  selector:
+    matchLabels: {app: cli-test-instrument-pydantic-ai}
+  template:
+    metadata:
+      labels: {app: cli-test-instrument-pydantic-ai}
+    spec:
+      containers:
+        - name: app
+          image: cli-test-instrument/pydantic-ai:ci
+          ports: [{containerPort: 8000}]
+          env:
+            - {name: ANTHROPIC_BASE_URL, value: "http://mock-llm:8080"}
+            - {name: ANTHROPIC_API_KEY, value: mock-key}
+          readinessProbe:
+            httpGet: {path: /, port: 8000}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: cli-test-instrument-pydantic-ai
+  namespace: cli-test-instrument
+spec:
+  selector: {app: cli-test-instrument-pydantic-ai}
+  ports: [{port: 8000}]
+---
+# LangGraph, OpenAI client.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cli-test-instrument-langgraph
+  namespace: cli-test-instrument
+spec:
+  selector:
+    matchLabels: {app: cli-test-instrument-langgraph}
+  template:
+    metadata:
+      labels: {app: cli-test-instrument-langgraph}
+    spec:
+      containers:
+        - name: app
+          image: cli-test-instrument/langgraph:ci
+          ports: [{containerPort: 8000}]
+          env:
+            - {name: OPENAI_BASE_URL, value: "http://mock-llm:8080/v1"}
+            - {name: OPENAI_API_KEY, value: mock-key}
+          readinessProbe:
+            httpGet: {path: /, port: 8000}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: cli-test-instrument-langgraph
+  namespace: cli-test-instrument
+spec:
+  selector: {app: cli-test-instrument-langgraph}
+  ports: [{port: 8000}]
+---
+# Vercel AI SDK (TypeScript), OpenAI provider.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cli-test-instrument-vercel-ai-sdk
+  namespace: cli-test-instrument
+spec:
+  selector:
+    matchLabels: {app: cli-test-instrument-vercel-ai-sdk}
+  template:
+    metadata:
+      labels: {app: cli-test-instrument-vercel-ai-sdk}
+    spec:
+      containers:
+        - name: app
+          image: cli-test-instrument/vercel-ai-sdk:ci
+          ports: [{containerPort: 8000}]
+          env:
+            - {name: OPENAI_BASE_URL, value: "http://mock-llm:8080/v1"}
+            - {name: OPENAI_API_KEY, value: mock-key}
+          readinessProbe:
+            httpGet: {path: /, port: 8000}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: cli-test-instrument-vercel-ai-sdk
+  namespace: cli-test-instrument
+spec:
+  selector: {app: cli-test-instrument-vercel-ai-sdk}
+  ports: [{port: 8000}]
+---
+# Uses the apps like a person would: one conversation with each, every 10
+# seconds. Plain curl, in a namespace with no AI workload, so OBI leaves it alone.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cli-test-instrument-traffic
+  namespace: cli-test-instrument-traffic
+spec:
+  selector:
+    matchLabels: {app: cli-test-instrument-traffic}
+  template:
+    metadata:
+      labels: {app: cli-test-instrument-traffic}
+    spec:
+      containers:
+        - name: traffic
+          image: curlimages/curl:8.11.1
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              while true; do
+                for app in cli-test-instrument-pydantic-ai cli-test-instrument-langgraph cli-test-instrument-vercel-ai-sdk; do
+                  curl -fsS -m 60 -o /dev/null -X POST "http://$app.cli-test-instrument.svc:8000/run" || echo "traffic: $app didn't answer"
+                done
+                sleep 10
+              done

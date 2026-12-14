@@ -29,9 +29,9 @@ type composeService struct {
 
 // PatchCompose returns src with services added at the end of its services
 // mapping. A service of the same name, or one an earlier patch added, is
-// replaced. src must be a block-style
-// compose file with a services mapping.
-func patchCompose(src []byte, add []composeService) (string, error) {
+// replaced; services named in remove are taken out. src must be a
+// block-style compose file with a services mapping.
+func patchCompose(src []byte, add []composeService, remove []string) (string, error) {
 	var doc yaml.Node
 	if err := yaml.Unmarshal(src, &doc); err != nil {
 		return "", fmt.Errorf("parse compose file: %w", err)
@@ -86,6 +86,9 @@ func patchCompose(src []byte, add []composeService) (string, error) {
 	replace := map[string]bool{}
 	for _, s := range add {
 		replace[s.name] = true
+	}
+	for _, name := range remove {
+		replace[name] = true
 	}
 	// Ranges (0-based, [start, stop)) of services this patch replaces.
 	type span struct{ start, stop int }

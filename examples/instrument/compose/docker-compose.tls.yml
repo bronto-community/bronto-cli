@@ -1,0 +1,57 @@
+# TLS variant, used by ci-e2e.sh with MOCK_TLS=1 (also works by hand):
+#
+#   docker compose -f docker-compose.yml -f docker-compose.tls.yml up -d
+#
+# The mock LLM serves HTTPS with a throwaway CA, and each app trusts that CA the usual way
+# (SSL_CERT_FILE / REQUESTS_CA_BUNDLE for Python, NODE_EXTRA_CA_CERTS for Node), so OBI has
+# to read the traffic through the TLS library instead of the plain socket.
+x-ca: &ca
+  SSL_CERT_FILE: /certs/ca.pem
+  REQUESTS_CA_BUNDLE: /certs/ca.pem
+  NODE_EXTRA_CA_CERTS: /certs/ca.pem
+
+volumes:
+  certs:
+
+# The apps' published ports (not needed here: the traffic loop uses the compose network) are
+# dropped so two stacks can run side by side.
+services:
+  tls-certs:
+    build:
+      context: ..
+      dockerfile: compose/tls-certs.Dockerfile
+    volumes: [certs:/certs]
+
+  mock-llm:
+    command: ["python", "/mock_llm.py", "--host", "0.0.0.0", "--port", "8080",
+              "--tls-cert", "/certs/server.pem", "--tls-key", "/certs/server.key"]
+    volumes: [certs:/certs:ro]
+    depends_on:
+      tls-certs: {condition: service_completed_successfully}
+
+  cli-test-instrument-pydantic-ai:
+    ports: !reset []
+    environment:
+      <<: *ca
+      ANTHROPIC_BASE_URL: https://mock-llm:8080
+    volumes: [certs:/certs:ro]
+    depends_on:
+      tls-certs: {condition: service_completed_successfully}
+
+  cli-test-instrument-langgraph:
+    ports: !reset []
+    environment:
+      <<: *ca
+      OPENAI_BASE_URL: https://mock-llm:8080/v1
+    volumes: [certs:/certs:ro]
+    depends_on:
+      tls-certs: {condition: service_completed_successfully}
+
+  cli-test-instrument-vercel-ai-sdk:
+    ports: !reset []
+    environment:
+      <<: *ca
+      OPENAI_BASE_URL: https://mock-llm:8080/v1
+    volumes: [certs:/certs:ro]
+    depends_on:
+      tls-certs: {condition: service_completed_successfully}

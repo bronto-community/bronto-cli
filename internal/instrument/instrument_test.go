@@ -130,6 +130,7 @@ func TestRenderHelmGolden(t *testing.T) {
 	b := testBaseline(false)
 	b.OBI.OpenPorts = nil
 	b.OBI.CollectorEndpoint = HelmCollectorEndpoint()
+	b.OBI.Kube, b.OBI.KubeNamespaces = true, []string{"agents", "shop"}
 	files, err := b.RenderHelm()
 	if err != nil {
 		t.Fatal(err)
@@ -141,6 +142,14 @@ func TestRenderHelmGolden(t *testing.T) {
 		}
 		golden(t, "helm/"+f.Path, f.Content)
 	}
+	// --all-namespaces, or no AI workload found: every namespace but the
+	// system ones and bronto's own.
+	b.OBI.KubeNamespaces = nil
+	files, err = b.RenderHelm()
+	if err != nil {
+		t.Fatal(err)
+	}
+	golden(t, "helm/obi-values-all-namespaces.yaml", files[0].Content)
 }
 
 // The collector config must never carry a literal key and must export
@@ -370,11 +379,78 @@ func TestDetectComposeErrors(t *testing.T) {
 }
 
 func fakeKubectl(t *testing.T) Kubectl {
+	return fakeKube(t, kindNodes, "apps/v1\nv1\n")
+}
+
+const kindNodes = `{"items":[{"metadata":{"name":"kind-dev-control-plane","labels":{"kubernetes.io/os":"linux"}}}]}`
+
+// fakeKube answers the detector's read-only kubectl calls: workloads from
+// testdata/cluster.json, then nodes and API versions as given.
+func fakeKube(t *testing.T, nodes, apiVersions string) Kubectl {
 	return func(_ context.Context, args ...string) ([]byte, error) {
-		if !reflect.DeepEqual(args[:3], []string{"--context", "kind-dev", "get"}) {
+		if !reflect.DeepEqual(args[:2], []string{"--context", "kind-dev"}) {
 			t.Errorf("kubectl args = %v", args)
 		}
-		return os.ReadFile("testdata/cluster.json")
+		switch strings.Join(args[2:], " ") {
+		case "get deployments,statefulsets,daemonsets --all-namespaces -o json":
+			return os.ReadFile("testdata/cluster.json")
+		case "get nodes -o json":
+			if nodes == "" {
+				return nil, errors.New("nodes is forbidden")
+			}
+			return []byte(nodes), nil
+		case "api-versions":
+			return []byte(apiVersions), nil
+		}
+		t.Errorf("unexpected kubectl call %v", args)
+		return nil, errors.New("unexpected")
+	}
+}
+
+func TestDetectManagedPlatforms(t *testing.T) {
+	node := func(name, labels string) string {
+		return `{"metadata":{"name":"` + name + `","labels":{` + labels + `}}}`
+	}
+	fargate := `"eks.amazonaws.com/compute-type":"fargate"`
+	cases := []struct {
+		name, nodes, apis string
+		want              string // platform name, "" for none
+		blocks            bool
+		note              string
+	}{
+		{"kind", kindNodes, "apps/v1\nv1\n", "", false, ""},
+		{"autopilot", `{"items":[` + node("gk3-prod-pool-1-a", `"cloud.google.com/gke-nodepool":"pool-1"`) + `,` + node("gk3-prod-pool-2-b", "") + `]}`, "auto.gke.io/v1\nv1\n", PlatformGKEAutopilot, true, ""},
+		{"standard GKE with some Autopilot nodes", `{"items":[` + node("gke-prod-default-1", "") + `,` + node("gk3-prod-pool-2-b", "") + `]}`, "v1\n", PlatformGKEAutopilot, false, "Autopilot-managed nodes"},
+		{"fargate only", `{"items":[` + node("fargate-ip-10-0-1-2.ec2.internal", fargate) + `]}`, "v1\n", PlatformEKSFargate, true, ""},
+		{"EKS mixed", `{"items":[` + node("ip-10-0-1-3.ec2.internal", "") + `,` + node("fargate-ip-10-0-1-2.ec2.internal", fargate) + `]}`, "v1\n", PlatformEKSFargate, false, "Fargate"},
+		{"openshift", kindNodes, "apps/v1\nsecurity.openshift.io/v1\nv1\n", PlatformOpenShift, true, ""},
+		{"nodes forbidden", "", "v1\n", "", false, "Couldn't list the nodes"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			d, err := ClusterDetector{Kubectl: fakeKube(t, c.nodes, c.apis)}.Detect(context.Background(), Target{Kind: KindCluster, Location: "kind-dev"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch {
+			case c.want == "" && d.Platform != nil:
+				t.Fatalf("platform = %+v", d.Platform)
+			case c.want != "" && (d.Platform == nil || d.Platform.Name != c.want || d.Platform.Blocks != c.blocks):
+				t.Fatalf("platform = %+v, want %s blocks=%v", d.Platform, c.want, c.blocks)
+			}
+			if c.note != "" && !strings.Contains(strings.Join(d.Notes, "\n"), c.note) {
+				t.Errorf("notes = %v", d.Notes)
+			}
+			if d.Platform != nil && d.Platform.Blocks {
+				msg, hint := d.Platform.Stop()
+				if msg == "" || !strings.Contains(hint, "bronto setup app") {
+					t.Errorf("stop = %q / %q", msg, hint)
+				}
+				if c.want == PlatformGKEAutopilot && !strings.Contains(hint, AutopilotAllowlistIssue) {
+					t.Errorf("Autopilot hint must link the allowlisting issue: %q", hint)
+				}
+			}
+		})
 	}
 }
 
@@ -588,6 +664,50 @@ func TestPlanCluster(t *testing.T) {
 	if !clusterPlan(t, true).Steps[2].Automated {
 		t.Error("with Install the install steps are automated")
 	}
+	if p.PullRequest != nil {
+		t.Error("no pull request without --pr")
+	}
+}
+
+// OBI covers only the namespaces with AI workloads, unless --all-namespaces.
+func TestPlanClusterScopesOBI(t *testing.T) {
+	d, _ := ClusterDetector{Kubectl: fakeKubectl(t)}.Detect(context.Background(), Target{Kind: KindCluster, Location: "kind-dev"})
+	obi := func(o Options) string {
+		o.Endpoint = testEndpoint
+		p, err := DefaultPlanner{}.Plan(context.Background(), d, o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p.Files[0].Content
+	}
+	scoped := obi(Options{})
+	if !strings.Contains(scoped, "- k8s_namespace: shop\n") || strings.Contains(scoped, "observability") || strings.Contains(scoped, "k8s_namespace: '*'") {
+		t.Errorf("OBI must be scoped to shop:\n%s", scoped)
+	}
+	if all := obi(Options{AllNamespaces: true}); !strings.Contains(all, "k8s_namespace: '*'") || !strings.Contains(all, "kube-system") {
+		t.Errorf("--all-namespaces:\n%s", all)
+	}
+	none := d
+	none.Services = []Service{{Name: "web", Namespace: "shop", Kind: "Deployment"}}
+	p, _ := DefaultPlanner{}.Plan(context.Background(), none, Options{Endpoint: testEndpoint})
+	if !strings.Contains(p.Files[0].Content, "k8s_namespace: '*'") || !strings.Contains(strings.Join(p.Warnings, " "), "every namespace") {
+		t.Errorf("without AI workloads OBI covers every namespace, with a warning: %v", p.Warnings)
+	}
+}
+
+func TestPlanClusterPR(t *testing.T) {
+	d, _ := ClusterDetector{Kubectl: fakeKubectl(t)}.Detect(context.Background(), Target{Kind: KindCluster, Location: "kind-dev"})
+	p := planGolden(t, "cluster-pr", d, Options{PR: true, PRRepo: "acme/gitops", PRPrefix: "clusters/dev"})
+	pr := p.PullRequest
+	if pr == nil || pr.Repo != "acme/gitops" || pr.Branch != "bronto/instrument-cluster-kind-dev" || pr.Title != PRTitle {
+		t.Fatalf("pull request = %+v", pr)
+	}
+	if strings.Join(pr.Files, ",") != "clusters/dev/bronto/obi-values.yaml,clusters/dev/bronto/collector-values.yaml" {
+		t.Errorf("files = %v", pr.Files)
+	}
+	if !strings.Contains(p.Steps[0].Summary, "acme/gitops") {
+		t.Errorf("write step = %+v", p.Steps[0])
+	}
 }
 
 func TestParseTier(t *testing.T) {
@@ -604,5 +724,47 @@ func TestParseTier(t *testing.T) {
 func TestNotImplementedApplier(t *testing.T) {
 	if _, err := (NotImplementedApplier{}).Apply(context.Background(), Plan{}); !errors.Is(err, ErrNotImplemented) {
 		t.Errorf("err = %v", err)
+	}
+}
+
+// --existing on a cluster: amend keeps the cluster's own OBI (no second
+// OBI release, a step to point it at Bronto's collector); replace and add
+// install Bronto's OBI next to it, and the CLI never removes the other.
+func TestPlanClusterExisting(t *testing.T) {
+	d, _ := ClusterDetector{Kubectl: fakeKubectl(t)}.Detect(context.Background(), Target{Kind: KindCluster, Location: "kind-dev"})
+	d.Services = append(d.Services, Service{Name: "beyla", Namespace: "observability", Kind: "DaemonSet",
+		Components: []Component{{Name: "obi", Category: "obi", Evidence: "image grafana/beyla:2"}}})
+	found := FindExisting(d)
+	plan := func(mode ExistingMode) Plan {
+		p, err := DefaultPlanner{}.Plan(context.Background(), d, Options{Tier: TierBaseline, Endpoint: testEndpoint, Install: true, Existing: found, ExistingMode: mode})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	text := func(p Plan) string {
+		var b strings.Builder
+		for _, s := range p.Steps {
+			b.WriteString(s.Summary + " | " + s.Command + "\n")
+		}
+		return b.String() + strings.Join(p.Warnings, "\n")
+	}
+	amend := plan(ExistingAmend)
+	if len(amend.Files) != 1 || amend.Files[0].Path != HelmCollectorValues || len(PlanReleases(amend)) != 1 || PlanReleases(amend)[0].Name != CollectorName {
+		t.Errorf("amend installs only the collector: files %d, releases %v", len(amend.Files), PlanReleases(amend))
+	}
+	if s := text(amend); !strings.Contains(s, "Turn on GenAI capture in the existing OBI observability/beyla") || !strings.Contains(s, HelmCollectorEndpoint()) || strings.Contains(s, OBIChart) {
+		t.Errorf("amend steps:\n%s", s)
+	}
+	replace := plan(ExistingReplace)
+	if len(PlanReleases(replace)) != 2 {
+		t.Errorf("replace installs Bronto's OBI: %v", PlanReleases(replace))
+	}
+	if s := text(replace); !strings.Contains(s, "Remove the existing obi observability/beyla once Bronto's setup sends data") || !strings.Contains(s, "doubles every span") {
+		t.Errorf("replace steps:\n%s", s)
+	}
+	add := plan(ExistingAdd)
+	if s := text(add); len(PlanReleases(add)) != 2 || strings.Contains(s, "Remove the existing") || !strings.Contains(s, "doubles every span") {
+		t.Errorf("add:\n%s", s)
 	}
 }

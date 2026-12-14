@@ -15,6 +15,14 @@
 #       first chat span arrived in the test org. Needs BRONTO_IT_MGMT_KEY and
 #       BRONTO_IT_INGEST_KEY; without them setup runs with --no-wait and (b) is skipped.
 # The run id (the hidden --run-id, CI only) keeps this run's spans apart from other runs'.
+# setup runs with --key-from-env: it uses the existing CI ingestion key and never creates one.
+# MOCK_TLS=1 runs the same checks with the mock LLM served over HTTPS (throwaway CA, trusted by
+# the apps through SSL_CERT_FILE / NODE_EXTRA_CA_CERTS; docker-compose.tls.yml), so OBI has to
+# read the calls through the apps' TLS libraries.
+# REAL_PROVIDER=openai (manual canary, spends a little money; see .github/workflows/
+# setup-instrument-canary.yml) points the LangGraph sample at the real OpenAI API over HTTPS with
+# OPENAI_API_KEY, and checks only that service (docker-compose.real.yml).
+# E2E_WAIT (default 3m) and E2E_LOCAL_TRIES (default 24, 5 s each) lengthen the waits on a slow machine.
 # Always tears the stack down. Region: BRONTO_IT_REGION (default eu).
 set -uo pipefail
 
@@ -26,6 +34,10 @@ run_id="run-$(date -u +%Y%m%d%H%M%S)-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n
 region="${BRONTO_IT_REGION:-eu}"
 rc=0
 compose=()
+if [[ -n "${REAL_PROVIDER:-}" ]]; then
+  [[ "$REAL_PROVIDER" == openai && -n "${OPENAI_API_KEY:-}" ]] || { echo "REAL_PROVIDER supports only openai, with OPENAI_API_KEY set" >&2; exit 2; }
+  services=(cli-test-instrument-langgraph)
+fi
 
 group() { if [[ -n "${GITHUB_ACTIONS:-}" ]]; then echo "::group::$*"; else echo "== $*"; fi; }
 endgroup() { if [[ -n "${GITHUB_ACTIONS:-}" ]]; then echo "::endgroup::"; fi; }
@@ -40,6 +52,9 @@ dump_logs() {
   done
   group "bronto-collector logs"; "${compose[@]}" logs --no-color --tail 200 bronto-collector; endgroup
   group "app logs"; "${compose[@]}" logs --no-color --tail 40 "${services[@]}" mock-llm; endgroup
+  if [[ "${MOCK_TLS:-}" == 1 ]]; then
+    group "OBI TLS lines"; "${compose[@]}" logs --no-color bronto-obi-cli-test-instrument-pydantic-ai bronto-obi-cli-test-instrument-langgraph bronto-obi-cli-test-instrument-vercel-ai-sdk 2>&1 | grep -i "ssl\|tls\|openssl" | head -40; endgroup
+  fi
   if [[ -s "$work/ex/compose/ci-out/traces.jsonl" ]]; then
     echo "collected trace file: $(wc -l <"$work/ex/compose/ci-out/traces.jsonl") lines"
   fi
@@ -87,28 +102,50 @@ if [[ $have_bronto == 1 ]]; then
   [[ -z "${BRONTO_IT_ORG_ID:-}" ]] || export BRONTO_ORG_ID="$BRONTO_IT_ORG_ID"
 fi
 
+# A project of its own, so parallel runs (the CI matrix, two runs on one machine) never stop
+# or replace each other's containers. It wins over the file's `name:`, for setup's docker
+# compose too.
+export COMPOSE_PROJECT_NAME="cli-test-instrument-${run_id}"
+files=(docker-compose.yml)
+if [[ "${MOCK_TLS:-}" == 1 ]]; then
+  echo "TLS variant: the mock LLM serves HTTPS (docker-compose.tls.yml)"
+  files+=(docker-compose.tls.yml)
+fi
+if [[ -n "${REAL_PROVIDER:-}" ]]; then files+=(docker-compose.real.yml); fi
 compose=(docker compose)
+for f in "${files[@]}"; do compose+=(-f "$f"); done
 # Build first, so the wait below isn't spent building.
 group "docker compose build"
 "${compose[@]}" build || { fail "compose build"; exit 1; }
 endgroup
-# Merged by the plain `docker compose up -d` that setup runs (after setup adds the collector).
-cp docker-compose.ci.yml docker-compose.override.yml
+# The collector's CI part (docker-compose.ci.yml) only works once setup has added the collector,
+# hence after the build. setup starts the stack the way the user's own `docker compose up -d`
+# would: the plain run puts the CI part in docker-compose.override.yml, which docker compose
+# merges with the default file by itself; the variants list every file in COMPOSE_FILE, which
+# setup passes on as -f.
+if [[ ${#files[@]} == 1 ]]; then
+  cp docker-compose.ci.yml docker-compose.override.yml
+else
+  COMPOSE_FILE="$(IFS=:; echo "${files[*]}"):docker-compose.ci.yml"
+  export COMPOSE_FILE
+  echo "COMPOSE_FILE=$COMPOSE_FILE"
+fi
+compose=(docker compose)
 
 # Oracle (b): setup itself waits for every app's first GenAI call in Bronto.
 if [[ $have_bronto == 1 ]]; then
   group "bronto setup compose (oracle b: waits for GenAI calls in Bronto)"
-  "$bin" setup compose --yes --tier baseline --run-id "$run_id" --wait 3m
+  "$bin" setup compose --yes --tier baseline --key-from-env --run-id "$run_id" --wait "${E2E_WAIT:-3m}"
   code=$?
   endgroup
   case $code in
     0) echo "oracle (b): PASS" ;;
-    1 | 6) fail "oracle (b): not every service's GenAI calls arrived (exit $code)" ;;
+    6 | 7) fail "oracle (b): not every service's GenAI calls arrived (exit $code)" ;;
     *) fail "setup compose exited $code"; dump_logs; exit 1 ;;
   esac
 else
   group "bronto setup compose"
-  "$bin" setup compose --yes --tier baseline --run-id "$run_id" --no-wait || { fail "setup compose"; dump_logs; exit 1; }
+  "$bin" setup compose --yes --tier baseline --key-from-env --run-id "$run_id" --no-wait || { fail "setup compose"; dump_logs; exit 1; }
   endgroup
   echo "SKIP oracle (b): BRONTO_IT_MGMT_KEY / BRONTO_IT_INGEST_KEY not set; Bronto verification skipped."
 fi
@@ -154,7 +191,7 @@ PY
 
 group "Oracle (a): local trace file"
 ok=0
-for _ in $(seq 24); do
+for _ in $(seq "${E2E_LOCAL_TRIES:-24}"); do
   if check_local >/dev/null 2>&1; then ok=1; break; fi
   sleep 5
 done

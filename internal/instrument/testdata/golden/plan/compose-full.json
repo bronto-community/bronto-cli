@@ -146,7 +146,7 @@
       "kind": "run",
       "tier": "baseline",
       "summary": "Start the stack (bronto setup compose offers to, unless --no-up)",
-      "command": "docker compose -f docker-compose.yml up -d",
+      "command": "docker compose up -d",
       "automated": true
     },
     {

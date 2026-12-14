@@ -17,7 +17,7 @@ import (
 
 // StatusExit ends a command that has already printed its report with a
 // specific exit code, unrendered: bronto setup verify's check mode exits
-// 1 (needs attention) or 2 (no data yet) after printing the report.
+// 7 (needs attention) or 6 (no data yet) after printing the report.
 type StatusExit struct {
 	Code   int
 	Status string

@@ -20,9 +20,9 @@ import (
 // (or JSON) and return at once.
 //
 // Exit codes: 0 when every service arrived, when the user stopped waiting
-// with Ctrl-C (the setup itself is done) or when nothing waited; 1 when
-// some services arrived and others didn't before --wait ran out; 6 when
-// none did (as bronto setup verify).
+// with Ctrl-C (the setup itself is done) or when nothing waited; 7 (needs
+// attention) when some services arrived and others didn't before --wait
+// ran out; 6 when none did (as bronto setup verify).
 
 // defaultSetupWait is how long setup waits on a terminal.
 const defaultSetupWait = 10 * time.Minute

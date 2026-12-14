@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -40,6 +41,7 @@ func (DefaultPlanner) Plan(_ context.Context, d Detection, o Options) (Plan, err
 	p := Plan{
 		SchemaVersion: SchemaVersion, RunID: o.RunID, Target: d.Target, CaptureContent: o.CaptureContent,
 		PR: o.PR, Detection: d, Steps: []Step{}, Files: []FileChange{},
+		Existing: o.Existing, ExistingMode: o.ExistingMode,
 	}
 	var err error
 	switch d.Target.Kind {
@@ -55,6 +57,7 @@ func (DefaultPlanner) Plan(_ context.Context, d Detection, o Options) (Plan, err
 	if err != nil {
 		return Plan{}, err
 	}
+	existingSteps(&p, o.Existing, o.ExistingMode)
 	if o.CaptureContent {
 		p.Warnings = append(p.Warnings, "Message content (prompts, completions, tool arguments) will be sent to Bronto. It can hold personal or secret data.")
 	} else {
@@ -273,6 +276,9 @@ func fullTierServices(d Detection) []Service {
 }
 
 func baselineWarnings(p *Plan, d Detection) {
+	if p.ExistingMode != "" {
+		return // the mode's steps and warnings say what happens to them
+	}
 	for _, s := range d.Services {
 		if IsOBIService(s.Name) || s.Name == CollectorName {
 			continue // ours, from an earlier run: replaced
@@ -323,13 +329,23 @@ func planCompose(p *Plan, d Detection, o Options) error {
 		watched = append(watched, name)
 	}
 	sort.Strings(watched[len(picked):])
-	if o.SharedOBI {
+	// --existing amend keeps a foreign OBI (it gets a step to send to the
+	// collector) instead of adding a second one; replace takes it out.
+	foreignOBI := foreignServices(o.Existing, ExistingOBI)
+	if o.ExistingMode == ExistingReplace {
+		b.Remove = foreignOBI
+	}
+	switch {
+	case o.ExistingMode == ExistingAmend && len(foreignOBI) > 0:
+		obiSummary = "add " + CollectorName + " (the existing OBI " + strings.Join(foreignOBI, ", ") + " is kept and sends to it)"
+		cfgSummary = "OBI configuration (GenAI capture on), for reference: the existing OBI is kept"
+	case o.SharedOBI:
 		b.Shared = true
 		b.OBI.Containers = composeContainers(d)
 		obiSummary = "add " + OBIName + " (privileged, host PID namespace, mounts the Docker socket) and " + CollectorName
 		cfgSummary = "OBI configuration (GenAI capture on): the containers of " + strings.Join(serviceNames(d), ", ")
 		p.Warnings = append(p.Warnings, "--shared-obi: "+OBIName+" mounts the Docker socket (/var/run/docker.sock), which gives it full control of Docker on this host, and runs privileged in the host's PID namespace. Without --shared-obi each service gets its own OBI sidecar that needs neither.")
-	} else {
+	default:
 		sidecars, all := composeSidecars(d, skip)
 		b.Sidecars = sidecars
 		names := make([]string, 0, len(sidecars))
@@ -357,6 +373,9 @@ func planCompose(p *Plan, d Detection, o Options) error {
 				}
 			}
 		}
+	}
+	if len(b.Remove) > 0 {
+		obiSummary += "; remove " + strings.Join(b.Remove, ", ") + " (--existing replace)"
 	}
 	composeFile := filepath.Base(d.Target.Location)
 	files, err := b.RenderCompose(composeFile, d.Source)
@@ -402,7 +421,7 @@ func planCompose(p *Plan, d Detection, o Options) error {
 			}
 		}
 	}
-	up := ShellJoin(ComposeUpArgs(composeFile, o.ComposeDefaultFile))
+	up := ShellJoin(ComposeUpArgs(o.ComposeFiles))
 	if o.RunID != "" {
 		p.Steps = append(p.Steps, Step{
 			Kind: StepRun, Tier: TierBaseline, Command: RunIDEnv + "=" + o.RunID + " " + up, Env: []EnvVar{{RunIDEnv, o.RunID}}, Automated: true,
@@ -421,15 +440,28 @@ func planCompose(p *Plan, d Detection, o Options) error {
 	return nil
 }
 
-// ComposeUpArgs starts a compose stack from its directory. When the file
-// is the one docker compose picks there by default, it is left implicit,
-// so the user's override file (docker-compose.override.yml) applies too,
-// as with their own docker compose up.
-func ComposeUpArgs(composeFile string, isDefault bool) []string {
-	if isDefault {
-		return []string{"docker", "compose", "up", "-d"}
+// foreignServices are the names of what was found of kind that an
+// earlier bronto setup didn't add.
+func foreignServices(found []Existing, kind ExistingKind) []string {
+	var out []string
+	for _, e := range found {
+		if e.Kind == kind && !e.Ours {
+			out = append(out, e.Name)
+		}
 	}
-	return []string{"docker", "compose", "-f", composeFile, "up", "-d"}
+	return out
+}
+
+// ComposeUpArgs starts a compose stack from its directory, with -f for
+// each of files. Without files docker compose picks them as for the
+// user's own docker compose up: the default file and its override
+// (docker-compose.override.yml), or COMPOSE_FILE.
+func ComposeUpArgs(files []string) []string {
+	argv := []string{"docker", "compose"}
+	for _, f := range files {
+		argv = append(argv, "-f", f)
+	}
+	return append(argv, "up", "-d")
 }
 
 func planCluster(p *Plan, d Detection, o Options) error {
@@ -439,9 +471,38 @@ func planCluster(p *Plan, d Detection, o Options) error {
 	}
 	p.Export = NewExport(o.Endpoint, "", o.ServiceNamespace, o.RunID, o.CaptureContent)
 	b := NewBaseline(p.Export, nil, HelmCollectorEndpoint())
+	b.OBI.Kube = true
+	var watched []string
+	for _, s := range d.Services {
+		if s.instrumentable() && s.aiService() {
+			watched = append(watched, s.Name)
+			if !contains(b.OBI.KubeNamespaces, s.Namespace) {
+				b.OBI.KubeNamespaces = append(b.OBI.KubeNamespaces, s.Namespace)
+			}
+		}
+	}
+	sort.Strings(b.OBI.KubeNamespaces)
+	switch {
+	case o.AllNamespaces:
+		b.OBI.KubeNamespaces = nil
+	case len(b.OBI.KubeNamespaces) == 0:
+		p.Warnings = append(p.Warnings, "No workload with an LLM client was found, so OBI instruments every namespace except the system ones. Rerun once the AI workloads are deployed to scope it to their namespaces.")
+	}
 	files, err := b.RenderHelm()
 	if err != nil {
 		return err
+	}
+	// --existing amend keeps the cluster's own OBI (it gets a step to turn
+	// on GenAI capture and send to the collector) instead of installing a
+	// second one. replace and add install Bronto's next to it: the CLI never
+	// removes someone else's workloads from a cluster.
+	foreignOBI := foreignServices(o.Existing, ExistingOBI)
+	keepOBI := o.ExistingMode == ExistingAmend && len(foreignOBI) > 0
+	if keepOBI {
+		files = slices.DeleteFunc(files, func(f RenderedFile) bool { return f.Path == HelmOBIValues })
+	}
+	if o.ExistingMode == ExistingReplace && len(foreignOBI) > 0 {
+		p.Warnings = append(p.Warnings, "--existing replace: until you remove "+strings.Join(foreignOBI, ", ")+" (see the steps), it and Bronto's OBI both instrument the same processes, which doubles every span.")
 	}
 	var paths []string
 	for _, f := range files {
@@ -454,12 +515,20 @@ func planCluster(p *Plan, d Detection, o Options) error {
 	baselineWarnings(p, d)
 	kctx := d.Target.Location
 	write := "Write the Helm values for OBI and the collector (into --out; in a git repository, as a commit on a new local branch with a pull request description)"
+	if o.PRRepo != "" {
+		pr := &PullRequestPlan{Repo: o.PRRepo, Branch: PRBranch(kctx), Title: PRTitle, Prefix: o.PRPrefix}
+		for _, path := range paths {
+			pr.Files = append(pr.Files, pathInRepo(o.PRPrefix, path))
+		}
+		p.PullRequest = pr
+		write = "Commit the Helm values for OBI and the collector to branch " + pr.Branch + " of " + pr.Repo + " and open a pull request (or update the open one)"
+	}
 	p.Steps = append(p.Steps,
 		Step{Kind: StepWriteFile, Tier: TierBaseline, Files: paths, Automated: true, Summary: write},
 		Step{Kind: StepRun, Tier: TierBaseline, Command: SecretCommand(kctx), Automated: o.Install,
 			Summary: "Store the ingestion key as secret " + HelmNamespace + "/" + HelmSecretName},
 	)
-	for _, r := range HelmReleases() {
+	for _, r := range PlanReleases(*p) {
 		p.Steps = append(p.Steps, Step{Kind: StepRun, Tier: TierBaseline, Command: ShellJoin(HelmInstallArgs(r, kctx, r.Values)), Automated: o.Install,
 			Summary: "Install " + r.Name + " (chart " + r.Chart + " " + r.Version + "), or merge the values into the GitOps repository that defines the cluster"})
 	}
@@ -468,12 +537,6 @@ func planCluster(p *Plan, d Detection, o Options) error {
 			Summary: "Tag telemetry with the run id for the verify run"})
 	}
 	p.Steps = append(p.Steps, Step{Kind: StepRun, Tier: TierBaseline, Summary: "Use the apps: make requests that reach an LLM, after OBI has started on the node"})
-	var watched []string
-	for _, s := range d.Services {
-		if s.instrumentable() && s.aiService() {
-			watched = append(watched, s.Name)
-		}
-	}
 	p.Verify = VerifyExpectations{Services: watched, RunID: o.RunID, Expect: []string{"traces", "genai"}, Spans: genAISpans(false)}
 	p.Verify.Command = verifyCommand(p.Verify)
 	p.Steps = append(p.Steps, Step{Kind: StepVerify, Tier: TierBaseline, Command: p.Verify.Command, Automated: true, Summary: "Wait for GenAI spans in Bronto"})
@@ -481,4 +544,12 @@ func planCluster(p *Plan, d Detection, o Options) error {
 		p.Steps = append(p.Steps, Step{Kind: StepRun, Tier: TierBaseline, Command: ShellJoin(SetRunIDArgs(kctx, "")), Summary: "Stop tagging telemetry with the run id"})
 	}
 	return nil
+}
+
+// pathInRepo is a plan file's path in the pull request's repository.
+func pathInRepo(prefix, path string) string {
+	if prefix == "" || prefix == "." {
+		return path
+	}
+	return strings.TrimSuffix(filepath.ToSlash(prefix), "/") + "/" + path
 }

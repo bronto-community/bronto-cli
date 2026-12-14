@@ -16,17 +16,18 @@ icon: "octagon-alert"
 | `4` | not found | no |
 | `5` | rate limited or timed out | yes for reads and rate limits; after a timed-out write, check whether it landed first |
 | `6` | `bronto setup verify` (check mode), or `bronto setup app`/`compose`/`cluster` waiting with `--wait`: no data has arrived yet | yes, after a wait |
+| `7` | `bronto setup verify` (check mode), or `bronto setup app`/`compose`/`cluster` waiting with `--wait`: needs attention (a check failed, or only some services sent data) | no, follow each check's fix |
 | `130` | interrupted by Ctrl-C or SIGTERM | |
 
 Long-running commands such as `bronto tail` and `bronto send` also exit `130` when you stop
 them. If `send` can't deliver its last batch after the interrupt, it reports that error
 and exits with its code instead.
 
-`bronto setup verify` without an agent exits `1` when a check needs attention and `6` when no
+`bronto setup verify` without an agent exits `7` when a check needs attention and `6` when no
 data has arrived yet, after printing its report, with no error envelope. `bronto setup app`,
-`compose` and `cluster` do the same after waiting for GenAI calls: `1` when only some services
-sent one, `6` when none did. Stopping that wait with Ctrl-C exits `0`, since the setup is done. `6` is used by no other
-command, so it never collides with a usage error (`2`, with an envelope on stderr).
+`compose` and `cluster` do the same after waiting for GenAI calls: `7` when only some services
+sent one, `6` when none did. Stopping that wait with Ctrl-C exits `0`, since the setup is done. `6` and `7` are used by no other
+command, so they never collide with a usage error (`2`, with an envelope on stderr) or an unexpected one (`1`).
 
 When `bronto` runs an [exec plugin](/cli/extend/plugins), the plugin's own exit code passes
 through unchanged.
@@ -78,7 +79,7 @@ Every code `bronto` emits is listed below. Scripts should match on `code`.
 | Code | Exit | When |
 | --- | --- | --- |
 | `auth_invalid_key` | 3 | the API rejected the key (HTTP 401) |
-| `auth_key_unavailable` | 3 | `bronto setup` couldn't use or create an ingestion key: an existing key of the same name isn't ingestion-only with an expiry, or the API returned something unexpected |
+| `auth_key_unavailable` | 3 | `bronto setup` couldn't use or create an ingestion key: an existing key of the same name isn't ingestion-only with an expiry, or the API returned something unexpected (no key or id, or an expiry it wasn't asked for) |
 | `auth_insufficient_role` | 3 | the key lacks permission (HTTP 403), often an ingestion-only key |
 | `auth_missing_key` | 3 | no key from flag, environment, or keychain |
 | `auth_status_not_ok` | 3 | `bronto auth status` found no usable key, or the API rejected it (401 or 403). Network and server failures keep their own code |
@@ -131,7 +132,9 @@ Every code `bronto` emits is listed below. Scripts should match on `code`.
 | `usage_invalid_tag` | 2 | a `bronto send --tag` isn't `key=value` with a non-empty key |
 | `usage_missing_message` | 2 | an event sent with `bronto send` has no `message` field |
 | `usage_missing_question` | 2 | `bronto ask` got an empty question |
-| `usage_missing_ingest_key` | 2 | `bronto setup cluster --apply` or `setup app --agent claude` without `BRONTO_INGEST_KEY` set: the collector's secret or the smoke run needs an ingestion key |
+| `usage_missing_ingest_key` | 2 | `bronto setup compose` or `cluster` with `--key-from-env`, or `setup app --agent claude`, without `BRONTO_INGEST_KEY` set: the collector or the smoke run needs an ingestion key |
+| `usage_existing_setup` | 2 | `bronto setup app --agent`, `compose` or `cluster` found telemetry already set up (a collector, OBI, the OpenTelemetry Operator, an OpenTelemetry SDK, or an earlier bronto setup this machine has no record of) and changed nothing: pass `--existing amend`, `replace` or `add` |
+| `usage_missing_github_token` | 2 | `bronto setup cluster --pr` found no GitHub token: set `GH_TOKEN` or `GITHUB_TOKEN` (contents and pull requests write on the repository), or sign in with `gh auth login` |
 | `usage_key_required` | 2 | `bronto auth login` without a terminal or `--key-stdin` |
 | `usage_repl_requires_tty` | 2 | `bronto repl` with piped input or output |
 | `config_ask_not_configured` | 2 | `bronto ask` without `ask_url` |
@@ -139,7 +142,7 @@ Every code `bronto` emits is listed below. Scripts should match on `code`.
 | `config_invalid_timeout`, `config_invalid_max_retries` | 2 | `timeout` isn't a positive whole number of seconds, or `max_retries` isn't a whole number of 0 or more |
 | `config_invalid_url` | 2 | a URL setting isn't an `http` or `https` URL, or `base_url` has a query string or fragment |
 | `config_parse_error` | 2 | existing or proposed config content does not parse (TOML or JSON) |
-| `config_changed` | 2 | a file changed after its plan was prepared; rerun to review a fresh plan |
+| `config_changed` | 2 | a file changed after its plan was prepared; rerun to review a fresh plan. For `bronto setup app`/`compose`/`cluster --undo`: something setup added changed since, so `--undo` changed nothing; `--force` undoes it all the same |
 | `config_conflict` | 2 | `bronto setup` found telemetry settings in a file that takes precedence over the one it writes, sending elsewhere; remove them there first |
 | `config_invalid_plan` | 2 | a change plan has an invalid action or targets a non-regular file |
 | `config_io_error` | 2 | a planned config file or backup could not be read or written |
@@ -161,7 +164,9 @@ Every code `bronto` emits is listed below. Scripts should match on `code`.
 | `telemetry_misrouted` | 1 | `bronto setup verify`: the test record landed in a different collection than the agent's |
 | `instrument_detect_failed` | 1 | `bronto setup app`, `compose` or `cluster` couldn't read the target: an invalid compose file, or `kubectl` missing or failing |
 | `instrument_plan_failed` | 1 | `bronto setup app`, `compose` or `cluster` couldn't build a plan from what it found |
-| `instrument_apply_failed` | 1 | `bronto setup compose` or `cluster` couldn't carry out the plan: a file couldn't be written, or `git`, `kubectl`, `helm` or `docker compose up` failed. What was already done is listed on stderr; applying again replaces it |
+| `instrument_cluster_unsupported` | 1 | `bronto setup cluster` found GKE Autopilot, EKS Fargate or OpenShift, where OBI's privileged DaemonSet can't run; the hint says what to do instead (code instrumentation with `bronto setup app`) |
+| `instrument_apply_failed` | 1 | `bronto setup compose` or `cluster` couldn't carry out the plan: a file couldn't be written, `git`, `kubectl`, `helm` or `docker compose up` failed, or the GitHub API refused the `--pr` pull request. What was already done is listed on stderr; applying again replaces it |
+| `instrument_undo_failed` | 1 | `bronto setup app`, `compose` or `cluster --undo` couldn't undo everything (a command failed, or a key couldn't be revoked); what was undone is listed on stderr, and rerunning `--undo` retries the rest |
 | `instrument_agent_failed` | 1 | `bronto setup app --agent claude`: the coding agent could not be started, ended without a result, was denied file edits, or changed no files |
 | `api_unexpected_response` | 1 | the API answered with a body the command can't read |
 | `query_unknown_field` | 1 | `bronto query check --strict` found unknown fields |

@@ -1,0 +1,120 @@
+---
+title: "Instrument AI workloads"
+description: "Make an AI application, a Docker Compose stack or a Kubernetes cluster send its LLM, tool and agent calls to Bronto with the bronto CLI, then check that the first calls arrived."
+icon: "sparkles"
+---
+
+`bronto setup app`, `bronto setup compose` and `bronto setup cluster` make an AI workload send traces, metrics and logs to Bronto, then wait for its first GenAI call to arrive. They show a plan and ask before changing anything.
+
+```sh
+bronto setup app                  # a directory: the code changes for you or your coding agent
+bronto setup compose              # a compose file: adds OBI and a collector, starts the stack
+bronto setup cluster kind-dev     # a Kubernetes cluster: Helm values for OBI and a collector
+```
+
+Each command takes `--dry-run` to show the plan and stop. `--json` prints it as JSON.
+
+## What happens
+
+Two ways to get telemetry, picked with `--tier`:
+
+- **Baseline (zero code).** [OBI](https://opentelemetry.io/docs/zero-code/obi/), OpenTelemetry eBPF Instrumentation, watches your processes from the kernel. It sees every call to an LLM provider, tool or MCP server over HTTP, including model, tokens and timing, and sends them through an OpenTelemetry Collector to Bronto. Nothing in your code changes. It is the default for compose stacks and clusters.
+- **Full (code changes).** A coding agent instruments the code by following the framework's playbook, so one agent run becomes one trace with its steps. It is the default for a directory with an agent framework or an LLM client. `bronto setup app` prints the steps (or `--dry-run --json` for the plan); `--agent claude` has Claude Code make them.
+
+What each command does:
+
+| Command | Changes | After applying |
+| --- | --- | --- |
+| `setup app` | Code, by you or your agent | Runs your smoke command once with Bronto export (`--agent claude`) |
+| `setup compose` | Adds an OBI sidecar per service and a collector to your compose file | Offers `docker compose up -d` |
+| `setup cluster` | Writes Helm values (a local git branch when `--out` is in a repository, or a GitHub pull request with `--pr`); `--apply` also installs OBI and a collector with `helm` | Waits for the workloads' calls |
+
+## The ingestion key
+
+The collector sends with an ingestion-only key, never the CLI's own key:
+
+- **compose** creates a key named `bronto-ingest-compose-<project>` when it applies, stores it in `.env` next to the compose file and, in a git repository, adds `.env` to `.gitignore`. A `BRONTO_INGEST_KEY` already in `.env` is kept and no key is created. The compose file only refers to `BRONTO_INGEST_KEY`.
+- **cluster** creates `bronto-ingest-cluster-<context>` only with `--apply`, and stores it as the Kubernetes secret `bronto/bronto-ingest`. Without `--apply` no key is created: the pull request or the values say how to create the secret.
+
+New keys don't expire; `--key-ttl 90d` gives one a lifetime. A rerun reuses the stored key. `--rotate-key` creates a new one, restarts the collector on it, and only then revokes the old one. `--key-from-env` uses the key in your `BRONTO_INGEST_KEY` instead and creates and stores nothing. The plan's `key` says which of these happens; it never contains the secret.
+
+## Telemetry that is already there
+
+Before changing anything, setup looks for telemetry already at the target: an OpenTelemetry Collector, OBI or Beyla, the OpenTelemetry Operator, OpenTelemetry SDK packages in the code, or an earlier bronto setup this machine has no record of. When it finds one, it stops. In a terminal it asks how to proceed; with `--yes` it exits with code `2` (`usage_existing_setup`) and changes nothing. Say how with `--existing`:
+
+| `--existing` | A foreign OBI | A foreign collector, Operator or SDK |
+| --- | --- | --- |
+| `amend` | Kept, with a step to turn on GenAI capture and send to Bronto's collector. No second OBI is added. | Kept, with a step to add Bronto's exporter next to the existing ones |
+| `replace` | compose: removed from the compose file. cluster: Bronto's OBI is installed and a step says to remove the other one; until then spans are doubled | A step to remove it once Bronto's data arrives (an SDK: to replace its exporter setup with Bronto's). The CLI never removes it |
+| `add` | Both run; the plan warns that spans are doubled | Left as it is |
+
+An earlier bronto setup is updated in place in every mode, and a rerun of a setup this machine recorded doesn't ask. `--dry-run` never stops: the plan lists what it found under `existing`.
+
+## Undo
+
+```sh
+bronto setup compose --undo
+bronto setup cluster kind-dev --undo --dry-run
+```
+
+`--undo` removes exactly what setup added to that target, as this machine recorded it in `last-setup.json`: it stops the containers or uninstalls the Helm releases, deletes the files it created, restores the files it changed (`replace` included), takes out the lines it added to `.env` and `.gitignore`, deletes its branch, secret and namespace, and revokes only the keys it created. It shows the steps and asks first (`--yes` in scripts). When something changed since setup, it stops unless you pass `--force`.
+
+## Open a pull request (cluster)
+
+For a cluster managed through GitOps, let `setup cluster` open the pull request:
+
+```sh
+bronto setup cluster prod --out ~/src/gitops/clusters/prod --pr --yes
+bronto setup cluster prod --pr=acme/gitops --dry-run
+```
+
+`--pr` alone uses the GitHub origin of the clone `--out` is in; `--pr=owner/repo` names the repository (always with `=`). The CLI commits the Helm values through the GitHub API on branch `bronto/instrument-cluster-<context>` and opens a pull request; nothing is pushed from your machine and your working tree stays untouched. Running it again updates the same branch and pull request. The token comes from `GH_TOKEN`, `GITHUB_TOKEN` or `gh auth token`, and needs write access to the repository's contents and pull requests.
+
+OBI then instruments only the namespaces where setup found workloads that use an LLM; `--all-namespaces` widens that to every namespace except the system ones.
+
+## Wait for the first call
+
+After applying, in a terminal, the CLI waits for each service's first GenAI call and prints it as it arrives. Use your application while it waits:
+
+```text
+Waiting for GenAI calls… use your app (Ctrl-C to stop; check later with `bronto setup verify`)
+  ✓ support-agent   chat claude-sonnet-5-5   812 tokens  1.2 s
+Data is in Bronto → https://app.eu.bronto.io/org/…
+```
+
+`--wait 5m` changes how long it waits (10 minutes by default), `--no-wait` skips it. In scripts and with `-o json` it waits only with `--wait`. The exit code is `0` when every service arrived, `7` when only some did and `6` when none did. Ctrl-C stops waiting; the setup itself is done.
+
+## Verify
+
+```sh
+bronto setup verify
+bronto setup verify --service support-agent --since 1h
+```
+
+Without flags it checks the services the last `setup` instrumented. It checks for `chat`, `invoke_agent` and `execute_tool` spans, the model and token usage, prints a fix hint for each failed check, and uses the same exit codes as the wait. `--wait` polls until data arrives.
+
+## Message content
+
+Prompts, completions and tool arguments are not sent unless you opt in with `--capture-content`. Without it, you get the shape of each call (model, tokens, latency, tool names) and not what was said.
+
+## What OBI needs
+
+- **Linux kernel 5.8 or newer with BTF** (`/sys/kernel/btf/vmlinux` exists). Most current distributions have both. Docker Desktop works: its Linux VM qualifies, so you can try the compose path on a Mac or Windows laptop. Running containers on a Linux host, kind and most self-managed Kubernetes clusters work too.
+- **Privileges.** eBPF needs them. In compose, each OBI sidecar runs privileged inside its service's process and network namespace, with no Docker socket. `--shared-obi` runs one OBI for every container instead; that one runs privileged in the host's PID namespace and mounts the Docker socket, which gives it full control of Docker, so use it only when you accept that. In Kubernetes, OBI is a privileged DaemonSet. The plan states this before you apply it.
+- **HTTPS.** OBI reads calls to HTTPS providers through the application's TLS library, so the application does not need to change how it connects.
+
+## Troubleshooting
+
+**`/sys/kernel/btf/vmlinux` is missing, or the kernel is older than 5.8.** OBI can't start. Use a newer kernel or a distribution image with BTF, or use the code tier (`bronto setup app`), which needs neither.
+
+**On macOS or Windows.** Containers run in a Linux VM, and OBI works inside it with Docker Desktop. Running a process directly on macOS or Windows is not covered by the baseline tier; use `bronto setup app` for code you run natively.
+
+**Managed clusters that don't allow privileged workloads.** GKE Autopilot, EKS Fargate and OpenShift (by default) don't let a DaemonSet run privileged or see other pods' processes, so OBI can't be installed. `setup cluster` detects them and stops with `instrument_cluster_unsupported`. Use the code tier for those workloads: `bronto setup app`, in each application's repository.
+
+**The wait times out.** Setup finished but no GenAI call arrived. Call your application, then run `bronto setup verify --wait`. Check that the application calls a provider the plan lists, and that the collector has a valid key (a wrong or revoked key shows as a 401 in the collector's logs; `--rotate-key` replaces it).
+
+**A call is missing, but others arrive.** OBI recognises a provider call from the request and the provider's response headers. A gateway or self-hosted server that doesn't send the provider's usual headers may not be recognised; the code tier covers it.
+
+For the other flags that change what `setup` does, run `bronto setup <app|compose|cluster> --help`, or see the [command reference](/cli/reference/commands/setup).
+
+Learn more about [Bronto](https://docs.bronto.io).

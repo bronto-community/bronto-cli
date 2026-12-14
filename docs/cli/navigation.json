@@ -24,6 +24,7 @@
         "cli/guides/exports",
         "cli/guides/scripting",
         "cli/guides/agent-onboarding",
+        "cli/guides/instrument-ai-workloads",
         "cli/guides/ci-cd"
       ]
     },

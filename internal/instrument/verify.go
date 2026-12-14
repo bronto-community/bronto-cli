@@ -13,14 +13,19 @@ type Health string
 
 const (
 	Healthy        Health = "healthy"         // exit 0
-	NeedsAttention Health = "needs_attention" // exit 1
+	NeedsAttention Health = "needs_attention" // exit 7
 	NoData         Health = "no_data"         // exit 6
 )
 
-// ExitNoData is verify's exit code while no data has arrived yet. Not 2:
-// that is the CLI-wide usage error, and 3 to 5 are taken too (auth, not
-// found, rate limited); see docs/cli/reference/exit-codes.mdx.
-const ExitNoData = 6
+// ExitNoData is verify's exit code while no data has arrived yet, and
+// ExitNeedsAttention its code when some checks or services failed. Not 1
+// (unexpected errors) or 2 (the CLI-wide usage error), and 3 to 5 are
+// taken too (auth, not found, rate limited); see
+// docs/cli/reference/exit-codes.mdx.
+const (
+	ExitNoData         = 6
+	ExitNeedsAttention = 7
+)
 
 // ExitCode maps a health to the process exit code bronto setup verify
 // uses in check mode.
@@ -31,7 +36,7 @@ func (h Health) ExitCode() int {
 	case NoData:
 		return ExitNoData
 	}
-	return 1
+	return ExitNeedsAttention
 }
 
 // Querier reads telemetry in Bronto. The cli package implements it over

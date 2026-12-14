@@ -211,7 +211,7 @@ func TestRunChecksNeedsAttention(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.Status != NeedsAttention || r.ExitCode != 1 {
+	if r.Status != NeedsAttention || r.ExitCode != 7 {
 		t.Fatalf("status = %s", r.Status)
 	}
 	failed := map[string]bool{}
@@ -279,7 +279,7 @@ func TestRunChecksQueryError(t *testing.T) {
 }
 
 func TestHealthExitCodes(t *testing.T) {
-	if Healthy.ExitCode() != 0 || NeedsAttention.ExitCode() != 1 || NoData.ExitCode() != 6 {
+	if Healthy.ExitCode() != 0 || NeedsAttention.ExitCode() != 7 || NoData.ExitCode() != 6 {
 		t.Error("exit codes")
 	}
 }

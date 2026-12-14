@@ -823,5 +823,113 @@ func (c ClusterDetector) Detect(ctx context.Context, t Target) (Detection, error
 		}
 		return a.Name < b.Name
 	})
+	c.detectPlatform(ctx, t, &d)
 	return d, nil
+}
+
+// Managed platforms where OBI's privileged DaemonSet can't run.
+const (
+	PlatformGKEAutopilot = "gke-autopilot"
+	PlatformEKSFargate   = "eks-fargate"
+	PlatformOpenShift    = "openshift"
+)
+
+// Signals, all read-only (kubectl get nodes, kubectl api-versions):
+//   - GKE Autopilot: Autopilot manages nodes named gk3-*
+//     (https://cloud.google.com/kubernetes-engine/docs/how-to/autopilot-classes-standard-clusters),
+//     and blocks privileged containers and host namespaces unless a
+//     workload is allowlisted
+//     (https://cloud.google.com/kubernetes-engine/docs/concepts/autopilot-security).
+//   - EKS Fargate: Fargate nodes carry eks.amazonaws.com/compute-type=fargate
+//     (and are named fargate-*); DaemonSets and privileged containers
+//     aren't supported on Fargate
+//     (https://docs.aws.amazon.com/eks/latest/userguide/fargate.html).
+//   - OpenShift: the security.openshift.io API group (SecurityContextConstraints,
+//     https://docs.redhat.com/en/documentation/openshift_container_platform/4.22/html/security_apis/securitycontextconstraints-security-openshift-io-v1):
+//     a privileged pod needs the privileged SCC granted to its service account.
+const (
+	fargateLabel        = "eks.amazonaws.com/compute-type"
+	autopilotNodePrefix = "gk3-"
+	openShiftAPIGroup   = "security.openshift.io/"
+)
+
+type nodeList struct {
+	Items []struct {
+		Metadata struct {
+			Name   string            `json:"name"`
+			Labels map[string]string `json:"labels"`
+		} `json:"metadata"`
+	} `json:"items"`
+}
+
+// detectPlatform looks for managed platforms that block a privileged
+// DaemonSet. A user who can't list nodes or API groups gets a note, not an
+// error: the plan still works on an ordinary cluster.
+func (c ClusterDetector) detectPlatform(ctx context.Context, t Target, d *Detection) {
+	kubectl := func(args ...string) ([]byte, error) {
+		if t.Location != "" {
+			args = append([]string{"--context", t.Location}, args...)
+		}
+		return c.Kubectl(ctx, args...)
+	}
+	if out, err := kubectl("api-versions"); err == nil {
+		for _, line := range strings.Split(string(out), "\n") {
+			if strings.HasPrefix(strings.TrimSpace(line), openShiftAPIGroup) {
+				d.Platform = &Platform{Name: PlatformOpenShift, Evidence: "API group " + strings.TrimSpace(line), Blocks: true}
+				return
+			}
+		}
+	}
+	out, err := kubectl("get", "nodes", "-o", "json")
+	if err != nil {
+		d.Notes = append(d.Notes, "Couldn't list the nodes, so managed platforms that block privileged pods (GKE Autopilot, EKS Fargate) weren't checked.")
+		return
+	}
+	var nodes nodeList
+	if json.Unmarshal(out, &nodes) != nil || len(nodes.Items) == 0 {
+		return
+	}
+	var fargate, autopilot []string
+	for _, n := range nodes.Items {
+		switch {
+		case n.Metadata.Labels[fargateLabel] == "fargate" || strings.HasPrefix(n.Metadata.Name, "fargate-"):
+			fargate = append(fargate, n.Metadata.Name)
+		case strings.HasPrefix(n.Metadata.Name, autopilotNodePrefix):
+			autopilot = append(autopilot, n.Metadata.Name)
+		}
+	}
+	all := len(nodes.Items)
+	switch {
+	case len(fargate) == all:
+		d.Platform = &Platform{Name: PlatformEKSFargate, Evidence: "every node has " + fargateLabel + "=fargate", Blocks: true}
+	case len(autopilot) == all:
+		d.Platform = &Platform{Name: PlatformGKEAutopilot, Evidence: "every node is managed by Autopilot (" + autopilotNodePrefix + "*)", Blocks: true}
+	case len(fargate) > 0:
+		d.Platform = &Platform{Name: PlatformEKSFargate, Evidence: fmt.Sprintf("%d of %d nodes have %s=fargate", len(fargate), all, fargateLabel)}
+		d.Notes = append(d.Notes, "Pods on EKS Fargate nodes run no DaemonSets, so OBI won't see workloads scheduled there (Fargate profiles); move them to EC2 nodes or instrument them in code (bronto setup app).")
+	case len(autopilot) > 0:
+		d.Platform = &Platform{Name: PlatformGKEAutopilot, Evidence: fmt.Sprintf("%d of %d nodes are managed by Autopilot (%s*)", len(autopilot), all, autopilotNodePrefix)}
+		d.Notes = append(d.Notes, "Autopilot-managed nodes (gk3-*) don't run privileged pods, so OBI won't see workloads scheduled there; instrument them in code (bronto setup app).")
+	}
+}
+
+// AutopilotAllowlistIssue tracks getting OBI allowlisted for GKE Autopilot.
+const AutopilotAllowlistIssue = "https://github.com/open-telemetry/community/issues/3083"
+
+// Stop is why setup cluster can't install OBI on a blocking platform, and
+// the way out.
+func (p Platform) Stop() (msg, hint string) {
+	app := "Instrument the agent services in code instead (the full tier, OpenTelemetry SDK): run bronto setup app on each service's repository."
+	switch p.Name {
+	case PlatformGKEAutopilot:
+		return "GKE Autopilot doesn't run privileged pods or pods in the host's namespaces unless they are allowlisted, so OBI's DaemonSet can't run here (" + p.Evidence + ")",
+			app + " Allowlisting OBI for Autopilot is being pursued: " + AutopilotAllowlistIssue + "."
+	case PlatformEKSFargate:
+		return "EKS Fargate runs no DaemonSets and no privileged containers, so OBI can't run here (" + p.Evidence + ")",
+			app + " Or run the agent services on EC2 nodes (a managed node group) and rerun bronto setup cluster."
+	case PlatformOpenShift:
+		return "OpenShift admits OBI's privileged DaemonSet only with the privileged SecurityContextConstraints granted to its service account, which bronto setup cluster doesn't do (" + p.Evidence + ")",
+			app
+	}
+	return "OBI's privileged DaemonSet can't run on " + p.Name + " (" + p.Evidence + ")", app
 }

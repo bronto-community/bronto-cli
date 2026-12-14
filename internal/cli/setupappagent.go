@@ -56,19 +56,24 @@ var runAgent = agent.RunClaude
 
 // appAgentSummary is what an agent run did.
 type appAgentSummary struct {
-	Target     string             `json:"target"`
-	Playbooks  []string           `json:"playbooks"`
-	Agent      agent.Result       `json:"agent"`
-	Changed    []string           `json:"changed_files,omitempty"`
-	DiffStat   string             `json:"diff_stat,omitempty"`
-	NewFiles   []string           `json:"new_files,omitempty"`
-	SmokeRunID string             `json:"smoke_run_id,omitempty"` // only with the hidden --run-id
-	SmokeError string             `json:"smoke_error,omitempty"`
-	Verify     *instrument.Report `json:"verify,omitempty"`
-	Link       string             `json:"link,omitempty"`
+	Target    string       `json:"target"`
+	Playbooks []string     `json:"playbooks"`
+	Agent     agent.Result `json:"agent"`
+	Changed   []string     `json:"changed_files,omitempty"`
+	DiffStat  string       `json:"diff_stat,omitempty"`
+	NewFiles  []string     `json:"new_files,omitempty"`
+	// Branch and Commit: the changes committed on their own branch (in a
+	// git repository); CommitError why they weren't.
+	Branch      string             `json:"branch,omitempty"`
+	Commit      string             `json:"commit,omitempty"`
+	CommitError string             `json:"commit_error,omitempty"`
+	SmokeRunID  string             `json:"smoke_run_id,omitempty"` // only with the hidden --run-id
+	SmokeError  string             `json:"smoke_error,omitempty"`
+	Verify      *instrument.Report `json:"verify,omitempty"`
+	Link        string             `json:"link,omitempty"`
 }
 
-func runAppAgent(cmd *cobra.Command, app *App, f instrumentFlags, p instrument.Plan) error {
+func runAppAgent(cmd *cobra.Command, app *App, f instrumentFlags, p instrument.Plan, target string) error {
 	af := f.app
 	if af.agent != "claude" && af.agent != "none" {
 		return clierr.New("usage_invalid_flags", "--agent "+af.agent+": expected claude or none")
@@ -155,6 +160,12 @@ func runAppAgent(cmd *cobra.Command, app *App, f instrumentFlags, p instrument.P
 		return agentNoEditsError(res, sum.Changed)
 	}
 	sum.DiffStat, sum.NewFiles = gitChanges(ctx, dir)
+	commit := commitAgentChanges(ctx, dir, sum.Changed, p)
+	sum.Branch, sum.Commit, sum.CommitError = commit.Branch, commit.Commit, commit.Err
+	recordAgentChanges(app, target, dir, before, after, sum.Changed, commit)
+	if t := commitText(commit); t != "" {
+		app.Notef("%s\n", t)
+	}
 
 	sum.SmokeRunID = p.RunID
 	startedAt := timeNow()
@@ -318,6 +329,12 @@ func summaryText(s appAgentSummary) string {
 	}
 	if len(s.NewFiles) > 0 {
 		fmt.Fprintf(&b, "New files: %s\n", strings.Join(s.NewFiles, ", "))
+	}
+	switch {
+	case s.Commit != "":
+		fmt.Fprintf(&b, "Committed on branch %s (%s); undo: bronto setup app --undo\n", s.Branch, short(s.Commit))
+	case s.CommitError != "":
+		fmt.Fprintf(&b, "Not committed (%s): the changes are uncommitted\n", s.CommitError)
 	}
 	if strings.TrimSpace(a.Summary) != "" {
 		fmt.Fprintf(&b, "\nAgent's summary:\n%s\n", strings.TrimSpace(a.Summary))

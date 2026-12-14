@@ -14,8 +14,10 @@ import (
 // cluster set up, so bronto setup verify without flags checks those
 // services. It lives next to the CLI's config, at
 // <config dir>/bronto/last-setup.json (BRONTO_CONFIG_DIR, else the OS
-// user config directory), holds no secrets, and is replaced by each run
-// that applies a plan (never by --dry-run).
+// user config directory), holds no secrets, and its top-level fields are
+// replaced by each run that applies a plan (never by --dry-run). Under
+// "targets" it keeps each target's manifest (setupmanifest.go): what
+// setup created or changed there, for reruns and --undo.
 
 const lastSetupFile = "last-setup.json"
 
@@ -34,6 +36,8 @@ type lastSetup struct {
 	Collection string `json:"collection,omitempty"`
 	// RunID is set only by the hidden --run-id (CI).
 	RunID string `json:"run_id,omitempty"`
+	// Targets are the per-target manifests, by "<kind> <target>".
+	Targets map[string]*setupManifest `json:"targets,omitempty"`
 }
 
 // label is the record's target for a report: "compose /src/app/compose.yaml".
@@ -118,6 +122,10 @@ func saveSetupRecord(app *App, p instrument.Plan, appliedAt time.Time) lastSetup
 		if abs, err := filepath.Abs(r.Target); err == nil {
 			r.Target = abs
 		}
+	}
+	// Keep the per-target manifests.
+	if old, err := readLastSetup(); err == nil && old != nil {
+		r.Targets = old.Targets
 	}
 	if err := writeLastSetup(r); err != nil {
 		app.Notef("! couldn't record this setup for bronto setup verify: %v\n", err)

@@ -64,7 +64,8 @@ func exitStatus(ctx context.Context, err error) (int, bool) {
 	if errors.As(err, &pe) {
 		return pe.Code, false
 	}
-	// A report already printed says why (bronto setup verify's check mode).
+	// A report already printed says why: bronto setup verify's check mode
+	// and setup's wait exit 7 (needs attention) or 6 (no data yet).
 	var st *cli.StatusExit
 	if errors.As(err, &st) {
 		return st.Code, false

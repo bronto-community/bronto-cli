@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/bronto-community/bronto-cli/internal/instrument"
+	"github.com/bronto-community/bronto-cli/internal/instrument/ghfake"
 )
 
 const instrumentFixtures = "../instrument/testdata"
@@ -36,8 +37,16 @@ func TestSetupComposePlanJSON(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &p); err != nil {
 		t.Fatalf("plan is not JSON: %v\n%s", err, out)
 	}
-	if p.SchemaVersion != instrument.SchemaVersion || p.Target.Kind != instrument.KindCompose || p.RunID != "run-t" || len(p.Files) != 3 {
+	if p.SchemaVersion != instrument.SchemaVersion || p.Target.Kind != instrument.KindCompose || p.RunID != "run-t" || len(p.Files) != 4 {
 		t.Fatalf("plan = %+v", p)
+	}
+	// The key: created on apply, never expiring, stored in .env (whose
+	// content the plan never shows).
+	if p.Key == nil || p.Key.Source != instrument.KeyCreate || p.Key.Name != "bronto-ingest-compose-compose" || p.Key.TTLSeconds != 0 || p.Key.Store != ".env" {
+		t.Errorf("key = %+v", p.Key)
+	}
+	if env := p.Files[3]; env.Path != ".env" || env.Content != "" {
+		t.Errorf(".env = %+v", env)
 	}
 	if p.Export.Endpoint != "https://ingestion.eu.bronto.io" {
 		t.Errorf("endpoint = %s", p.Export.Endpoint)
@@ -106,8 +115,15 @@ func TestSetupClusterUsesKubectlReadOnly(t *testing.T) {
 	if out != "\"bronto/obi-values.yaml\"\n\"bronto/collector-values.yaml\"\n" {
 		t.Errorf("files = %q", out)
 	}
-	if len(calls) != 1 || calls[0][0] != "--context" || calls[0][2] != "get" {
+	// Workloads, API groups and nodes (managed platforms), then the
+	// OpenTelemetry Operator's CRDs: reads only.
+	if len(calls) != 4 || strings.Join(calls[3], " ") != "--context kind-dev get crd -o name" {
 		t.Errorf("kubectl calls = %v", calls)
+	}
+	for _, c := range calls {
+		if c[0] != "--context" || c[1] != "kind-dev" || c[2] != "get" && c[2] != "api-versions" {
+			t.Errorf("kubectl call %v isn't a read", c)
+		}
 	}
 	instrumentKubectl = func(context.Context, ...string) ([]byte, error) { return nil, errors.New("no cluster") }
 	if _, err := runInstrumentCmd(t, "http://127.0.0.1:1", "setup", "cluster", "--dry-run"); codeOf(err) != "instrument_detect_failed" {
@@ -127,7 +143,7 @@ func TestSetupComposeApplyPatchesTheFile(t *testing.T) {
 	}
 	ups := fakeDocker(t)
 	t.Setenv(instrument.IngestKeyEnv, "k")
-	out, err := runInstrumentCmd(t, "http://127.0.0.1:1", "setup", "compose", compose, "--yes", "--tier", "baseline", "--run-id", "run-t", "-o", "json", "--jq", ".files[].action")
+	out, err := runInstrumentCmd(t, "http://127.0.0.1:1", "setup", "compose", compose, "--yes", "--tier", "baseline", "--run-id", "run-t", "--key-from-env", "-o", "json", "--jq", ".files[].action")
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
@@ -148,7 +164,7 @@ func TestSetupComposeApplyPatchesTheFile(t *testing.T) {
 		t.Errorf("docker runs = %+v", *ups)
 	}
 	// --shared-obi swaps the sidecars for one OBI with the Docker socket.
-	if out, err := runInstrumentCmd(t, "http://127.0.0.1:1", "setup", "compose", compose, "--yes", "--tier", "baseline", "--shared-obi", "-o", "json", "--jq", ".warnings[0]"); err != nil || !strings.Contains(out, "Docker socket") {
+	if out, err := runInstrumentCmd(t, "http://127.0.0.1:1", "setup", "compose", compose, "--yes", "--tier", "baseline", "--shared-obi", "--key-from-env", "--existing", "amend", "-o", "json", "--jq", ".warnings[0]"); err != nil || !strings.Contains(out, "Docker socket") {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	got, _ = os.ReadFile(compose)
@@ -173,11 +189,15 @@ func TestSetupClusterApply(t *testing.T) {
 	}
 	out := t.TempDir()
 	t.Setenv(instrument.IngestKeyEnv, "")
-	if _, err := runInstrumentCmd(t, "http://127.0.0.1:1", "setup", "cluster", "kind-dev", "--out", out, "--apply", "--yes"); codeOf(err) != "usage_missing_ingest_key" {
+	// The fixture runs a collector already: --yes alone stops.
+	if _, err := runInstrumentCmd(t, "http://127.0.0.1:1", "setup", "cluster", "kind-dev", "--out", out, "--apply", "--yes", "--key-from-env"); codeOf(err) != "usage_existing_setup" {
+		t.Fatalf("err = %v", err)
+	}
+	if _, err := runInstrumentCmd(t, "http://127.0.0.1:1", "setup", "cluster", "kind-dev", "--out", out, "--apply", "--yes", "--key-from-env", "--existing", "add"); codeOf(err) != "usage_missing_ingest_key" {
 		t.Fatalf("err = %v", err)
 	}
 	t.Setenv(instrument.IngestKeyEnv, "k")
-	if o, err := runInstrumentCmd(t, "http://127.0.0.1:1", "setup", "cluster", "kind-dev", "--out", out, "--apply", "--yes", "--run-id", "run-t"); err != nil {
+	if o, err := runInstrumentCmd(t, "http://127.0.0.1:1", "setup", "cluster", "kind-dev", "--out", out, "--apply", "--yes", "--run-id", "run-t", "--key-from-env", "--existing", "add"); err != nil {
 		t.Fatalf("%v\n%s", err, o)
 	}
 	if _, err := os.Stat(filepath.Join(out, instrument.HelmOBIValues)); err != nil {
@@ -302,11 +322,11 @@ func TestSetupVerifyCheckMode(t *testing.T) {
 			t.Errorf("span searches = %q", *wheres)
 		}
 	})
-	t.Run("needs attention exits 1", func(t *testing.T) {
+	t.Run("needs attention exits 7", func(t *testing.T) {
 		srv, _ := fakeSpanSearch(t, []map[string]any{genAIRow("api", "chat"), genAIRow("api", "chat")}, []string{"api"})
 		out, err := runInstrumentCmd(t, srv.URL, "setup", "verify", "--service", "api", "--expect", "genai")
 		var st *StatusExit
-		if !errors.As(err, &st) || st.Code != 1 || !strings.Contains(out, `"status": "needs_attention"`) {
+		if !errors.As(err, &st) || st.Code != 7 || !strings.Contains(out, `"status": "needs_attention"`) {
 			t.Fatalf("err = %v\n%s", err, out)
 		}
 	})
@@ -364,5 +384,199 @@ func TestExportRulesMatchAgentSetup(t *testing.T) {
 	}
 	if instrument.IngestionEndpoint("eu") != "https://ingestion.eu.bronto.io" {
 		t.Error("region endpoint")
+	}
+}
+
+// fakeClusterKube answers detection's kubectl calls: the fixture's
+// workloads, the given API groups and nodes, and the kubeconfig contexts.
+func fakeClusterKube(apiVersions, nodes string) instrument.Kubectl {
+	return func(_ context.Context, args ...string) ([]byte, error) {
+		switch {
+		case slices.Contains(args, "api-versions"):
+			return []byte(apiVersions), nil
+		case slices.Contains(args, "nodes"):
+			return []byte(nodes), nil
+		case slices.Contains(args, "get-contexts"):
+			return []byte("kind-dev\n"), nil
+		}
+		return os.ReadFile(instrumentFixtures + "/cluster.json")
+	}
+}
+
+// On a platform that blocks OBI's privileged DaemonSet, setup cluster
+// stops before planning, and says what to do instead.
+func TestSetupClusterStopsOnManagedPlatforms(t *testing.T) {
+	old := instrumentKubectl
+	t.Cleanup(func() { instrumentKubectl = old })
+	for name, kube := range map[string]instrument.Kubectl{
+		"autopilot": fakeClusterKube("v1\n", `{"items":[{"metadata":{"name":"gk3-prod-pool-1-a"}}]}`),
+		"fargate":   fakeClusterKube("v1\n", `{"items":[{"metadata":{"name":"fargate-ip-1","labels":{"eks.amazonaws.com/compute-type":"fargate"}}}]}`),
+		"openshift": fakeClusterKube("security.openshift.io/v1\nv1\n", `{"items":[]}`),
+	} {
+		instrumentKubectl = kube
+		_, err := runInstrumentCmd(t, "http://127.0.0.1:1", "setup", "cluster", "kind-dev", "--dry-run")
+		if codeOf(err) != "instrument_cluster_unsupported" {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+}
+
+// --pr: the repository comes from the origin of the clone --out is in, the
+// commit and the pull request are made through the GitHub API, and a rerun
+// updates the same pull request.
+func TestSetupClusterPR(t *testing.T) {
+	oldK, oldE := instrumentKubectl, instrumentExec
+	t.Cleanup(func() { instrumentKubectl, instrumentExec = oldK, oldE })
+	instrumentKubectl = fakeClusterKube("v1\n", `{"items":[{"metadata":{"name":"kind-dev-control-plane"}}]}`)
+	gitConfig := filepath.Join(t.TempDir(), "gitconfig")
+	if err := os.WriteFile(gitConfig, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", gitConfig)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	for _, k := range []string{"GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"} {
+		t.Setenv(k, "t")
+	}
+	for _, k := range []string{"GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"} {
+		t.Setenv(k, "t@example.com")
+	}
+	var ghCalls int
+	instrumentExec = func(ctx context.Context, c instrument.Cmd) ([]byte, error) {
+		if c.Argv[0] == "gh" {
+			ghCalls++
+			return nil, errors.New("gh isn't on PATH")
+		}
+		if c.Argv[0] != "git" {
+			t.Errorf("unexpected command %v", c.Argv)
+			return nil, errors.New("unexpected")
+		}
+		return runCmd(ctx, c)
+	}
+	// A clone of a bare repository, whose origin then points at GitHub.
+	dir := t.TempDir()
+	bare, clone := filepath.Join(dir, "gitops.git"), filepath.Join(dir, "gitops")
+	git := func(args ...string) {
+		t.Helper()
+		if _, err := runCmd(context.Background(), instrument.Cmd{Argv: append([]string{"git"}, args...)}); err != nil {
+			t.Fatalf("git %v: %v", args, err)
+		}
+	}
+	git("init", "-q", "--bare", "-b", "main", bare)
+	git("clone", "-q", bare, clone)
+	git("-C", clone, "remote", "set-url", "origin", "git@github.com:acme/gitops.git")
+	out := filepath.Join(clone, "clusters", "dev")
+	if err := os.MkdirAll(out, 0o750); err != nil {
+		t.Fatal(err)
+	}
+
+	fake := ghfake.New(t, "acme/gitops")
+	t.Setenv("GITHUB_API_URL", fake.URL)
+	t.Setenv("GH_TOKEN", "")
+	t.Setenv("GITHUB_TOKEN", "")
+
+	// The plan names the repository, branch, files and title.
+	text, err := runInstrumentCmd(t, "http://127.0.0.1:1", "setup", "cluster", "kind-dev", "--out", out, "--pr", "--dry-run", "-o", "json", "--jq", ".pull_request")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, text)
+	}
+	var pr instrument.PullRequestPlan
+	if err := json.Unmarshal([]byte(text), &pr); err != nil || pr.Repo != "acme/gitops" || pr.Branch != "bronto/instrument-cluster-kind-dev" ||
+		strings.Join(pr.Files, ",") != "clusters/dev/bronto/obi-values.yaml,clusters/dev/bronto/collector-values.yaml" || pr.Title == "" {
+		t.Fatalf("pull_request = %s (%v)", text, err)
+	}
+
+	text, err = runInstrumentCmd(t, "http://127.0.0.1:1", "setup", "cluster", "kind-dev", "--out", out, "--pr", "--dry-run", "-o", "table")
+	if err != nil || !strings.Contains(text, `Pull request on acme/gitops, branch bronto/instrument-cluster-kind-dev → the default branch: "Send cluster telemetry`) ||
+		!strings.Contains(text, "clusters/dev/bronto/obi-values.yaml") || !strings.Contains(text, "OBI DaemonSet (namespace shop)") {
+		t.Errorf("plan text: %v\n%s", err, text)
+	}
+
+	// No token anywhere: a usage error before anything changes.
+	if _, err := runInstrumentCmd(t, "http://127.0.0.1:1", "setup", "cluster", "kind-dev", "--out", out, "--pr", "--yes", "--no-wait", "--existing", "amend"); codeOf(err) != "usage_missing_github_token" {
+		t.Fatalf("err = %v", err)
+	}
+	if ghCalls == 0 || len(fake.Calls) != 0 {
+		t.Errorf("gh auth token tried %d times; GitHub calls %v", ghCalls, fake.Calls)
+	}
+
+	t.Setenv("GH_TOKEN", fake.Token)
+	for i := 0; i < 2; i++ {
+		if o, err := runInstrumentCmd(t, "http://127.0.0.1:1", "setup", "cluster", "kind-dev", "--out", out, "--pr", "--yes", "--no-wait", "--existing", "amend"); err != nil {
+			t.Fatalf("run %d: %v\n%s", i, err, o)
+		}
+	}
+	if len(fake.Pulls) != 1 || fake.Pulls[0].Head != "bronto/instrument-cluster-kind-dev" {
+		t.Fatalf("a rerun must update the one pull request: %+v", fake.Pulls)
+	}
+	if got := strings.Join(fake.Files(fake.Pulls[0].Head), ","); got != "README.md,clusters/dev/bronto/collector-values.yaml,clusters/dev/bronto/obi-values.yaml" {
+		t.Errorf("branch files = %s", got)
+	}
+	if entries, _ := os.ReadDir(out); len(entries) != 0 {
+		t.Error("--pr writes nothing locally")
+	}
+
+	// --pr=owner/repo needs no clone; "--pr owner/repo" would make it the context.
+	if _, err := runInstrumentCmd(t, "http://127.0.0.1:1", "setup", "cluster", "--pr", "acme/gitops", "--dry-run"); codeOf(err) != "usage_invalid_args" {
+		t.Errorf("--pr owner/repo: %v", err)
+	}
+	text, err = runInstrumentCmd(t, "http://127.0.0.1:1", "setup", "cluster", "kind-dev", "--out", t.TempDir(), "--pr=acme/other", "--dry-run", "-o", "json", "--jq", ".pull_request.files[0]")
+	if err != nil || text != "\"bronto/obi-values.yaml\"\n" {
+		t.Errorf("--pr=owner/repo outside a clone: %q %v", text, err)
+	}
+	if _, err := runInstrumentCmd(t, "http://127.0.0.1:1", "setup", "cluster", "kind-dev", "--out", t.TempDir(), "--pr", "--dry-run"); codeOf(err) != "usage_invalid_flags" {
+		t.Errorf("--pr outside a clone: %v", err)
+	}
+}
+
+// setup compose runs docker compose with the files the user's own
+// docker compose up would use: the default file and its override,
+// COMPOSE_FILE from the environment or the directory's .env.
+func TestComposeFilesRespectsTheUsersFiles(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"docker-compose.yml", "docker-compose.override.yml", "docker-compose.tls.yml", "deploy.yml"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("services: {}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Chdir(dir)
+	t.Setenv("COMPOSE_FILE", "")
+	t.Setenv("COMPOSE_PATH_SEPARATOR", "")
+	main := filepath.Join(dir, "docker-compose.yml")
+	up := func(file string) (string, string) {
+		files, warn := composeFiles(file)
+		return instrument.ShellJoin(instrument.ComposeUpArgs(files)), warn
+	}
+	for _, c := range []struct {
+		name, env, dotenv, file, want string
+		warn                         bool
+	}{
+		{name: "default file: implicit, so the override applies", file: main, want: "docker compose up -d"},
+		{name: "another file", file: filepath.Join(dir, "deploy.yml"), want: "docker compose -f deploy.yml up -d"},
+		{name: "COMPOSE_FILE", env: "docker-compose.yml:docker-compose.tls.yml", file: main, want: "docker compose -f docker-compose.yml -f docker-compose.tls.yml up -d"},
+		{name: "COMPOSE_FILE, absolute", env: main + ":" + filepath.Join(dir, "docker-compose.tls.yml"), file: main, want: "docker compose -f docker-compose.yml -f docker-compose.tls.yml up -d"},
+		{name: "COMPOSE_FILE, the file relative", env: "docker-compose.yml:docker-compose.tls.yml", file: "docker-compose.yml", want: "docker compose -f docker-compose.yml -f docker-compose.tls.yml up -d"},
+		{name: "COMPOSE_FILE without the file", env: "deploy.yml", file: main, want: "docker compose -f docker-compose.yml up -d", warn: true},
+		{name: ".env COMPOSE_FILE: docker compose reads it", dotenv: "COMPOSE_FILE=docker-compose.yml:docker-compose.tls.yml\n", file: main, want: "docker compose up -d"},
+		{name: ".env COMPOSE_FILE without the file", dotenv: "COMPOSE_FILE=deploy.yml\n", file: main, want: "docker compose -f docker-compose.yml up -d", warn: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Setenv("COMPOSE_FILE", c.env)
+			_ = os.Remove(filepath.Join(dir, ".env"))
+			if c.dotenv != "" {
+				if err := os.WriteFile(filepath.Join(dir, ".env"), []byte(c.dotenv), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, warn := up(c.file)
+			if got != c.want || (warn != "") != c.warn {
+				t.Errorf("%s (warning %q), want %s", got, warn, c.want)
+			}
+		})
+	}
+	_ = os.Remove(filepath.Join(dir, ".env"))
+	// Without a file argument, COMPOSE_FILE's first file is the target.
+	t.Setenv("COMPOSE_FILE", "deploy.yml:docker-compose.tls.yml")
+	if tg, err := composeTarget(""); err != nil || tg.Location != "deploy.yml" {
+		t.Errorf("target = %+v, %v", tg, err)
 	}
 }

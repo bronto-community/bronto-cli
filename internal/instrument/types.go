@@ -104,6 +104,9 @@ type Detection struct {
 	// or Helm chart inside an app directory.
 	Related []Target `json:"related,omitempty"`
 	Notes   []string `json:"notes,omitempty"`
+	// Platform is a managed Kubernetes platform detection recognised
+	// (cluster targets only).
+	Platform *Platform `json:"platform,omitempty"`
 	// Source is the target file's content as read, for planners that
 	// patch it (compose). Not part of the plan JSON.
 	Source []byte `json:"-"`
@@ -126,6 +129,16 @@ func (d Detection) allComponents() []Component {
 		out = append(out, s.Components...)
 	}
 	return out
+}
+
+// Platform is a managed Kubernetes platform: GKE Autopilot, EKS Fargate
+// or OpenShift.
+type Platform struct {
+	Name     string `json:"name"`     // gke-autopilot, eks-fargate, openshift
+	Evidence string `json:"evidence"` // what showed it
+	// Blocks: OBI's privileged DaemonSet can't run there, so setup cluster
+	// stops. Without it, only some nodes are affected (a note says which).
+	Blocks bool `json:"blocks"`
 }
 
 // StepKind says who carries a step out and how.
@@ -205,17 +218,55 @@ type Plan struct {
 	SchemaVersion string `json:"schema_version"`
 	// RunID is set only by the hidden --run-id flag (CI and tests): it
 	// tags a run so verify can tell it apart.
-	RunID          string             `json:"run_id,omitempty"`
-	Target         Target             `json:"target"`
-	Tier           Tier               `json:"tier"`
-	CaptureContent bool               `json:"capture_content"`
-	PR             bool               `json:"pr"`
-	Export         Export             `json:"export"`
-	Detection      Detection          `json:"detection"`
-	Steps          []Step             `json:"steps"`
-	Files          []FileChange       `json:"files"`
-	Verify         VerifyExpectations `json:"verify"`
-	Warnings       []string           `json:"warnings,omitempty"`
+	RunID          string       `json:"run_id,omitempty"`
+	Target         Target       `json:"target"`
+	Tier           Tier         `json:"tier"`
+	CaptureContent bool         `json:"capture_content"`
+	PR             bool         `json:"pr"`
+	Export         Export       `json:"export"`
+	Detection      Detection    `json:"detection"`
+	Steps          []Step       `json:"steps"`
+	Files          []FileChange `json:"files"`
+	// PullRequest is the pull request applying opens or updates
+	// (setup cluster --pr).
+	PullRequest *PullRequestPlan   `json:"pull_request,omitempty"`
+	Verify      VerifyExpectations `json:"verify"`
+	Warnings    []string           `json:"warnings,omitempty"`
+	// Existing is the telemetry already there (existing.go), and
+	// ExistingMode how this plan proceeds with it (--existing).
+	Existing     []Existing   `json:"existing,omitempty"`
+	ExistingMode ExistingMode `json:"existing_mode,omitempty"`
+	// Key is the ingestion key the CLI provides for the target (compose,
+	// cluster). The CLI sets it after planning; it never holds the secret.
+	Key *KeyPlan `json:"key,omitempty"`
+}
+
+// KeySource is where a target's ingestion key comes from.
+type KeySource string
+
+const (
+	KeyCreate KeySource = "create" // a new ingestion-only key, created on apply
+	KeyReuse  KeySource = "reuse"  // the key an earlier setup created, already stored
+	KeyKeep   KeySource = "keep"   // a key already in .env that bronto didn't create: kept
+	KeyEnv    KeySource = "env"    // BRONTO_INGEST_KEY from the environment (--key-from-env): nothing created
+	KeyManual KeySource = "manual" // nothing the CLI can store: a step for the user
+)
+
+// KeyPlan says how the plan provides the ingestion key.
+type KeyPlan struct {
+	Source KeySource `json:"source"`
+	// Name is the key's name in Bronto (create, reuse).
+	Name string `json:"name,omitempty"`
+	// TTLSeconds is the new key's lifetime; 0 means it never expires.
+	TTLSeconds int64 `json:"ttl_seconds,omitempty"`
+	// Store is where the secret goes: ".env" (compose) or a Kubernetes
+	// secret "bronto/bronto-ingest" (cluster).
+	Store string `json:"store,omitempty"`
+	// Rotate: --rotate-key. Revoke names the keys an earlier setup created
+	// that are revoked once the new key is rolled out.
+	Rotate bool     `json:"rotate,omitempty"`
+	Revoke []string `json:"revoke,omitempty"`
+	Note   string   `json:"note,omitempty"`
 }
 
 // Options are the user's choices that shape a plan.
@@ -237,12 +288,25 @@ type Options struct {
 	// Install: the CLI installs into the cluster itself (setup cluster
 	// --apply), so the install steps are automated.
 	Install bool
-	// ComposeDefaultFile: the compose file is the one docker compose picks
-	// in its directory by default, so the up command leaves it implicit.
-	ComposeDefaultFile bool
+	// ComposeFiles are the -f files of the compose up command, run from
+	// the compose file's directory; nil leaves them to docker compose (the
+	// default file and its override, or COMPOSE_FILE in that directory's
+	// .env), as with the user's own docker compose up.
+	ComposeFiles []string
+	// PRRepo (owner/repo): setup cluster --pr commits the files there
+	// through the GitHub API and opens a pull request. PRPrefix is --out's
+	// path in that repository ("" = its root).
+	PRRepo, PRPrefix string
+	// AllNamespaces: OBI instruments every namespace but the system ones,
+	// not only those with AI workloads.
+	AllNamespaces bool
 	// SharedOBI: compose gets one OBI for every container (host PID
 	// namespace, Docker socket) instead of a sidecar per service.
 	SharedOBI bool
+	// Existing is what is already there; ExistingMode how to proceed
+	// (amend, replace, add; "" when nothing needs a decision).
+	Existing     []Existing
+	ExistingMode ExistingMode
 }
 
 // Detector finds what a target is made of. It only reads.
@@ -260,6 +324,8 @@ type ApplyResult struct {
 	Written []string `json:"written,omitempty"`
 	Skipped []string `json:"skipped,omitempty"` // steps left for the user or an agent
 	PRURL   string   `json:"pr_url,omitempty"`
+	// PRCreated: the pull request is new (else an open one was updated).
+	PRCreated bool `json:"pr_created,omitempty"`
 	// Branch and Commit: the change went to a new local branch (a pull
 	// request not opened yet); PRDescription is the file holding its
 	// description.

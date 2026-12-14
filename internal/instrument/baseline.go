@@ -56,6 +56,9 @@ type Baseline struct {
 	// Shared: compose gets one shared OBI that sees every container
 	// (--shared-obi) instead of the sidecars.
 	Shared bool
+	// Remove are compose services to take out of the file (a foreign OBI,
+	// with --existing replace).
+	Remove []string
 }
 
 // OBISidecar is one OBI container next to a compose service, sharing its
@@ -88,6 +91,11 @@ type OBIConfig struct {
 	// reads container names from the Docker socket). It wins over
 	// OpenPorts.
 	Containers []string
+	// Kube: OBI runs in Kubernetes and selects workloads by namespace
+	// (discovery.instrument k8s_namespace globs). KubeNamespaces are the
+	// namespaces to instrument; empty is every namespace but the system ones.
+	Kube           bool
+	KubeNamespaces []string
 	// OpenPorts limits instrumentation to processes listening on these
 	// ports (OBI's discovery.instrument open_ports); empty instruments every
 	// process OBI can see.
@@ -159,6 +167,8 @@ func (o m) MarshalYAML() (any, error) {
 func (c OBIConfig) document() m {
 	var doc m
 	switch {
+	case c.Kube:
+		doc = append(doc, kv{"discovery", c.kubeDiscovery()})
 	case len(c.Containers) > 0:
 		sel := make([]m, 0, len(c.Containers))
 		for _, g := range c.Containers {
@@ -195,6 +205,28 @@ func (c OBIConfig) document() m {
 		doc = append(doc, kv{"attributes", m{{"select", m{{"traces", m{{"include", contentAttributes}}}}}}})
 	}
 	return doc
+}
+
+// KubeSystemNamespaces are never instrumented when OBI covers every
+// namespace: the cluster's own workloads.
+var KubeSystemNamespaces = []string{"kube-system", "kube-public", "kube-node-lease", "local-path-storage"}
+
+// kubeDiscovery selects the namespaces with AI workloads (or every one
+// but the system namespaces), and never OBI or a collector itself. It
+// replaces the chart's default discovery (every namespace).
+func (c OBIConfig) kubeDiscovery() m {
+	self := m{{"exe_path", "{*ebpf-instrument*,*/obi,*otelcol*}"}}
+	if len(c.KubeNamespaces) == 0 {
+		return m{
+			{"instrument", []m{{{"k8s_namespace", "*"}}}},
+			{"exclude_instrument", []m{self, {{"k8s_namespace", "{" + strings.Join(append(append([]string{}, KubeSystemNamespaces...), HelmNamespace), ",") + "}"}}}},
+		}
+	}
+	sel := make([]m, 0, len(c.KubeNamespaces))
+	for _, ns := range c.KubeNamespaces {
+		sel = append(sel, m{{"k8s_namespace", ns}})
+	}
+	return m{{"instrument", sel}, {"exclude_instrument", []m{self}}}
 }
 
 // RenderOBIConfig is OBI's YAML configuration file.
@@ -359,7 +391,7 @@ func (b Baseline) RenderCompose(composeFile string, src []byte) ([]RenderedFile,
 	if err != nil {
 		return nil, err
 	}
-	patched, err := patchCompose(src, b.composeServices())
+	patched, err := patchCompose(src, b.composeServices(), b.Remove)
 	if err != nil {
 		return nil, err
 	}
@@ -400,6 +432,22 @@ func HelmReleases() []HelmRelease {
 	}
 }
 
+// PlanReleases are the releases of HelmReleases whose values file the
+// plan generates: --existing amend leaves out Bronto's OBI when the
+// cluster runs one of its own.
+func PlanReleases(p Plan) []HelmRelease {
+	var out []HelmRelease
+	for _, r := range HelmReleases() {
+		for _, f := range p.Files {
+			if f.Path == r.Values {
+				out = append(out, r)
+				break
+			}
+		}
+	}
+	return out
+}
+
 // HelmInstallArgs is the helm command line that installs r with values
 // from valuesPath. --repo avoids changing the user's helm repositories.
 func HelmInstallArgs(r HelmRelease, kubeContext, valuesPath string) []string {
@@ -438,12 +486,20 @@ func SecretCommand(kubeContext string) string {
 		"-n", HelmNamespace, "--from-file="+HelmSecretKey+"=/dev/stdin"))
 }
 
+// ManagedByLabel marks what bronto setup cluster creates itself (the
+// namespace and the key's secret), so a rerun and --undo find it.
+const (
+	ManagedByLabel = "app.kubernetes.io/managed-by"
+	ManagedByValue = "bronto-setup"
+)
+
 // SecretManifest is the namespace and the Secret holding the ingestion key,
 // for kubectl apply -f - (the key goes over stdin, never on a command line).
 func SecretManifest(key string) ([]byte, error) {
-	ns := m{{"apiVersion", "v1"}, {"kind", "Namespace"}, {"metadata", m{{"name", HelmNamespace}}}}
+	labels := m{{ManagedByLabel, ManagedByValue}}
+	ns := m{{"apiVersion", "v1"}, {"kind", "Namespace"}, {"metadata", m{{"name", HelmNamespace}, {"labels", labels}}}}
 	sec := m{{"apiVersion", "v1"}, {"kind", "Secret"}, {"type", "Opaque"},
-		{"metadata", m{{"name", HelmSecretName}, {"namespace", HelmNamespace}}},
+		{"metadata", m{{"name", HelmSecretName}, {"namespace", HelmNamespace}, {"labels", labels}}},
 		{"stringData", m{{HelmSecretKey, key}}}}
 	var b bytes.Buffer
 	for i, doc := range []m{ns, sec} {

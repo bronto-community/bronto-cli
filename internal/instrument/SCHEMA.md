@@ -18,12 +18,16 @@ for a version, except `detection.components[].name` and `playbook`.
 | `tier` | string | `baseline` (OBI plus a collector, no code changes) or `full` (code changes). `auto` is resolved before output, so it never appears here |
 | `capture_content` | bool | Whether prompts, completions and tool arguments are sent. Off unless `--capture-content` |
 | `pr` | bool | Deliver the changes as a pull request |
+| `pull_request` | object | Cluster with `--pr` only: `repo` (owner/repo), `branch` (`bronto/instrument-cluster-<context>`, stable so a rerun updates it), `base` (omitted: the repository's default branch), `title`, `files[]` (paths in the repository: `--out`'s path in the clone plus each `files[].path`) |
 | `export` | object | How services send to Bronto, see below |
-| `detection` | object | What was found: `languages[]`; `components[]` (`name`, `category`: `agent-framework`, `llm-client`, `otel`, `otel-collector` or `obi`; `language`, `evidence`: the file or env var it came from, `playbook`); `services[]` (`name`, `namespace`, `kind`, `image`, `build`, `ports[]`, `network_mode`, `networks[]`, `components[]`; for a compose service built locally, components come only from what its Dockerfile copies from the build context); `related[]` (other targets inside this one); `notes[]` |
+| `detection` | object | What was found: `languages[]`; `components[]` (`name`, `category`: `agent-framework`, `llm-client`, `otel`, `otel-collector` or `obi`; `language`, `evidence`: the file or env var it came from, `playbook`); `services[]` (`name`, `namespace`, `kind`, `image`, `build`, `ports[]`, `network_mode`, `networks[]`, `components[]`; for a compose service built locally, components come only from what its Dockerfile copies from the build context); `related[]` (other targets inside this one); `notes[]`; for cluster, `platform` (`name`: `gke-autopilot`, `eks-fargate` or `openshift`; `evidence`; `blocks`: OBI's privileged DaemonSet can't run there, so setup cluster stops with `instrument_cluster_unsupported` and prints no plan) |
 | `steps[]` | array | In order. `id` (`01-write_file`), `kind`, `tier`, `summary`, `service`, `playbook`, `files[]`, `env[]` (`name`, `value`), `command`, `automated` |
-| `files[]` | array | Files the plan creates or changes: `path` (relative to the target's directory; for compose, the compose file's directory; for cluster, `--out`), `action` (`create` or `modify`), `summary`, `content` (the full file after the change: for compose, the user's compose file with a `bronto-obi-<service>` sidecar per service with an agent framework or LLM client (`pid` and `network_mode` `service:<service>`, privileged, no Docker socket; `OTEL_SERVICE_NAME` is the service name, the process is found by `OTEL_EBPF_OPEN_PORT`, or `OTEL_EBPF_AUTO_TARGET_EXE=*` without ports) and `bronto-collector` appended to `services`, all other bytes unchanged; with `--shared-obi`, one `bronto-obi` instead, privileged in the host's PID namespace with the Docker socket mounted) |
+| `files[]` | array | Files the plan creates or changes: `path` (relative to the target's directory; for compose, the compose file's directory; for cluster, `--out`), `action` (`create` or `modify`), `summary`, `content` (the full file after the change: for compose, the user's compose file with a `bronto-obi-<service>` sidecar per service with an agent framework or LLM client (`pid` and `network_mode` `service:<service>`, privileged, no Docker socket; `OTEL_SERVICE_NAME` is the service name, the process is found by `OTEL_EBPF_OPEN_PORT`, or `OTEL_EBPF_AUTO_TARGET_EXE=*` without ports) and `bronto-collector` appended to `services`, all other bytes unchanged; with `--shared-obi`, one `bronto-obi` instead, privileged in the host's PID namespace with the Docker socket mounted; for cluster, Helm values whose OBI `discovery.instrument` selects each namespace with a workload that uses an LLM (`k8s_namespace`), or with `--all-namespaces`, or when none was found, `*` minus the system namespaces and `bronto`) |
 | `verify` | object | `command` (the exact `bronto setup verify` call), `service`, `services[]` (the `service.name` values the plan instruments, which `bronto setup` waits for after applying; empty means any), `run_id`, `expect[]` (`traces`, `genai`), `spans[]` (`operation`, `min`, `required`, `attributes[]`), `no_fields[]` (attributes that must be absent while content capture is off) |
 | `warnings[]` | array | Say these to the user before applying |
+| `existing[]` | array | Telemetry already at the target, see "Something already there": `kind` (`collector`, `obi`, `otel-operator`, `otel-sdk`, `bronto-setup`), `name`, `namespace`, `evidence`, `ours` (an earlier bronto setup added it), `recorded` (it is in this machine's setup record: a rerun updates it in place). Omitted when nothing was found |
+| `existing_mode` | string | `amend`, `replace` or `add` (`--existing`, or the answer on a terminal). Omitted when nothing needed a decision |
+| `key` | object | compose and cluster only: how the plan provides the ingestion key, see "Ingestion keys". `source` (`create`, `reuse`, `keep`, `env`, `manual`), `name`, `ttl_seconds` (0 or absent: no expiry), `store` (`.env`, or `secret bronto/bronto-ingest`), `rotate`, `revoke[]` (keys an earlier setup created that are revoked once the new one is in use), `note`. Never the secret |
 
 ## Step kinds
 
@@ -33,7 +37,7 @@ for a version, except `detection.components[].name` and `playbook`.
 | `agent_edit` | agent | Change the code in `files` following the playbook named by `playbook`, in `internal/instrument/playbooks/` or the `bronto-instrument` skill. Keep any existing exporter |
 | `set_env` | agent or user | Set `env[]` where the service runs (`.env`, compose `environment`, a deployment manifest, a secret store for the key) |
 | `run` | user or agent, or the CLI when `automated` | Run `command`, for example a deploy or a smoke run. `env[]` holds what the run needs. A `run` step without `command` or `env` means "use the app": make requests that reach an LLM. Compose's `docker compose up -d` is automated: `bronto setup compose` runs it unless `--no-up` |
-| `verify` | CLI | After applying, `bronto setup` waits for the GenAI calls itself (see Applying). Later, run `command` (or plain `bronto setup verify`). Exit 0: healthy, 1: needs attention (follow each failed check's `fix`), 6: no data yet (wait and retry; 2 is a usage error, with an error envelope on stderr) |
+| `verify` | CLI | After applying, `bronto setup` waits for the GenAI calls itself (see Applying). Later, run `command` (or plain `bronto setup verify`). Exit 0: healthy, 7: needs attention (follow each failed check's `fix`), 6: no data yet (wait and retry; 1 is an unexpected error and 2 a usage error, each with an error envelope on stderr) |
 
 ## `export`
 
@@ -73,10 +77,16 @@ stderr as "Next". stdout stays what it was: the plan (JSON with `-o json`).
   `# added by bronto setup compose` comment), so switching to or from
   `--shared-obi`, or losing a service, leaves no stale OBI behind. Services
   on the full tier get no sidecar. The collector reads `BRONTO_INGEST_KEY`
-  from the environment (`.env` or the shell); it is never written into a
-  file. Then it starts the stack with `docker compose up -d` from the compose
-  file's directory (without `-f` when the file is the one docker compose picks
-  there, so a `docker-compose.override.yml` applies as usual): `--yes` starts
+  from the environment (`.env` or the shell); it is never written into the
+  compose file. Setup stores a key it creates in `.env` (see "Ingestion
+  keys"). Then it starts the stack with `docker compose up -d` from the compose
+  file's directory, with the files the user's own `docker compose up` would
+  use: no `-f` when the file is the one docker compose picks there (so a
+  `docker-compose.override.yml` applies as usual) or when that directory's
+  `.env` sets `COMPOSE_FILE`; with `COMPOSE_FILE` in the environment, its files
+  as `-f`. When `COMPOSE_FILE` doesn't list the patched file, it is `-f` that
+  file alone and the plan warns. Without a file argument, the target is
+  `COMPOSE_FILE`'s first file, else the default file. `--yes` starts
   it, `--no-up` skips it, on a terminal it asks. When `BRONTO_INGEST_KEY` is in
   neither the shell nor `.env`, it says so and doesn't start the stack. A
   failed start is `instrument_apply_failed` (the files stay written).
@@ -84,11 +94,124 @@ stderr as "Next". stdout stays what it was: the plan (JSON with `-o json`).
   commits them instead to a new local branch `bronto/instrument-cluster-<yyyymmdd-hhmmss>` (UTC)
   (git plumbing: the working tree, index and current branch are untouched),
   writes the pull request description to `.git/bronto-pr-<branch>.md`, and
-  never pushes. With `--apply` (`Options.Install`) the install steps become
-  automated: secret from `BRONTO_INGEST_KEY` over stdin, `helm upgrade
+  never pushes. With `--pr` (`pull_request` set) it writes nothing locally:
+  it commits the files through the GitHub API (Git Data API: a tree on top
+  of the branch, a commit with no custom author, the ref) to
+  `pull_request.branch` in `pull_request.repo` and opens a pull request, or
+  adds a commit to the existing branch and updates its open pull request
+  (no commit when the files are unchanged). The token is `GH_TOKEN`,
+  `GITHUB_TOKEN` or `gh auth token`; the API is `GITHUB_API_URL` or
+  github.com. With `--apply` (`Options.Install`) the install steps become
+  automated: the key's secret over stdin (see "Ingestion keys"; namespace and
+  secret labelled `app.kubernetes.io/managed-by=bronto-setup`), `helm upgrade
   --install` of both pinned charts.
 - **app:** nothing to apply: it lists the steps for the user or their agent
-  (no `--yes` needed), then waits as below.
+  (no `--yes` needed), then waits as below. With `--agent claude`, in a git
+  repository, the agent's changes are committed on a new branch
+  `bronto/setup-instrumentation` (checked out; the user's git configuration,
+  signing included). When that commit fails they stay uncommitted on the
+  branch that was checked out, and the summary says why (`commit_error`).
+
+### Ingestion keys (compose, cluster)
+
+Like `bronto setup <agent>`: plan, create on apply, store. The key is
+ingestion-only (role `IngestionApi`) and named after the target:
+`bronto-ingest-compose-<project>` (the compose project: `COMPOSE_PROJECT_NAME`,
+the file's `name`, or its directory) or `bronto-ingest-cluster-<context>`; a
+name in use gets `-2`, `-3`. It never expires: `POST /api-keys` without `ttl`
+(the API documents an absent `ttl` as no expiry). `--key-ttl 90d` sets one
+(1h to 810d, the API's maximum of 70000000 s). Coding-agent keys (`setup
+<agent>`) keep their 30 days.
+
+- **compose:** `create` writes `BRONTO_INGEST_KEY=<key>` into `.env` next to
+  the compose file (created 0600, or only that line changed), and in a git
+  repository adds `.env` to `.gitignore` unless git ignores it already; both
+  are in `files[]` (without content). The new key is also passed to `docker
+  compose up`, since a `BRONTO_INGEST_KEY` in the shell would win over `.env`
+  (the plan warns about it). `reuse`: `.env` holds the key an earlier setup
+  created (matched by hash). `keep`: `.env` holds a key setup didn't create;
+  it is kept.
+- **cluster:** keys exist only with `--apply`, which stores them as secret
+  `bronto/bronto-ingest`. Without it `source` is `manual` and the secret step
+  is the user's. `reuse`: the secret exists and the record says it holds the
+  key an earlier setup created; it is left alone.
+- `--key-from-env` (`source: env`) uses `BRONTO_INGEST_KEY` and creates
+  nothing (`usage_missing_ingest_key` when it is unset); compose stores
+  nothing either, cluster puts it into the secret.
+- `--rotate-key` creates a new key, rolls it out (compose: `.env` and
+  `docker compose up -d`; cluster: the secret, then `kubectl rollout restart`
+  of the collector), and only then revokes the keys an earlier setup created
+  for the target (`revoke[]`). Without the roll-out (`--no-up`, or the stack
+  didn't start) the old key stays and setup says how to revoke it.
+- Creating a key needs the CLI's credentials; without them the error's hint
+  points at `--key-from-env`. A key is recorded as soon as it exists, so
+  `--undo` revokes it even when applying failed afterwards.
+
+### Something already there
+
+Before applying, setup looks for telemetry already at the target (`existing[]`):
+a compose service or workload running an OpenTelemetry Collector or OBI/Beyla
+(by image), the OpenTelemetry Operator (its deployment, or the CRDs
+`opentelemetrycollectors.opentelemetry.io`/`instrumentations.opentelemetry.io`,
+read with `kubectl get crd`), OpenTelemetry SDK packages in an app's code, and
+what an earlier bronto setup added (`ours`: compose services with the marker
+comment or a `bronto-obi*`/`bronto-collector` name, workloads `bronto-*` in
+namespace `bronto`, Helm values `bronto/*-values.yaml` in `setup cluster`'s
+`--out`, the branch `bronto/setup-instrumentation`). What this machine's setup
+record lists for the target is `recorded`: a rerun, which updates it in place
+without asking.
+
+Anything else stops `setup compose`, `cluster` and `app --agent` before they
+change anything: on a terminal it asks; with `--yes`, or without a terminal,
+it fails with `usage_existing_setup` (exit 2) and a hint. `--dry-run` never
+stops: the plan lists `existing[]` and warns. `--existing` says how to proceed
+(`existing_mode`). The modes mean the same on every target:
+
+- `amend`: change what is there instead of adding a parallel setup. A foreign
+  collector, OBI, Operator or SDK setup is kept and gets an `agent_edit` step
+  to send to Bronto too (add Bronto's exporter, or for OBI: turn on GenAI
+  capture and send to `bronto-collector`; never replace an exporter). No
+  Bronto OBI is added next to a foreign one: compose adds `bronto-collector`
+  only, cluster writes and installs only the collector's values and release.
+- `replace`: Bronto's setup in place of what is there. The CLI removes only
+  what it can put back: compose takes a foreign OBI service out of the file
+  (`--undo` puts it back). Everything else of someone else's, a cluster's
+  workloads included, gets a step to remove it once Bronto's setup sends data;
+  the CLI never removes it (until then a foreign OBI doubles spans, which the
+  plan warns about).
+- `add`: Bronto's setup next to what is there, unchanged (warnings say what
+  doubles).
+
+In every mode an earlier bronto setup is updated in place, never duplicated:
+compose replaces the services it added, cluster upgrades the same Helm
+releases and rewrites the values files, and `setup app --agent` commits to
+`bronto/setup-instrumentation` when that branch is checked out (when it isn't,
+the commit step says to check it out or delete it). `bronto-collector` is
+always Bronto's own: it holds the ingestion key and the GenAI pipeline.
+
+### Undo (`--undo`)
+
+`bronto setup app|compose|cluster [target] --undo` removes exactly what this
+machine's setup record lists for the target (see Last-setup record), after
+showing the steps (`-o json`: `kind`, `target`, `steps[]` with `action`,
+`what`, `changed`, `note`) and confirming (`--yes`, or a terminal; `--dry-run`
+only shows them). In order: compose stops and removes the containers of the
+services it added (`docker compose rm -s -f`); cluster runs `helm uninstall` for
+the releases it installed; files it created are deleted, files it changed get their
+earlier content back (the compose file without setup's services, foreign OBI
+removed by `replace` included), lines it added to `.env` and `.gitignore` are
+taken out (a file it created goes when it ends up empty); the branch it
+committed to is deleted while it still points at setup's commit (setup app:
+after switching back to the branch that was checked out); the secret and,
+when setup created it, the namespace `bronto` are deleted; last the keys it
+created are revoked (`DELETE /api-keys/{id}`), never any other key.
+
+Something changed since setup (a file's hash, the `.env` value) stops it: a
+terminal asks, otherwise `config_changed` (exit 2); `--force` goes ahead (the
+compose file then keeps the user's changes and loses only setup's services).
+A branch with commits of the user's is never deleted. When a step fails, the
+rest still runs, the record keeps what is left, and the error is
+`instrument_undo_failed`; rerunning `--undo` retries the rest.
 
 ### Waiting for GenAI calls
 
@@ -102,8 +225,8 @@ and with `-o json`, only with `--wait <duration>`. `--no-wait` never waits.
 With `-o json` the progress goes to stderr and stdout stays the plan. Exit
 codes: 0 when every service arrived, when nothing waited, or when the user
 stopped waiting with Ctrl-C (the setup is done; it prints how to check later);
-1 when some services arrived and others didn't before the wait ran out; 6 when
-none did.
+7 (needs attention) when some services arrived and others didn't before the
+wait ran out; 6 when none did.
 
 ### Last-setup record
 
@@ -114,3 +237,14 @@ Each run that applies a plan (not `--dry-run`) writes
 secrets: `kind`, `target` (absolute path, or kube context), `services[]`,
 `applied_at`, `profile`, `region`, `collection` (the `service.namespace` set,
 if any) and `run_id` (CI only). `bronto setup verify` without flags reads it.
+
+Under `targets`, keyed `"<kind> <target>"` (the absolute compose file or app
+directory, or the resolved kube context), it keeps each target's manifest:
+what setup created or changed there, for reruns and `--undo`. `files[]`
+(`path`, `action`: `created`, `modified` with `backup`, a copy of the earlier
+content under `<config dir>/bronto/setup-backups/`, `deleted`, or `line` with
+`line` or `var` and `value_sha256`; `sha256` of the content after setup),
+`resources[]` (`kind`: `helm-release`, `secret`, `namespace`; `name`,
+`namespace`, `context`), `keys[]` (`id`, `name`, `created_at`, `expires_at`,
+`secret_sha256`, `stored`) and `branch` (`repo`, `name`, `commit`, `base`,
+`checked_out`). Never a secret.

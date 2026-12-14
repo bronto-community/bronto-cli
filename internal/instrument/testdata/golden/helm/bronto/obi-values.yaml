@@ -5,6 +5,12 @@ contextPropagation:
   enabled: true
 config:
   data:
+    discovery:
+      instrument:
+        - k8s_namespace: agents
+        - k8s_namespace: shop
+      exclude_instrument:
+        - exe_path: '{*ebpf-instrument*,*/obi,*otelcol*}'
     otel_traces_export:
       endpoint: http://bronto-collector.bronto.svc.cluster.local:4318
       protocol: http/protobuf
