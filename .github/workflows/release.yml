@@ -309,3 +309,49 @@ jobs:
           got=$(bronto version | sed -n 's/.*"version":"\([^"]*\)".*/\1/p')
           [ "$got" = "${TAG#v}" ] || { echo "::error::bronto reports $got, expected ${TAG#v}"; exit 1; }
           bronto ping
+
+      # Runs on one Linux leg only: the assets are the same for every
+      # runner. Missing assets or provenance fail the release check.
+      - name: Check release assets and provenance
+        if: matrix.runner == 'ubuntu-latest'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          gh release view "$TAG" --json assets --jq '.assets[].name' | sort > assets.txt
+          echo "Release assets:"; cat assets.txt
+
+          # Expected: an archive and an SBOM per platform (the os/arch matrix
+          # in .goreleaser.yaml), plus the checksum signature files and the
+          # provenance bundle.
+          expected=$(mktemp)
+          for f in checksums.txt checksums.txt.sig checksums.txt.pem "bronto_${version}.intoto.jsonl"; do
+            echo "$f" >> "$expected"
+          done
+          for os in darwin linux windows; do
+            for arch in amd64 arm64; do
+              ext=tar.gz; [ "$os" = windows ] && ext=zip
+              echo "bronto_${version}_${os}_${arch}.${ext}" >> "$expected"
+              echo "bronto_${version}_${os}_${arch}.${ext}.sbom.json" >> "$expected"
+            done
+          done
+          sort -o "$expected" "$expected"
+          missing=$(comm -23 "$expected" assets.txt)
+          if [ -n "$missing" ]; then
+            echo "::error::release $TAG is missing assets:"
+            echo "$missing"
+            exit 1
+          fi
+
+          archive="bronto_${version}_linux_amd64.tar.gz"
+          mkdir verify && cd verify
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern "$archive" --pattern "bronto_${version}.intoto.jsonl"
+          # Offline against the attached bundle, then online against the
+          # attestation store.
+          gh attestation verify "$archive" --repo "$GITHUB_REPOSITORY" \
+            --bundle "bronto_${version}.intoto.jsonl"
+          gh attestation verify "$archive" --repo "$GITHUB_REPOSITORY"
