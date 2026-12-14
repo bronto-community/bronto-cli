@@ -61,11 +61,12 @@ func patchCompose(src []byte, add []composeService, remove []string) (string, er
 		return "", errors.New("a flow-style services mapping ({...}) can't be patched; use block style")
 	}
 
-	text := strings.TrimSuffix(string(src), "\n")
+	text := string(src)
 	crlf := strings.Contains(text, "\r\n")
 	if crlf {
 		text = strings.ReplaceAll(text, "\r\n", "\n")
 	}
+	text = strings.TrimSuffix(text, "\n")
 	lines := strings.Split(text, "\n")
 
 	// The services block ends before the next root key and the comments

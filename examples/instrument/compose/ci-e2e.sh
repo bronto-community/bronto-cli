@@ -60,6 +60,7 @@ dump_logs() {
   fi
 }
 
+# shellcheck disable=SC2329 # invoked through the EXIT trap below
 cleanup() {
   if [[ ${#compose[@]} -gt 0 ]]; then
     "${compose[@]}" down -v --remove-orphans >/dev/null 2>&1 || true

@@ -100,6 +100,9 @@ func TestPatchComposeCRLF(t *testing.T) {
 	if strings.Count(out, "\n") != strings.Count(out, "\r\n") {
 		t.Error("line endings must stay CRLF")
 	}
+	if strings.Contains(out, "\r\r") || !strings.HasPrefix(out, "services:\r\n  app:\r\n    image: app\r\n") {
+		t.Errorf("the original CRLF lines must be kept as they were: %q", out)
+	}
 }
 
 func TestPatchComposeRefuses(t *testing.T) {
