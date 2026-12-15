@@ -135,3 +135,16 @@ func TestRedirectRefusesSchemeDowngrade(t *testing.T) {
 		t.Fatalf("http->http same-host redirect refused: %v", err)
 	}
 }
+
+// A certificate the client doesn't trust is not worth retrying.
+func TestDoUntrustedCertificateIsPermanentNetworkError(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer srv.Close()
+	c := NewHTTPClient("k", "test")
+	req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, srv.URL, nil)
+	_, err := Do(c, req)
+	ce := wantCode(t, err, "network_error", 1)
+	if ce.Retryable || ce.Hint == "" {
+		t.Fatalf("got %+v", ce)
+	}
+}

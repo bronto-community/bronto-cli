@@ -23,6 +23,12 @@ import (
 // BRONTO_CONFIG_DIR itself.
 func runCLI(t *testing.T, args ...string) (string, string, error) {
 	t.Helper()
+	return runCLIContext(t, context.Background(), args...)
+}
+
+// runCLIContext is runCLI under ctx, which is what an interrupt cancels.
+func runCLIContext(t *testing.T, ctx context.Context, args ...string) (string, string, error) {
+	t.Helper()
 	if os.Getenv("BRONTO_CONFIG_DIR") == "" {
 		t.Setenv("BRONTO_CONFIG_DIR", t.TempDir())
 	}
@@ -32,7 +38,7 @@ func runCLI(t *testing.T, args ...string) (string, string, error) {
 	root.SetErr(&errBuf)
 	root.SetIn(strings.NewReader(""))
 	root.SetArgs(args)
-	err := root.Execute()
+	err := root.ExecuteContext(ctx)
 	return out.String(), errBuf.String(), err
 }
 
