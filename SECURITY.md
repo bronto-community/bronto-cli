@@ -25,12 +25,23 @@ Release checksums are signed with [cosign](https://docs.sigstore.dev/) (keyless)
 
 ```sh
 cosign verify-blob \
+  --bundle checksums.txt.sigstore.json \
+  --certificate-identity-regexp 'github.com/bronto-community/bronto-cli' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  checksums.txt
+sha256sum --check --ignore-missing checksums.txt
+```
+
+Releases up to v0.12.0 have no bundle, only `checksums.txt.sig` and `checksums.txt.pem`.
+Verify those with:
+
+```sh
+cosign verify-blob \
   --certificate checksums.txt.pem \
   --signature checksums.txt.sig \
   --certificate-identity-regexp 'github.com/bronto-community/bronto-cli' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   checksums.txt
-sha256sum --check --ignore-missing checksums.txt
 ```
 
 The [Setup bronto CLI](https://github.com/bronto-community/setup-bronto-cli) GitHub Action runs
