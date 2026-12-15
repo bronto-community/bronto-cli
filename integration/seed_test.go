@@ -32,12 +32,14 @@ const (
 	// backs off toward pollMaxInterval (see backoffInterval in harness.go).
 	// Ingest-to-search latency is tens of seconds, so a fixed short cadence
 	// spent most of its requests on ticks that could not yet succeed.
-	seedPollInterval       = 2 * time.Second
-	seedPollTimeout        = 3 * time.Minute
+	seedPollInterval = 2 * time.Second
+	// 5 minutes: on 2026-12-14 data took more than 3 minutes to become
+	// searchable, which failed two PR runs that passed on rerun (#367).
+	seedPollTimeout        = 5 * time.Minute
 	seedPollTimeoutNightly = 10 * time.Minute
 )
 
-// seedPollBudget returns the readiness-poll timeout: 3 minutes normally, 10
+// seedPollBudget returns the readiness-poll timeout: 5 minutes normally, 10
 // minutes when BRONTO_IT_NIGHTLY=1 (the nightly workflow's longer budget,
 // per the plan — nightly tolerates more eventual-consistency slack in
 // exchange for running unattended against a fuller account).
