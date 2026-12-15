@@ -37,16 +37,24 @@ type ClaudeOptions struct {
 	Bare bool
 }
 
-// AllowedTools are the only tools the agent gets: read and search, edit
-// and write under the working directory, and the smoke command.
+// Tools is the tool set the agent is offered, with --bare or without.
+// Claude Code with --bare (an API key) has only these three, whatever
+// --tools says; passing them as --tools gives a logged-in run the same
+// set, so the prompt and the permission rules hold in both modes. New
+// files are created with Edit and an empty old_string; the prompt lists
+// the target's files, so no search tools are needed.
+var Tools = []string{"Bash", "Edit", "Read"}
+
+// AllowedTools are the permission rules: read, edit under the working
+// directory, and run the smoke command. Anything else is denied.
 //
-// dir is the resolved target. The edit rules use its absolute path with
+// dir is the resolved target. The edit rule uses its absolute path with
 // Claude Code's "//" prefix (a single "/" anchors at the settings source,
 // "./" at the current directory, which does not match once symlinks like
 // /tmp -> /private/tmp are resolved).
 func AllowedTools(dir, smoke string) []string {
 	glob := "/" + filepath.ToSlash(dir) + "/**" // "/" + "/abs/path" gives the "//" anchor
-	tools := []string{"Read", "Glob", "Grep", "Edit(" + glob + ")", "Write(" + glob + ")"}
+	tools := []string{"Read", "Edit(" + glob + ")"}
 	if smoke != "" {
 		tools = append(tools, "Bash("+smoke+")", "Bash("+smoke+":*)")
 	}
@@ -65,6 +73,7 @@ func ClaudeArgs(o ClaudeOptions) []string {
 		"--setting-sources", "",
 		"--strict-mcp-config",
 		"--no-session-persistence",
+		"--tools", strings.Join(Tools, ","),
 	}
 	for _, t := range AllowedTools(o.Dir, o.Smoke) {
 		args = append(args, "--allowedTools", t)
@@ -318,6 +327,16 @@ func Snapshot(dir string) (map[string]string, error) {
 		return nil
 	})
 	return snap, err
+}
+
+// Names are a snapshot's files, sorted.
+func Names(snap map[string]string) []string {
+	out := make([]string, 0, len(snap))
+	for f := range snap {
+		out = append(out, f)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // ChangedFiles lists the files added, changed or removed between two

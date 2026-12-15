@@ -21,7 +21,13 @@ type PromptInput struct {
 	// Smoke is the one command the agent may run: it runs the app once
 	// against a mock LLM. Empty: the agent can't run anything.
 	Smoke string
+	// Files are the target's files, relative to Dir. The agent has no
+	// search tools, so the prompt lists them.
+	Files []string
 }
+
+// maxListedFiles caps the file list in the prompt.
+const maxListedFiles = 200
 
 // Playbooks returns the embedded playbooks a plan's agent_edit steps name,
 // in step order, without duplicates. Steps naming a playbook that doesn't
@@ -71,13 +77,25 @@ func BuildPrompt(in PromptInput) (string, error) {
 	b.WriteString("- Never write an API key into any file. Refer to the ingestion key only as `" + instrument.KeyPlaceholderShell + "`.\n")
 	fmt.Fprintf(&b, "- Message content capture is %s.\n", map[bool]string{true: "ON: the person agreed to send prompts and completions", false: "OFF: don't capture prompts, completions or tool arguments"}[in.Plan.CaptureContent])
 	if in.Smoke != "" {
-		fmt.Fprintf(&b, "- The only command you may run is `%s`. It installs the manifest's dependencies and runs the app once against a local mock LLM (no model tokens). Run it after your change to check the app still starts and finishes. Telemetry export isn't configured in your runs, so export errors in its output are expected and fine. Any other shell command is denied, and a denial doesn't stop this one from working: use the Read, Glob and Grep tools to look at files and the Edit and Write tools to change them, never the shell.\n", in.Smoke)
+		fmt.Fprintf(&b, "- The only command you may run is `%s`. It installs the manifest's dependencies and runs the app once against a local mock LLM (no model tokens). Run it after your change to check the app still starts and finishes. Telemetry export isn't configured in your runs, so export errors in its output are expected and fine. Any other shell command is denied, and a denial doesn't stop this one from working: look at files with the Read tool and change them with the Edit tool, never the shell.\n", in.Smoke)
 	} else {
-		b.WriteString("- You can't run commands. Use the Read, Glob, Grep, Edit and Write tools only.\n")
+		b.WriteString("- You can't run commands. Use only the Read and Edit tools.\n")
 	}
+	b.WriteString("- Your tools are Read, Edit and Bash (for the command above). There is no Write tool: create a new file with Edit and an empty `old_string`. There are no search tools: the files are listed below.\n")
 	b.WriteString("- Don't run bronto, git or package managers, and don't search Bronto. After you finish, bronto runs the app once with Bronto export and a run id and checks the telemetry itself.\n")
 	b.WriteString("- The playbooks point at reference files under `examples/instrument/`. Those aren't available here; the playbook text is enough.\n")
 	b.WriteString("- When you're done, reply with a short summary: files changed, packages added, and anything the person should know (caveats from the playbook such as duplicate client spans).\n\n")
+	if len(in.Files) > 0 {
+		b.WriteString("## Files in your directory\n\n")
+		for i, f := range in.Files {
+			if i == maxListedFiles {
+				fmt.Fprintf(&b, "- … and %d more\n", len(in.Files)-maxListedFiles)
+				break
+			}
+			fmt.Fprintf(&b, "- %s\n", f)
+		}
+		b.WriteString("\n")
+	}
 	b.WriteString("## Your steps\n\n")
 	for _, s := range in.Plan.Steps {
 		if s.Kind != instrument.StepAgentEdit {

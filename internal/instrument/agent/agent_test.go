@@ -104,8 +104,8 @@ func TestClaudeArgs(t *testing.T) {
 		"--permission-mode dontAsk",
 		"--setting-sources  ",
 		"--strict-mcp-config",
+		"--tools Bash,Edit,Read",
 		"--allowedTools Edit(//private/tmp/app/**)",
-		"--allowedTools Write(//private/tmp/app/**)",
 		"--allowedTools Bash(./smoke.sh)",
 		"--allowedTools Bash(./smoke.sh:*)",
 		"--disallowedTools WebFetch",
@@ -124,6 +124,10 @@ func TestClaudeArgs(t *testing.T) {
 		t.Error("unrestricted Bash allowed")
 	}
 
+	if strings.Contains(joined, "Write") || strings.Contains(joined, "Glob") || strings.Contains(joined, "Grep") {
+		t.Errorf("args name a tool --bare Claude Code doesn't have: %s", joined)
+	}
+
 	bare := ClaudeArgs(ClaudeOptions{Bare: true})
 	if !slices.Contains(bare, "--bare") {
 		t.Error("Bare: want --bare")
@@ -132,6 +136,61 @@ func TestClaudeArgs(t *testing.T) {
 		if strings.HasPrefix(a, "Bash(") || a == "--max-turns" || a == "--max-budget-usd" || a == "--model" {
 			t.Errorf("zero options: unexpected %q", a)
 		}
+	}
+}
+
+// With --bare (an API key) Claude Code offers only Bash, Edit and Read;
+// both modes get that set through --tools, and the rules and the prompt
+// name nothing else.
+func TestToolsMatchEveryMode(t *testing.T) {
+	for _, bare := range []bool{false, true} {
+		args := ClaudeArgs(ClaudeOptions{Dir: "/d", Smoke: "./smoke.sh", Bare: bare})
+		i := slices.Index(args, "--tools")
+		if i < 0 || args[i+1] != "Bash,Edit,Read" {
+			t.Errorf("bare=%v: --tools = %v, want Bash,Edit,Read", bare, args)
+		}
+		for j, a := range args {
+			if j == 0 || args[j-1] != "--allowedTools" {
+				continue
+			}
+			name, _, _ := strings.Cut(a, "(")
+			if !slices.Contains(Tools, name) {
+				t.Errorf("bare=%v: rule %q names a tool outside %v", bare, a, Tools)
+			}
+		}
+	}
+	for _, smoke := range []string{"./smoke.sh", ""} {
+		got, err := BuildPrompt(PromptInput{Plan: testPlan(instrument.Step{Kind: instrument.StepAgentEdit, Playbook: "pydantic-ai"}), Dir: "/d", Smoke: smoke})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tool := range []string{"Write", "Glob", "Grep"} {
+			if strings.Contains(got, "the "+tool+" tool") || strings.Contains(got, tool+" tools") || strings.Contains(got, ", "+tool) {
+				t.Errorf("smoke=%q: prompt offers %s", smoke, tool)
+			}
+		}
+		if !strings.Contains(got, "create a new file with Edit and an empty `old_string`") {
+			t.Errorf("smoke=%q: prompt doesn't say how to create files", smoke)
+		}
+	}
+}
+
+func TestBuildPromptListsFiles(t *testing.T) {
+	files := []string{"app/main.py", "requirements.txt"}
+	for i := 0; i < maxListedFiles; i++ {
+		files = append(files, "z/"+strings.Repeat("x", 3)+string(rune('a'+i%26))+".txt")
+	}
+	got, err := BuildPrompt(PromptInput{Plan: testPlan(instrument.Step{Kind: instrument.StepAgentEdit, Playbook: "pydantic-ai"}), Dir: "/d", Files: files})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"## Files in your directory", "- app/main.py\n", "- requirements.txt\n", "- … and 2 more\n"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("prompt lacks %q", want)
+		}
+	}
+	if none, _ := BuildPrompt(PromptInput{Plan: testPlan(instrument.Step{Kind: instrument.StepAgentEdit, Playbook: "pydantic-ai"}), Dir: "/d"}); strings.Contains(none, "## Files in your directory") {
+		t.Error("an empty file list still gets a section")
 	}
 }
 
@@ -185,13 +244,12 @@ func TestEditRulesUseResolvedPath(t *testing.T) {
 		t.Fatalf("ResolveDir = %q, want %q", dir, want)
 	}
 	tools := AllowedTools(dir, "./smoke.sh")
-	for _, w := range []string{"Edit(/" + want + "/**)", "Write(/" + want + "/**)"} {
-		if !slices.Contains(tools, w) {
-			t.Errorf("tools lack %q: %v", w, tools)
-		}
-		if !strings.HasPrefix(w, "Edit(//") && !strings.HasPrefix(w, "Write(//") {
-			t.Errorf("rule %q lacks the // anchor", w)
-		}
+	w := "Edit(/" + want + "/**)"
+	if !slices.Contains(tools, w) {
+		t.Errorf("tools lack %q: %v", w, tools)
+	}
+	if !strings.HasPrefix(w, "Edit(//") {
+		t.Errorf("rule %q lacks the // anchor", w)
 	}
 	for _, bad := range tools {
 		if strings.Contains(bad, "./**") || strings.Contains(bad, root+"/link") {

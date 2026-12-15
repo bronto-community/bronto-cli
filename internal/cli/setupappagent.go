@@ -93,7 +93,11 @@ func runAppAgent(cmd *cobra.Command, app *App, f instrumentFlags, p instrument.P
 			smoke = "./smoke.sh"
 		}
 	}
-	prompt, err := agent.BuildPrompt(agent.PromptInput{Plan: p, Dir: dir, Smoke: smoke})
+	files, err := agent.Snapshot(dir)
+	if err != nil {
+		return err
+	}
+	prompt, err := agent.BuildPrompt(agent.PromptInput{Plan: p, Dir: dir, Smoke: smoke, Files: agent.Names(files)})
 	if errors.Is(err, agent.ErrNoPlaybook) {
 		return clierr.New("instrument_plan_failed", "no playbook covers what was found here, so there's nothing for an agent to follow").
 			WithHint("Check the detection with bronto setup app --dry-run; playbooks exist for " + strings.Join(playbooks.Names(), ", ") + ".")
