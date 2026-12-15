@@ -54,9 +54,14 @@ gh attestation verify bronto_<version>_<os>_<arch>.tar.gz --repo bronto-communit
   --bundle bronto_<version>.intoto.jsonl --custom-trusted-root trusted_root.jsonl
 ```
 
-SPDX SBOMs for every archive are attached to each release; container images
+SPDX SBOMs for every archive are attached to each release. Container images
 on ghcr.io and Docker Hub (`brontoio/bronto-cli`, the same digests) carry
-provenance and SBOM attestations.
+BuildKit provenance and SBOM attestations, and from releases after v0.12.0
+also the signed build provenance above:
+
+```sh
+gh attestation verify oci://ghcr.io/bronto-community/bronto-cli:<version> --repo bronto-community/bronto-cli
+```
 
 ## Scope notes
 
