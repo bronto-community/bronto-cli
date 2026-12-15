@@ -22,7 +22,7 @@
 #
 # Needs: Go, python3, uv (Python samples), Node 22+ and npm (the AI SDK sample), claude
 # (Claude Code CLI) on PATH, and the test org: BRONTO_IT_MGMT_KEY, BRONTO_IT_INGEST_KEY,
-# BRONTO_IT_ORG_ID, BRONTO_IT_REGION (default eu); locally run it through scripts/test-env.
+# BRONTO_IT_ORG_ID (optional), BRONTO_IT_REGION (default eu); locally run it through scripts/test-env.
 # The negative case needs no Bronto credentials. REPLAY_PORT (default 8095) is the mock's port;
 # BRONTO_BIN skips building the CLI.
 #
@@ -59,7 +59,7 @@ samples=("$@")
 [[ ${#samples[@]} -gt 0 ]] || samples=(py-pydantic-ai py-langgraph ts-vercel-ai-sdk negative)
 
 have_bronto=0
-if [[ -n "${BRONTO_IT_MGMT_KEY:-}" && -n "${BRONTO_IT_INGEST_KEY:-}" && -n "${BRONTO_IT_ORG_ID:-}" ]]; then have_bronto=1; fi
+if [[ -n "${BRONTO_IT_MGMT_KEY:-}" && -n "${BRONTO_IT_INGEST_KEY:-}" ]]; then have_bronto=1; fi
 
 # Claude Code must not inherit a parent Claude Code session's settings (when run from one),
 # and gets no real Anthropic credentials in replay mode.
@@ -74,7 +74,9 @@ export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_AUTOUPDATER=1
 export BRONTO_CONFIG_DIR="$work/config"
 unset BRONTO_PROFILE BRONTO_INSTRUMENT_RUN_ID
 if [[ $have_bronto == 1 ]]; then
-  export BRONTO_API_KEY="$BRONTO_IT_MGMT_KEY" BRONTO_ORG_ID="$BRONTO_IT_ORG_ID" BRONTO_REGION="$region"
+  export BRONTO_API_KEY="$BRONTO_IT_MGMT_KEY" BRONTO_REGION="$region"
+  # Optional: without it the CLI resolves the org from the API key (CI sets no variable).
+  [[ -z "${BRONTO_IT_ORG_ID:-}" ]] || export BRONTO_ORG_ID="$BRONTO_IT_ORG_ID"
   export BRONTO_BASE_URL="https://api.${region}.bronto.io"
   export BRONTO_INGEST_URL="https://ingestion.${region}.bronto.io"
   export BRONTO_APP_URL="https://app.${region}.bronto.io"
@@ -153,7 +155,7 @@ for sample in "${samples[@]}"; do
       --run-id "$run_id" --service-name "$service" --wait "${E2E_WAIT:-3m}" -o json >"$work/summary.json"
     code=$?
   else
-    echo "BRONTO_IT_MGMT_KEY, BRONTO_IT_INGEST_KEY and BRONTO_IT_ORG_ID are needed (run through scripts/test-env)" >&2
+    echo "BRONTO_IT_MGMT_KEY and BRONTO_IT_INGEST_KEY are needed (run through scripts/test-env)" >&2
     code=2
   fi
   endgroup
