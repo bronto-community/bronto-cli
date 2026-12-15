@@ -16,7 +16,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - name: Harden Runner
-        if: runner.os == 'Linux'  # harden-runner is Linux-only
+        # The pre step still runs on macOS and applies this policy there
+        # too: it blocks only Apple's own background services (iTunes,
+        # CloudKit, telemetry), which the build doesn't need.
+        if: runner.os == 'Linux'
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: block
