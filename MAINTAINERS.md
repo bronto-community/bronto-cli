@@ -9,7 +9,18 @@ describes the roles and how to become a maintainer.
 | --- | --- | --- | --- |
 | Severin Neumann | [svrnm](https://github.com/svrnm) | Bronto | Lead maintainer: reviews, releases (only approver of the `release` environment), security reports, roadmap |
 
-TODO(maintainers): decide whether Ciaran McGauran (`mcgauranc`), who contributes regularly, becomes a maintainer, and if so what they cover (for example reviews, security reports, release approval).
+## Repository admins
+
+Besides the maintainers, these Bronto employees hold admin rights on the
+repository. They can grant access and add a release approver when the lead
+maintainer is unavailable (see [GOVERNANCE.md](./GOVERNANCE.md#continuity)).
+
+- [bgaudin-lc](https://github.com/bgaudin-lc)
+- [BrontoStephen](https://github.com/BrontoStephen)
+- [GaryNicholls](https://github.com/GaryNicholls)
+- [marcoaquilanti](https://github.com/marcoaquilanti)
+- [mcgauranc](https://github.com/mcgauranc)
+- [ngladychev](https://github.com/ngladychev)
 
 ## Contributors
 

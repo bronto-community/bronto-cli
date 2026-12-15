@@ -55,7 +55,12 @@ slipping ([#331](https://github.com/bronto-community/bronto-cli/issues/331)):
   design is written down; it waits for a decision on where the data goes and
   whether the command belongs in the CLI.
 
-TODO(maintainers): decide whether 2027 includes a 1.0 release, and if so what has to be stable first.
+### 1.0
+
+There's no date for 1.0. It comes once the commands, flags and JSON output
+have gone a few releases without a breaking change. Until then, the
+[breaking-change policy](https://docs.bronto.io/cli/getting-started/install#upgrade)
+for 0.x releases applies.
 
 ## What we won't do
 
