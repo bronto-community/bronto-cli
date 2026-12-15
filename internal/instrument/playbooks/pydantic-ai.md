@@ -38,20 +38,19 @@ OTEL_SERVICE_NAME=<service>
 
 ## Known gaps and caveats (prototype findings)
 
-- **Duplicate client spans (observed, not fully explained).** In the prototype run each `chat` span had a child `anthropic.messages.create` client span, with only Pydantic AI's instrumentation set up in the reference. The Anthropic client's own tracing (or any `opentelemetry-instrumentation-anthropic` / `-openai-v2` the project already has) is the usual cause of this stacked case; the cause was not isolated for the reference sample. Keep Pydantic AI's `chat` span (agent context and tokens). Do not install or enable a provider-client instrumentation next to it, and if the project has one, disable it for this app and say so in the plan. Count the model spans in the trace after the change and report any `anthropic.messages.create` / `openai.*` duplicates to the person instead of hiding them.
+- **Duplicate client spans (observed, not fully explained).** In the prototype run each `chat` span had a child `anthropic.messages.create` client span, with only Pydantic AI's instrumentation set up in the reference. The Anthropic client's own tracing (or any `opentelemetry-instrumentation-anthropic` / `-openai-v2` the project already has) is the usual cause of this stacked case; the cause was not isolated for the reference sample. Keep Pydantic AI's `chat` span (agent context and tokens). Do not install or enable a provider-client instrumentation next to it, and if the project has one, disable it for this app and say so in your summary. bronto's check after your change shows the model spans; tell the person that `anthropic.messages.create` / `openai.*` duplicates may show up there, instead of hiding them.
 - **"Content off" is not "no message attributes".** `include_content=False` still emits `gen_ai.input.messages` / `gen_ai.output.messages` with structure only (roles and part types, no text). The verify rule "no content" therefore means no text in those attributes, not that the attributes are absent. Report this to the person.
 - **`OTEL_SEMCONV_STABILITY_OPT_IN` is ignored.** Pydantic AI's `version` setting chooses its message format; it is not the semconv opt-in. Do not rely on the env var for this framework; the smoke script sets it harmlessly.
 - **Streaming.** Pydantic AI 2.x always streams from Anthropic, so a mock or gateway must support SSE (the repo's mock does).
 - Without `tracer_provider=` the settings use the global provider; passing it explicitly is safest when the app sets up OTel elsewhere.
 - `Agent.instrument_all` is process-wide. For a single agent use `Agent(..., instrument=settings)` instead.
 
-## Verify (must match `examples/instrument/py-pydantic-ai/expected.yaml`)
+## Expected telemetry (as in `examples/instrument/py-pydantic-ai/expected.yaml`)
 
-One smoke run must produce:
+After your change, bronto runs the app once with Bronto export and checks the telemetry. The change should make that run produce:
 
 - one trace: `invoke_agent` (root) with two `chat <model>` children (tool-call turn, final turn) and one `execute_tool <tool>`; `anthropic.messages.create` child spans are tolerated (see the duplicate-span caveat) but must be reported;
 - every `chat` span has `gen_ai.request.model`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`;
 - the tool span has `gen_ai.tool.name` and `gen_ai.operation.name=execute_tool`;
-- `bronto.instrument.run_id` is a resource attribute on every span;
 - at least one log with a trace id (the two logs outside any span have none);
 - no message text.

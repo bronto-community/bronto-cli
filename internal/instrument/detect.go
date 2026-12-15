@@ -12,6 +12,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -126,15 +127,18 @@ func detectApp(t Target, include []string) (Detection, error) {
 		}
 	}
 	langs := map[string]bool{}
-	seen := map[string]bool{}
-	var sources []string // code and launch files, for otelWired
-	add := func(p knownPackage, lang, evidence string) {
+	seen := map[string]int{} // name and language -> index in d.Components
+	var sources []string     // code and launch files, for otelWired
+	add := func(dep string, p knownPackage, lang, evidence string) {
 		key := p.name + "\x00" + lang
-		if seen[key] {
+		if i, ok := seen[key]; ok {
+			if c := &d.Components[i]; !slices.Contains(c.Packages, dep) {
+				c.Packages = append(c.Packages, dep)
+			}
 			return
 		}
-		seen[key] = true
-		d.Components = append(d.Components, Component{Name: p.name, Category: p.category, Language: lang, Evidence: evidence, Playbook: p.playbook})
+		seen[key] = len(d.Components)
+		d.Components = append(d.Components, Component{Name: p.name, Category: p.category, Language: lang, Evidence: evidence, Playbook: p.playbook, Packages: []string{dep}})
 	}
 	walked := map[string]bool{}
 	visit := func(start string) error {
@@ -163,21 +167,21 @@ func detectApp(t Target, include []string) (Detection, error) {
 				langs["python"] = true
 				for _, dep := range pythonDeps(path) {
 					if p, ok := pythonPackages[dep]; ok {
-						add(p, "python", rel)
+						add(dep, p, "python", rel)
 					}
 				}
 			case name == "package.json":
 				langs[nodeLanguage(filepath.Dir(path))] = true
 				for _, dep := range nodeDeps(path) {
 					if p, ok := nodePackages[dep]; ok {
-						add(p, nodeLanguage(filepath.Dir(path)), rel)
+						add(dep, p, nodeLanguage(filepath.Dir(path)), rel)
 					}
 				}
 			case name == "go.mod":
 				langs["go"] = true
 				for _, dep := range goDeps(path) {
 					if p, ok := goModules[dep]; ok {
-						add(p, "go", rel)
+						add(dep, p, "go", rel)
 					}
 				}
 			case isComposeFile(name):

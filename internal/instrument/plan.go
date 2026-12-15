@@ -10,6 +10,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/bronto-community/bronto-cli/internal/instrument/canitrace"
 )
 
 // NewRunID returns a run id: run-<yyyymmddhhmmss>-<4 random hex bytes>.
@@ -46,7 +48,7 @@ func (DefaultPlanner) Plan(_ context.Context, d Detection, o Options) (Plan, err
 	var err error
 	switch d.Target.Kind {
 	case KindApp:
-		planApp(&p, d, o)
+		err = planApp(&p, d, o)
 	case KindCompose:
 		err = planCompose(&p, d, o)
 	case KindCluster:
@@ -99,7 +101,7 @@ func appServiceName(d Detection) string {
 	return strings.ToLower(base)
 }
 
-func planApp(p *Plan, d Detection, o Options) {
+func planApp(p *Plan, d Detection, o Options) error {
 	service := appServiceName(d)
 	agentCode := d.HasCategory("agent-framework") || d.HasCategory("llm-client")
 	tier := o.Tier
@@ -132,8 +134,12 @@ func planApp(p *Plan, d Detection, o Options) {
 			if c.Category == "otel" || c.Category == "llm-client" && frameworks > 0 {
 				continue
 			}
+			ref, err := recipeFor(o.Recipes, c)
+			if err != nil {
+				return err
+			}
 			p.Steps = append(p.Steps, Step{
-				Kind: StepAgentEdit, Tier: TierFull, Service: service, Playbook: c.Playbook, Files: []string{c.Evidence},
+				Kind: StepAgentEdit, Tier: TierFull, Service: service, Playbook: c.Playbook, Files: []string{c.Evidence}, Recipe: ref,
 				Summary: "Instrument " + c.Name + " (" + c.Language + ") with GenAI semantic conventions; message content " + onOff(o.CaptureContent),
 			})
 		}
@@ -173,6 +179,24 @@ func planApp(p *Plan, d Detection, o Options) {
 	}
 	p.Verify.Command = verifyCommand(p.Verify)
 	p.Steps = append(p.Steps, Step{Kind: StepVerify, Tier: tier, Command: p.Verify.Command, Automated: true, Summary: "Wait for the service's GenAI spans in Bronto"})
+	return nil
+}
+
+// recipeFor is the canitrace recipe for a component: the first of its
+// manifest packages the catalog has an in-process recipe for. nil when
+// there is none, or no catalog.
+func recipeFor(cat *canitrace.Catalog, c Component) (*canitrace.Ref, error) {
+	eco := canitrace.Ecosystem(c.Language)
+	if cat.Empty() || eco == "" {
+		return nil, nil
+	}
+	for _, pkg := range c.Packages {
+		ref, err := cat.Lookup(eco, pkg)
+		if err != nil || ref != nil {
+			return ref, err
+		}
+	}
+	return nil, nil
 }
 
 // instrumentable reports whether OBI should instrument a service: not
@@ -409,8 +433,12 @@ func planCompose(p *Plan, d Detection, o Options) error {
 				if c.Category != "agent-framework" {
 					continue
 				}
+				ref, err := recipeFor(o.Recipes, c)
+				if err != nil {
+					return err
+				}
 				p.Steps = append(p.Steps, Step{
-					Kind: StepAgentEdit, Tier: TierFull, Service: s.Name, Playbook: c.Playbook, Files: []string{c.Evidence},
+					Kind: StepAgentEdit, Tier: TierFull, Service: s.Name, Playbook: c.Playbook, Files: []string{c.Evidence}, Recipe: ref,
 					Summary: "Instrument " + c.Name + " in service " + s.Name + " (full tier); send to " + CollectorName + " or straight to Bronto",
 				})
 			}

@@ -17,10 +17,6 @@ Apply these in every full-tier playbook. Facts are from the Bronto OTLP docs and
 
 Put these in the app's existing configuration mechanism (`.env.example`, compose `environment:`, Helm values, deployment docs), with the key as a reference to a secret. Do not invent a new config system.
 
-## Tag smoke runs
-
-When you run the app to check your work, set `OTEL_RESOURCE_ATTRIBUTES=bronto.instrument.run_id=<id>` (any unique string) for that run only. Verify then finds exactly that run. Do not commit it.
-
 ## Logs
 
 Bridge the language's standard logging into OTel logs so each log line carries the trace and span ids of the active span:
@@ -32,16 +28,8 @@ Logs written outside any span have no trace id. That is expected.
 
 ## Do and don't
 
-- Add dependencies by pinning exact versions in the project's own manifest (`requirements.txt`, `pyproject.toml`, `package.json` + lockfile). Install them with the project's package manager.
+- Add dependencies by pinning exact versions in the project's own manifest (`requirements.txt`, `pyproject.toml`, `package.json`). Don't run an install yourself: bronto's smoke run installs the manifest.
 - Flush on exit: call `shutdown()` on the tracer and logger providers (short-lived scripts lose their last batch otherwise).
 - Avoid double spans: if a framework integration already traces the model call, do not also enable a provider-client instrumentation (OpenAI, Anthropic) for the same calls. See the playbook.
 - Do not change application behaviour. Keep the diff to telemetry setup, dependencies, env documentation and, where the framework needs it, one option on the agent or call.
 - Do not run `bronto auth login`, `logout` or `switch`, and do not create, update or delete API keys.
-
-## Verify
-
-After the change, run the app once against its mock or a cheap model, then `bronto traces services`, `bronto traces list -s <service>`, `bronto traces show <trace_id>` and a span search with `--eq 'Resource:bronto.instrument.run_id=<id>'` (spans use `Resource:<key>`, logs use `$<key>`, no `attributes.` prefix; give the dataset as `-d .traces/<service>` for spans and `-d default/<service>` for logs). Each playbook lists what must be found.
-
-Search tips:
-- Take ids with `--jq`, not by parsing text.
-- Data takes up to about 20 seconds to appear; retry a few times before concluding it is missing.

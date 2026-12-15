@@ -64,13 +64,12 @@ OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=no_content
 - The smoke script sets `OTEL_SEMCONV_STABILITY_OPT_IN=gen_ai_latest_experimental`; the sample was not run without it, so keep it set. The instrumentation already emitted the new `gen_ai.provider.name` / `gen_ai.usage.*` names.
 - Do not also enable `opentelemetry-instrumentation-openai-v2` for the same calls: it would add a second client span under each `chat` span. The L3-auto bundle installs it by default, so remove it if the project used the bundle.
 
-## Verify (must match `examples/instrument/py-langgraph/expected.yaml`)
+## Expected telemetry (as in `examples/instrument/py-langgraph/expected.yaml`)
 
-One smoke run must produce, in the test or target org:
+After your change, bronto runs the app once with Bronto export and checks the telemetry. The change should make that run produce:
 
 - one trace: `invoke_agent` (root) with children `chat <model>` (tool-call turn), `execute_tool <tool>`, `chat <model>` (final turn);
 - every `chat` span has `gen_ai.request.model`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens` (also `gen_ai.provider.name`, `gen_ai.response.id`, `gen_ai.response.finish_reasons`);
 - the `execute_tool` span has `gen_ai.tool.name` (also `gen_ai.tool.call.id`, `gen_ai.tool.description`);
-- `bronto.instrument.run_id` is a resource attribute on every span;
 - at least one log with a trace id (logs written outside a span have none);
 - no `gen_ai.input.messages` / `gen_ai.output.messages` attributes.

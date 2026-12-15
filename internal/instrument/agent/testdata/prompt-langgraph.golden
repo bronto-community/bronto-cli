@@ -1,0 +1,245 @@
+You are instrumenting the application in /work/app (your current directory) with OpenTelemetry so that one agent run arrives in Bronto as one trace: the agent loop, each LLM call and each tool call, with GenAI semantic-convention attributes, plus logs linked to spans.
+
+## Rules
+
+- Follow the playbooks below. `_common.md` holds the Bronto export rules; the framework playbook says what to change.
+- Edit only files inside your current directory. Keep the diff to telemetry setup, pinned dependencies in the project's own manifest, and env documentation. Don't change what the application does.
+- Never write an API key into any file. Refer to the ingestion key only as `${BRONTO_INGEST_KEY}`.
+- Message content capture is OFF: don't capture prompts, completions or tool arguments.
+- The only command you may run is `./smoke.sh`. It installs the manifest's dependencies and runs the app once against a local mock LLM (no model tokens). Run it after your change to check the app still starts and finishes. Telemetry export isn't configured in your runs, so export errors in its output are expected and fine. Any other shell command is denied, and a denial doesn't stop this one from working: look at files with the Read tool and change them with the Edit tool, never the shell.
+- Your tools are Read, Edit and Bash (for the command above). There is no Write tool: create a new file with Edit and an empty `old_string`. There are no search tools: the files are listed below.
+- Don't run bronto, git or package managers, and don't search Bronto. After you finish, bronto runs the app once with Bronto export and a run id and checks the telemetry itself.
+- The playbooks point at reference files under `examples/instrument/`. Those aren't available here; the playbook text is enough.
+- When you're done, reply with a short summary: files changed, packages added, and anything the person should know (caveats from the playbook such as duplicate client spans).
+
+## Files in your directory
+
+- agent.py
+- requirements.txt
+
+## Your steps
+
+- Instrument langchain (python) with GenAI semantic conventions; message content off (no Bronto playbook for `langchain` yet: when another playbook below covers it, as LangGraph's covers LangChain, follow that one; otherwise follow `_common.md`. Evidence: requirements.txt)
+- Instrument langgraph (python) with GenAI semantic conventions; message content off (playbook `langgraph`, evidence: requirements.txt)
+
+Where the service runs, it needs this environment (put it in `.env.example` or the app's existing config, never real values for the key):
+
+```
+OTEL_EXPORTER_OTLP_ENDPOINT=https://ingestion.eu.bronto.io
+OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
+OTEL_EXPORTER_OTLP_HEADERS=x-bronto-api-key=${BRONTO_INGEST_KEY}
+OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta
+OTEL_SEMCONV_STABILITY_OPT_IN=gen_ai_latest_experimental
+OTEL_SERVICE_NAME=svc
+OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=false
+```
+
+## Plan (bronto setup app, JSON)
+
+```json
+{
+  "schema_version": "bronto.instrument.plan/v1alpha1",
+  "run_id": "run-1",
+  "target": {
+    "kind": "app",
+    "location": "app"
+  },
+  "tier": "full",
+  "capture_content": false,
+  "pr": false,
+  "export": {
+    "endpoint": "https://ingestion.eu.bronto.io",
+    "protocol": "http/protobuf",
+    "headers": {
+      "x-bronto-api-key": "${BRONTO_INGEST_KEY}"
+    },
+    "key_env": "BRONTO_INGEST_KEY",
+    "service_name": "svc",
+    "run_id": "run-1",
+    "capture_content": false,
+    "env": [
+      {
+        "name": "OTEL_EXPORTER_OTLP_ENDPOINT",
+        "value": "https://ingestion.eu.bronto.io"
+      },
+      {
+        "name": "OTEL_EXPORTER_OTLP_PROTOCOL",
+        "value": "http/protobuf"
+      },
+      {
+        "name": "OTEL_EXPORTER_OTLP_HEADERS",
+        "value": "x-bronto-api-key=${BRONTO_INGEST_KEY}"
+      },
+      {
+        "name": "OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE",
+        "value": "delta"
+      },
+      {
+        "name": "OTEL_SEMCONV_STABILITY_OPT_IN",
+        "value": "gen_ai_latest_experimental"
+      },
+      {
+        "name": "OTEL_SERVICE_NAME",
+        "value": "svc"
+      },
+      {
+        "name": "OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT",
+        "value": "false"
+      }
+    ]
+  },
+  "detection": {
+    "target": {
+      "kind": "",
+      "location": ""
+    }
+  },
+  "steps": [
+    {
+      "id": "",
+      "kind": "agent_edit",
+      "tier": "full",
+      "summary": "Instrument langchain (python) with GenAI semantic conventions; message content off",
+      "service": "svc",
+      "playbook": "langchain",
+      "files": [
+        "requirements.txt"
+      ],
+      "automated": false
+    },
+    {
+      "id": "",
+      "kind": "agent_edit",
+      "tier": "full",
+      "summary": "Instrument langgraph (python) with GenAI semantic conventions; message content off",
+      "service": "svc",
+      "playbook": "langgraph",
+      "files": [
+        "requirements.txt"
+      ],
+      "automated": false
+    }
+  ],
+  "files": null,
+  "verify": {
+    "command": "",
+    "expect": null
+  }
+}
+```
+
+## Playbook: _common.md
+
+# Bronto export rules (all frameworks)
+
+Apply these in every full-tier playbook. Facts are from the Bronto OTLP docs and the prototype runs against the test org.
+
+## Where the data goes
+
+| Setting | Value | Notes |
+|---|---|---|
+| Endpoint | `OTEL_EXPORTER_OTLP_ENDPOINT=https://ingestion.<region>.bronto.io` | `<region>` is `eu` or `us`, taken from the account (`bronto` auth/config), never guessed. Give the base URL: the SDK appends `/v1/traces` and `/v1/logs`. |
+| Protocol | `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf` | Bronto accepts OTLP/HTTP only. Never gRPC. In Node use the `-proto` exporter packages; in Python the `-proto-http` ones. |
+| Auth | `OTEL_EXPORTER_OTLP_HEADERS=x-bronto-api-key=<ingestion key>` | Ingestion-role key. Read it from the environment or a secret store. **Never write the key into source, a committed `.env`, compose files or the plan.** Write only the variable name and a placeholder. |
+| Service | `OTEL_SERVICE_NAME=<meaningful name>` | Logs are routed to a dataset by `service.name` (and a collection by `service.namespace`). Traces and metrics are not in datasets. Keep the app's existing service name if it has one. |
+| GenAI semconv | `OTEL_SEMCONV_STABILITY_OPT_IN=gen_ai_latest_experimental` | Not every framework honours it. Each playbook says whether it matters. |
+| Content | off | Do not capture prompts, completions or tool arguments unless the person explicitly says yes. See the per-framework switch. |
+| Metrics | `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta` if metrics are exported | Bronto does not support exponential histograms. |
+| Limits | 10 MB per payload, 256 KB per entry | Defaults are fine. |
+
+Put these in the app's existing configuration mechanism (`.env.example`, compose `environment:`, Helm values, deployment docs), with the key as a reference to a secret. Do not invent a new config system.
+
+## Logs
+
+Bridge the language's standard logging into OTel logs so each log line carries the trace and span ids of the active span:
+
+- Python: a `LoggingHandler` on the root logger, with `LoggerProvider` + `OTLPLogExporter` + `BatchLogRecordProcessor`.
+- Node: no console bridge exists. Emit through the OTel Logs API (`logs.getLogger(...).emit(...)` from `@opentelemetry/api`), or use a logger with an OTel transport (pino, winston) if the app already uses one.
+
+Logs written outside any span have no trace id. That is expected.
+
+## Do and don't
+
+- Add dependencies by pinning exact versions in the project's own manifest (`requirements.txt`, `pyproject.toml`, `package.json`). Don't run an install yourself: bronto's smoke run installs the manifest.
+- Flush on exit: call `shutdown()` on the tracer and logger providers (short-lived scripts lose their last batch otherwise).
+- Avoid double spans: if a framework integration already traces the model call, do not also enable a provider-client instrumentation (OpenAI, Anthropic) for the same calls. See the playbook.
+- Do not change application behaviour. Keep the diff to telemetry setup, dependencies, env documentation and, where the framework needs it, one option on the agent or call.
+- Do not run `bronto auth login`, `logout` or `switch`, and do not create, update or delete API keys.
+
+## Playbook: langgraph.md
+
+# Playbook: LangGraph / LangChain (Python)
+
+Read `_common.md` first. Reference implementation: `examples/instrument/py-langgraph/reference/`. Uninstrumented twin: `app/`.
+
+## Detect
+
+- `pyproject.toml` / `requirements*.txt` / `uv.lock` contains `langgraph`, `langchain`, `langchain-core` or `langchain-openai` (also `langchain-anthropic` etc.).
+- Imports of `langgraph.graph`, `langgraph.prebuilt` or `langchain.agents` (`create_agent`, `create_react_agent`).
+- Not this playbook: Pydantic AI (`pydantic_ai`), Vercel AI SDK (`ai` on npm), LangChain.js.
+
+## Recommended package
+
+`opentelemetry-instrumentation-genai-langchain` (+ `opentelemetry-util-genai`), from the OpenTelemetry project's `opentelemetry-python-genai` repo. It works through LangChain's callback system, so it covers LangGraph agents built on LangChain runnables.
+
+Why (canitrace results for `langchain-python`, researched 2026-12-08, scenarios chat.basic and chat.error):
+
+| Layer | Result |
+|---|---|
+| L0, nothing added | no GenAI telemetry at all (all checks missing) |
+| L1, LangChain's own LangSmith tracing exporting OTel (`LANGSMITH_OTEL_ENABLED`, `LANGSMITH_OTEL_ONLY`, `LANGSMITH_TRACING`) | partial: 4 pass, 2 fail on chat.basic; `gen_ai.system="langchain"` instead of the provider, no response id or finish reasons |
+| **L3, `opentelemetry-instrumentation-genai-langchain` 1.3b0** | **all checks pass** (operation, provider `openai`, request/response model, response id, finish reasons, token usage, duration and token metrics) |
+| L3-auto, the zero-code bundle (`opentelemetry-bootstrap`) | nothing: it lists no LangChain instrumentation |
+| OBI (eBPF from outside) | all pass for the HTTP call, but sees no agent or tool structure |
+
+So: use the explicit instrumentor. Do not rely on `opentelemetry-bootstrap -a install` finding it. Canitrace measures single chat calls; the agent and tool spans below were verified by the sample in this repo.
+
+## Changes
+
+1. Add pinned dependencies (versions that worked together in the sample):
+   ```
+   opentelemetry-sdk==1.46.1
+   opentelemetry-exporter-otlp-proto-http==1.46.1
+   opentelemetry-instrumentation-genai-langchain==1.3b0
+   opentelemetry-util-genai==1.3b0
+   opentelemetry-instrumentation-logging==0.67b1   # LoggingHandler lives here since SDK 1.46
+   ```
+   Keep the app's existing `langchain`/`langgraph` versions. If the project pins `opentelemetry-sdk` below 1.46, use SDK 1.45.x and import `LoggingHandler` from `opentelemetry.sdk._logs` instead.
+2. Add a `telemetry.py` (see the reference): `Resource.create()` (picks up `OTEL_SERVICE_NAME` and `OTEL_RESOURCE_ATTRIBUTES`), `TracerProvider` + `BatchSpanProcessor(OTLPSpanExporter())`, `LoggerProvider` + `BatchLogRecordProcessor(OTLPLogExporter())` + `LoggingHandler` on the root logger, then `LangChainInstrumentor().instrument()`. Return a `shutdown()` that shuts both providers down.
+3. In the entry point call `telemetry.setup()` before building or invoking the agent, and `shutdown()` at exit. No change to graph, tools or model code.
+4. Document the env vars in `.env.example` / deployment config (below).
+
+Import path is `opentelemetry.instrumentation.genai.langchain` (not `...instrumentation.langchain`, which is a different, third-party package).
+
+## Environment
+
+```
+OTEL_EXPORTER_OTLP_ENDPOINT=https://ingestion.<region>.bronto.io
+OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
+OTEL_EXPORTER_OTLP_HEADERS=x-bronto-api-key=<ingestion key from a secret>
+OTEL_SERVICE_NAME=<service>
+OTEL_SEMCONV_STABILITY_OPT_IN=gen_ai_latest_experimental
+OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=no_content
+```
+
+`OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=no_content` is the default; set it explicitly so the intent is visible. Only change it if the person says yes to content capture.
+
+## Known gaps and caveats
+
+- Tested shape: `langchain.agents.create_agent(...)` (a LangGraph graph) with `ChatOpenAI`. Plain `StateGraph` graphs with custom nodes that call models through LangChain get chat spans; node-level spans are not emitted. Say so if the app has no `create_agent`/prebuilt agent.
+- Agent span name is `invoke_agent` (no agent name) unless the graph is given one.
+- Streaming (`stream`, `astream`) is not covered by the sample; check usage tokens on streamed calls.
+- The `httpx` logger writes one INFO line per model request ("HTTP Request: POST ..."); it shows up as a log linked to the chat span. Harmless; lower that logger's level if it is noise.
+- The package is a beta (`1.3b0`). Pin it exactly.
+- The smoke script sets `OTEL_SEMCONV_STABILITY_OPT_IN=gen_ai_latest_experimental`; the sample was not run without it, so keep it set. The instrumentation already emitted the new `gen_ai.provider.name` / `gen_ai.usage.*` names.
+- Do not also enable `opentelemetry-instrumentation-openai-v2` for the same calls: it would add a second client span under each `chat` span. The L3-auto bundle installs it by default, so remove it if the project used the bundle.
+
+## Expected telemetry (as in `examples/instrument/py-langgraph/expected.yaml`)
+
+After your change, bronto runs the app once with Bronto export and checks the telemetry. The change should make that run produce:
+
+- one trace: `invoke_agent` (root) with children `chat <model>` (tool-call turn), `execute_tool <tool>`, `chat <model>` (final turn);
+- every `chat` span has `gen_ai.request.model`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens` (also `gen_ai.provider.name`, `gen_ai.response.id`, `gen_ai.response.finish_reasons`);
+- the `execute_tool` span has `gen_ai.tool.name` (also `gen_ai.tool.call.id`, `gen_ai.tool.description`);
+- at least one log with a trace id (logs written outside a span have none);
+- no `gen_ai.input.messages` / `gen_ai.output.messages` attributes.

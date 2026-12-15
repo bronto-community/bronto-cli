@@ -12,6 +12,8 @@ package instrument
 import (
 	"context"
 	"errors"
+
+	"github.com/bronto-community/bronto-cli/internal/instrument/canitrace"
 )
 
 // SchemaVersion names the Plan JSON shape. Bump it on any breaking change
@@ -73,6 +75,10 @@ type Component struct {
 	// Playbook names the playbook in internal/instrument/playbooks that
 	// covers it, when there is one.
 	Playbook string `json:"playbook,omitempty"`
+	// Packages are the manifest dependency names that showed it, as
+	// detection normalised them, for looking up canitrace recipes. Not in
+	// the plan JSON: a step that found a recipe says so in its recipe.
+	Packages []string `json:"-"`
 }
 
 // Service is a runnable unit inside the target: a compose service or a
@@ -169,6 +175,9 @@ type Step struct {
 	Files    []string `json:"files,omitempty"`
 	Env      []EnvVar `json:"env,omitempty"`
 	Command  string   `json:"command,omitempty"`
+	// Recipe is the canitrace recipe for what an agent_edit step
+	// instruments, when the embedded canitrace data has one.
+	Recipe *canitrace.Ref `json:"recipe,omitempty"`
 	// Automated: the CLI can carry the step out itself on apply. Steps that
 	// are not automated are for the user or their coding agent.
 	Automated bool `json:"automated"`
@@ -307,6 +316,9 @@ type Options struct {
 	// (amend, replace, add; "" when nothing needs a decision).
 	Existing     []Existing
 	ExistingMode ExistingMode
+	// Recipes, when not nil, attaches canitrace recipes to agent_edit
+	// steps whose component a recipe covers.
+	Recipes *canitrace.Catalog
 }
 
 // Detector finds what a target is made of. It only reads.

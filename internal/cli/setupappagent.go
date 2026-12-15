@@ -15,6 +15,7 @@ import (
 	"github.com/bronto-community/bronto-cli/internal/clierr"
 	"github.com/bronto-community/bronto-cli/internal/instrument"
 	"github.com/bronto-community/bronto-cli/internal/instrument/agent"
+	"github.com/bronto-community/bronto-cli/internal/instrument/canitrace"
 	"github.com/bronto-community/bronto-cli/internal/instrument/playbooks"
 	"github.com/bronto-community/bronto-cli/internal/timerange"
 	"github.com/spf13/cobra"
@@ -97,7 +98,11 @@ func runAppAgent(cmd *cobra.Command, app *App, f instrumentFlags, p instrument.P
 	if err != nil {
 		return err
 	}
-	prompt, err := agent.BuildPrompt(agent.PromptInput{Plan: p, Dir: dir, Smoke: smoke, Files: agent.Names(files)})
+	recipes, err := canitrace.Default()
+	if err != nil {
+		return clierr.New("instrument_plan_failed", err.Error())
+	}
+	prompt, err := agent.BuildPrompt(agent.PromptInput{Plan: p, Dir: dir, Smoke: smoke, Files: agent.Names(files), Recipes: recipes})
 	if errors.Is(err, agent.ErrNoPlaybook) {
 		return clierr.New("instrument_plan_failed", "no playbook covers what was found here, so there's nothing for an agent to follow").
 			WithHint("Check the detection with bronto setup app --dry-run; playbooks exist for " + strings.Join(playbooks.Names(), ", ") + ".")

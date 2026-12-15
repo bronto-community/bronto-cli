@@ -16,6 +16,7 @@ import (
 
 	"github.com/bronto-community/bronto-cli/internal/clierr"
 	"github.com/bronto-community/bronto-cli/internal/instrument"
+	"github.com/bronto-community/bronto-cli/internal/instrument/canitrace"
 	"github.com/spf13/cobra"
 )
 
@@ -462,12 +463,20 @@ func runInstrument(cmd *cobra.Command, f instrumentFlags, t instrument.Target, d
 	if t.Kind == instrument.KindCompose {
 		composeFilesFor, composeWarn = composeFiles(t.Location)
 	}
+	// canitrace recipes for the code an agent instruments (none while the
+	// embedded snapshot is empty).
+	var recipes *canitrace.Catalog
+	if t.Kind == instrument.KindApp || t.Kind == instrument.KindCompose {
+		if recipes, err = canitrace.Default(); err != nil {
+			return clierr.New("instrument_plan_failed", err.Error())
+		}
+	}
 	p, err := instrument.DefaultPlanner{}.Plan(ctx, d, instrument.Options{
 		Tier: tier, CaptureContent: f.captureContent, PR: pr, RunID: runID,
 		Endpoint: endpoint, ServiceNamespace: f.namespace, Install: f.apply, SharedOBI: f.sharedOBI,
 		PRRepo: prRepo, PRPrefix: prPrefix, AllNamespaces: f.allNamespaces,
 		ComposeFiles: composeFilesFor,
-		Existing:     found, ExistingMode: mode,
+		Existing:     found, ExistingMode: mode, Recipes: recipes,
 	})
 	if err != nil {
 		return clierr.New("instrument_plan_failed", err.Error())
