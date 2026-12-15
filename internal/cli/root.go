@@ -132,6 +132,7 @@ func NewRootCmd() *cobra.Command {
 		parent.AddCommand(newResourceCmd(d, attachedResourceExtras(d)...))
 	}
 
+	applyHelpGroups(cmd)
 	rejectUnknownSubcommands(cmd)
 	// Set once on root and inherited by every command: help-only groups
 	// skip the "bronto <group> [flags]" usage line, everything else keeps
