@@ -1,5 +1,7 @@
 # Contributing to bronto-cli
 
+How the project is run: [GOVERNANCE.md](./GOVERNANCE.md) (roles, decisions, becoming a maintainer), [MAINTAINERS.md](./MAINTAINERS.md) (who reviews and releases) and [ROADMAP.md](./ROADMAP.md) (what's planned and what isn't). Check the roadmap before starting a larger change.
+
 ## 5-minute path
 
 ```sh
@@ -16,6 +18,8 @@ make lint    # golangci-lint run
 No code generation, network access, or Bronto account is needed to build and run the test suite — `internal/*_test.go` files exercise a fake `httptest.Server` rather than the real API.
 
 ## Architecture map
+
+[THREAT_MODEL.md](./THREAT_MODEL.md) lists the trust boundaries these packages sit on. A change to one (a new host, config key, secret store, subprocess or release step) updates it in the same pull request.
 
 - **`internal/cli`** — the Cobra command tree (`root.go` builds it; one file per command or command family). This is where flag parsing, plugin-exec dispatch (`bronto-<name>` on `PATH`), and wiring between config/auth/output happen. Most new features touch this package.
 - **`internal/bronto`** — the typed client for the two things almost every command needs: running a search (`search.go`) and polling for new events (`tail.go`), built on top of `internal/api`'s generated transport.
