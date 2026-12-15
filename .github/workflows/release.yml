@@ -30,10 +30,35 @@ jobs:
       - name: Harden Runner
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
-          # Audit during the same burn-in window as ci.yml's integration job;
-          # this is the most credential-sensitive workflow, so it flips to
-          # block first once the egress list is confirmed.
+          # Still audit: this job publishes, so a host missing from the list
+          # would stop a release halfway. The list below comes from the
+          # v0.10.0 to v0.12.0 releases plus goreleaser.com (goreleaser-action
+          # since #369). After the next release, compare its egress with this
+          # list, then switch to block (#345). In audit mode the list is
+          # ignored. The tests reach no network since #365, so the Bronto API
+          # and Cognito are not on it.
           egress-policy: audit
+          allowed-endpoints: >
+            api.github.com:443
+            auth.docker.io:443
+            cdn.alpinelinux.org:443
+            dl-cdn.alpinelinux.org:443
+            fulcio.sigstore.dev:443
+            gcr.io:443
+            ghcr.io:443
+            github.com:443
+            goreleaser.com:443
+            production.cloudfront.docker.com:443
+            proxy.golang.org:443
+            raw.githubusercontent.com:443
+            registry-1.docker.io:443
+            rekor.sigstore.dev:443
+            release-assets.githubusercontent.com:443
+            storage.googleapis.com:443
+            sum.golang.org:443
+            toolbox-data.anchore.io:443
+            tuf-repo-cdn.sigstore.dev:443
+            uploads.github.com:443
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -284,10 +309,23 @@ jobs:
         runner: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest, windows-11-arm]
     steps:
       - name: Harden Runner
-        if: runner.os == 'Linux'  # harden-runner is Linux-only
+        # The step is skipped on macOS and Windows, but its pre step still
+        # runs there, so the policy is audit off Linux: Windows checks
+        # certificate revocation over port 80 on hosts that change.
+        if: runner.os == 'Linux'
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
-          egress-policy: audit
+          # api.eu.bronto.io: the test org's region (vars.BRONTO_IT_REGION).
+          egress-policy: ${{ runner.os == 'Linux' && 'block' || 'audit' }}
+          allowed-endpoints: >
+            api.eu.bronto.io:443
+            api.github.com:443
+            github.com:443
+            raw.githubusercontent.com:443
+            rekor.sigstore.dev:443
+            release-assets.githubusercontent.com:443
+            tuf-repo-cdn.sigstore.dev:443
+            tuf-repo.github.com:443
 
       - name: Install the released bronto CLI
         id: setup
