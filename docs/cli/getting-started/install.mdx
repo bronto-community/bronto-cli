@@ -129,7 +129,7 @@ Every [GitHub release](https://github.com/bronto-community/bronto-cli/releases) 
 - `tar.gz` archives for macOS and Linux, and `zip` archives for Windows
 - `.deb` and `.rpm` packages, which also install bash, zsh, and fish completions
 - an SPDX SBOM per archive
-- `checksums.txt`, its cosign signature, and certificate
+- `checksums.txt` and its cosign signature bundle (`checksums.txt.sigstore.json`)
 
 Download the archive for your platform, extract it, and put `bronto` on your `PATH`.
 
@@ -154,12 +154,23 @@ file is the one the release workflow produced, verify its keyless
 
 ```sh
 cosign verify-blob \
+  --bundle checksums.txt.sigstore.json \
+  --certificate-identity-regexp 'github.com/bronto-community/bronto-cli' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  checksums.txt
+sha256sum --check --ignore-missing checksums.txt
+```
+
+Releases up to v0.12.0 have no bundle, only `checksums.txt.sig` and `checksums.txt.pem`.
+Verify those with:
+
+```sh
+cosign verify-blob \
   --certificate checksums.txt.pem \
   --signature checksums.txt.sig \
   --certificate-identity-regexp 'github.com/bronto-community/bronto-cli' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   checksums.txt
-sha256sum --check --ignore-missing checksums.txt
 ```
 
 Release archives and packages also carry signed SLSA build provenance. With the GitHub

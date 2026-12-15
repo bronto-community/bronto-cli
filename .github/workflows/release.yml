@@ -56,6 +56,7 @@ jobs:
             release-assets.githubusercontent.com:443
             storage.googleapis.com:443
             sum.golang.org:443
+            timestamp.sigstore.dev:443
             toolbox-data.anchore.io:443
             tuf-repo-cdn.sigstore.dev:443
             uploads.github.com:443
@@ -65,18 +66,27 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Install cosign v2 (legacy signature)
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: "v2.6.6"
+          install-dir: ${{ runner.temp }}/cosign-v2
+
+      - name: Rename cosign v2 to cosign-v2
+        shell: bash
+        run: mv "$RUNNER_TEMP/cosign-v2/cosign" "$RUNNER_TEMP/cosign-v2/cosign-v2"
+
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           # Pin the TOOL, not just the installer action: the unpinned
           # 'latest' broke the v0.2.0 release when cosign v3 changed
-          # sign-blob to require --bundle. v2.6.x produces the .sig/.pem
-          # outputs our goreleaser signs block and SECURITY.md verification
-          # depend on. Migrating to the v3 bundle format is deliberate
-          # future work (goreleaser args + SECURITY.md together), and it
-          # also needs bronto-community/setup-bronto-cli updated: that
-          # action verifies the .sig/.pem pair with cosign v2.6.0.
-          cosign-release: "v2.6.6"
+          # sign-blob to require --bundle. v3 signs the .sigstore.json
+          # bundle. cosign v2.6.6 (installed above as cosign-v2) still
+          # writes the .sig/.pem pair, which setup-bronto-cli releases
+          # that predate bundle support download for every release they
+          # install. Drop the v2 install once those are gone (#354).
+          cosign-release: "v3.1.6"
 
       - name: Install syft
         uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
@@ -318,7 +328,7 @@ jobs:
   # verify-release installs the release just published the way users do, with
   # the project's own GitHub Action (bronto-community/setup-bronto-cli), on
   # every runner OS/arch the release ships for. That covers the published
-  # archives, checksums.txt and its cosign signature, and the action itself,
+  # archives, checksums.txt and its cosign bundle, and the action itself,
   # minutes after publishing instead of when a user reports a broken asset.
   # bronto-it has no protection rules, so this needs no second approval.
   verify-release:
@@ -375,6 +385,12 @@ jobs:
 
       # Runs on one Linux leg only: the assets are the same for every
       # runner. Missing assets or provenance fail the release check.
+      - name: Install cosign
+        if: matrix.runner == 'ubuntu-latest'
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: "v3.1.6"
+
       - name: Check release assets and provenance
         if: matrix.runner == 'ubuntu-latest'
         shell: bash
@@ -391,7 +407,7 @@ jobs:
           # in .goreleaser.yaml), plus the checksum signature files and the
           # provenance bundle.
           expected=$(mktemp)
-          for f in checksums.txt checksums.txt.sig checksums.txt.pem "bronto_${version}.intoto.jsonl"; do
+          for f in checksums.txt checksums.txt.sig checksums.txt.pem checksums.txt.sigstore.json "bronto_${version}.intoto.jsonl"; do
             echo "$f" >> "$expected"
           done
           for os in darwin linux windows; do
@@ -412,7 +428,13 @@ jobs:
           archive="bronto_${version}_linux_amd64.tar.gz"
           mkdir verify && cd verify
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" \
-            --pattern "$archive" --pattern "bronto_${version}.intoto.jsonl"
+            --pattern "$archive" --pattern "bronto_${version}.intoto.jsonl" \
+            --pattern checksums.txt --pattern checksums.txt.sigstore.json
+          # The bundle is signed by this workflow for exactly this tag.
+          cosign verify-blob --bundle checksums.txt.sigstore.json \
+            --certificate-identity "https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release.yml@refs/tags/${TAG}" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            checksums.txt
           # Offline against the attached bundle, then online against the
           # attestation store.
           gh attestation verify "$archive" --repo "$GITHUB_REPOSITORY" \
