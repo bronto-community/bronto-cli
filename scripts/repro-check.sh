@@ -5,7 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-GORELEASER="go run github.com/goreleaser/goreleaser/v2@v2.17.0"
+: "${GORELEASER:?run this through make repro, which sets the goreleaser pin}"
 
 sums() {
   (cd dist && find . -type f \( -name '*.tar.gz' -o -name '*.zip' -o -name '*.deb' -o -name '*.rpm' \

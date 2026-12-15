@@ -116,16 +116,21 @@ demo-traces:
 browser:
 	scripts/test-browser
 
+# GORELEASER is the one goreleaser pin for local builds: release-dry,
+# snapshot and repro (through scripts/repro-check.sh). It matches the
+# version release.yml runs, so what's validated locally is what the
+# release executes (lint-workflows rejects floating versions).
+GORELEASER := go run github.com/goreleaser/goreleaser/v2@v2.20.6
+export GORELEASER
+
 # release-dry validates the goreleaser config without building anything.
-# Pinned to the same version release.yml runs, so what's validated locally
-# is what the release executes (lint-workflows rejects floating versions).
 release-dry:
-	go run github.com/goreleaser/goreleaser/v2@v2.20.6 check
+	$(GORELEASER) check
 
 # snapshot runs a full local release build (all platforms) into dist/
 # without publishing anything, for verifying packaging end-to-end.
 snapshot:
-	go run github.com/goreleaser/goreleaser/v2@v2.20.6 release --snapshot --clean --skip=publish
+	$(GORELEASER) release --snapshot --clean --skip=publish
 
 # repro builds a snapshot twice and fails if the artifacts differ.
 repro:
