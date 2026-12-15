@@ -3,11 +3,13 @@ package cli
 import (
 	"bytes"
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,6 +19,7 @@ import (
 
 	"github.com/zalando/go-keyring"
 
+	"github.com/bronto-community/bronto-cli/internal/api"
 	"github.com/bronto-community/bronto-cli/internal/auth"
 	"github.com/bronto-community/bronto-cli/internal/clierr"
 	"github.com/bronto-community/bronto-cli/internal/secrets"
@@ -492,16 +495,75 @@ func TestHeadlessSignupStopsOnAnAccountRefusal(t *testing.T) {
 // An interrupt exits without printing its error, so the way into the
 // account is printed on stderr.
 func TestHeadlessSignupInterruptSaysHowIntoTheAccount(t *testing.T) {
-	pool := &fakePool{signIns: []error{context.Canceled}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	// The sign-in fails with an ordinary error: only the cancelled command
+	// context says this is an interrupt.
+	pool := &fakePool{signIns: []error{errors.New("connection reset")}, onSignIn: cancel}
 	headlessEnv(t, pool)
 	withoutKeychain(t)
-	_, stderr, err := runCLI(t, headlessArgs...)
+	_, stderr, err := runCLIContext(t, ctx, headlessArgs...)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v", err)
 	}
 	wantPasswordNotStored(t, pool)
 	if !strings.Contains(stderr, "Forgot password") {
 		t.Fatalf("stderr: %s", stderr)
+	}
+}
+
+// Any failure after the account exists says so, not only a typed one: here
+// the credentials file can't take the key.
+func TestHeadlessSignupUntypedFailureKeepsTheRecoveryHint(t *testing.T) {
+	pool := &fakePool{onSignIn: func() {
+		// A directory where the credentials file goes: reading it fails, as
+		// does writing the key into it.
+		_ = os.MkdirAll(filepath.Join(os.Getenv("BRONTO_CONFIG_DIR"), "bronto", "credentials"), 0o700)
+	}}
+	headlessEnv(t, pool)
+	withoutKeychain(t)
+	_, _, err := runCLI(t, headlessArgs...)
+	ce := wantCLIErr(t, err, "signup_unfinished", 1)
+	if !strings.Contains(ce.Hint, "Forgot password") || !strings.Contains(ce.Hint, "ada@example.com") {
+		t.Fatalf("hint %q", ce.Hint)
+	}
+	if ce.Message == "" || errors.Unwrap(ce) == nil || errors.Unwrap(ce).Error() != ce.Message {
+		t.Fatalf("the cause is lost: %q, %v", ce.Message, errors.Unwrap(ce))
+	}
+}
+
+// A bare "429 Too Many Requests" from a throttle or gateway is retried like
+// a 5xx.
+func TestHeadlessSignupRetriesABareTooManyRequests(t *testing.T) {
+	throttled := make([]error, 1000)
+	for i := range throttled {
+		throttled[i] = &auth.CognitoError{Type: "429 Too Many Requests"}
+	}
+	headlessEnv(t, &fakePool{signIns: throttled})
+	_, stderr, err := runCLI(t, append(headlessArgs, "--wait", "50ms")...)
+	ce := wantCLIErr(t, err, "timeout", 5)
+	if !strings.Contains(ce.Message, "429 Too Many Requests") || !strings.Contains(stderr, "retrying") {
+		t.Fatalf("message %q\nstderr: %s", ce.Message, stderr)
+	}
+}
+
+// A certificate that isn't trusted can't be fixed by waiting: the wait stops
+// at once.
+func TestHeadlessSignupStopsOnAPermanentNetworkError(t *testing.T) {
+	cause := &url.Error{Op: "Post", URL: "https://cognito-idp.example", Err: x509.UnknownAuthorityError{}}
+	failing := make([]error, 1000)
+	for i := range failing {
+		failing[i] = api.ClassifyTransportError(context.Background(), cause)
+	}
+	pool := &fakePool{signIns: failing}
+	headlessEnv(t, pool)
+	_, _, err := runCLI(t, append(headlessArgs, "--wait", "1m")...)
+	ce := wantCLIErr(t, err, "network_error", 1)
+	if ce.Retryable || !strings.Contains(ce.Hint, "Forgot password") {
+		t.Fatalf("%#v", ce)
+	}
+	if len(pool.signInPw) != 1 {
+		t.Fatalf("%d sign-ins, want 1", len(pool.signInPw))
 	}
 }
 
