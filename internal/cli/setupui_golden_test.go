@@ -94,6 +94,8 @@ func goldenTmpRegexp(roots []string) *regexp.Regexp {
 
 // normalizeSetupOutput replaces what differs between runs: temp paths,
 // key names made from them, the search link's time range.
+var goldenWinSepRe = regexp.MustCompile(`([\w.-])\\([\w.-])`)
+
 func normalizeSetupOutput(s string) string { return normalizeSetupOutputWith(s, goldenTmpRe) }
 
 // normalizeSetupOutputWith replaces the temp directory with <TMP>, writes the
@@ -105,6 +107,8 @@ func normalizeSetupOutputWith(s string, tmpRe *regexp.Regexp) string {
 	s = tmpRe.ReplaceAllStringFunc(s, func(p string) string {
 		return "<TMP>" + strings.ReplaceAll(tmpRe.FindStringSubmatch(p)[1], `\`, "/")
 	})
+	// Relative paths outside the temp directory (bronto\obi-values.yaml).
+	s = goldenWinSepRe.ReplaceAllString(s, "$1/$2")
 	s = goldenPadRe.ReplaceAllString(s, "$1  ")
 	return goldenCommitRe.ReplaceAllString(s, "<SHA>")
 }
@@ -227,11 +231,13 @@ func TestNormalizeSetupOutputWindows(t *testing.T) {
 	in := "  modify  " + dir + `\docker-compose.yml     add x` + "\n" +
 		"  create  " + dir + `\bronto\obi.yaml        OBI` + "\n" +
 		"  create  c:/users/runner~1/appdata/local/temp/TestX1/002/.env  key\n" +
-		"made in " + root + `\bronto-cluster-42\bronto\obi-values.yaml` + "\n"
+		"made in " + root + `\bronto-cluster-42\bronto\obi-values.yaml` + "\n" +
+		"  create  bronto\\collector-values.yaml  Helm values\n"
 	want := "  modify  <TMP>/docker-compose.yml  add x\n" +
 		"  create  <TMP>/bronto/obi.yaml  OBI\n" +
 		"  create  <TMP>/.env  key\n" +
-		"made in <TMP>/bronto/obi-values.yaml\n"
+		"made in <TMP>/bronto/obi-values.yaml\n" +
+		"  create  bronto/collector-values.yaml  Helm values\n"
 	if got := normalizeSetupOutputWith(in, re); got != want {
 		t.Fatalf("got:\n%q\nwant:\n%q", got, want)
 	}

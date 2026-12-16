@@ -157,13 +157,14 @@ func TestAnimUIAgentRun(t *testing.T) {
 	}
 	u.Stop()
 
-	u.AgentStart("/w", "plain")
-	u.AgentEvent(agent.Event{Kind: agent.EventTool, Tool: "Read", Detail: "/w/agent.py"})
+	w := filepath.FromSlash("/w")
+	u.AgentStart(w, "plain")
+	u.AgentEvent(agent.Event{Kind: agent.EventTool, Tool: "Read", Detail: filepath.Join(w, "agent.py")})
 	if s, _ := screen(term.String()); !strings.Contains(s, "Claude Code is reading agent.py") || !strings.Contains(s, "█▀") {
 		t.Errorf("agent frame:\n%s", s)
 	}
-	u.AgentEvent(agent.Event{Kind: agent.EventEdit, Tool: "Edit", Path: "/w/telemetry.py", Created: true, Added: 38})
-	u.AgentEvent(agent.Event{Kind: agent.EventEdit, Tool: "Edit", Path: "/w/agent.py", Added: 4, Removed: 1})
+	u.AgentEvent(agent.Event{Kind: agent.EventEdit, Tool: "Edit", Path: filepath.Join(w, "telemetry.py"), Created: true, Added: 38})
+	u.AgentEvent(agent.Event{Kind: agent.EventEdit, Tool: "Edit", Path: filepath.Join(w, "agent.py"), Added: 4, Removed: 1})
 	u.AgentEvent(agent.Event{Kind: agent.EventToolDone, Tool: "Edit"})
 	if s, _ := screen(term.String()); !strings.Contains(s, "Claude Code is thinking · 2 edits") {
 		t.Errorf("agent status after edits:\n%s", s)
