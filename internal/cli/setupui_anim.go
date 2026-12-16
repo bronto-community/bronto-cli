@@ -525,7 +525,7 @@ func (u *animUI) Finish(w io.Writer, _, link, next string) {
 	if link == "" {
 		return
 	}
-	shown := osc8(link, link)
+	shown := osc8(link, "Open in Bronto ↗")
 	nextLine := ""
 	if next != "" {
 		nextLine = paint(sgrDim, "  Next: ") + next + "\n"

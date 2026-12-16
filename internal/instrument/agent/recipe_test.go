@@ -1,9 +1,11 @@
 package agent
 
 import (
+	"io/fs"
 	"os"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/bronto-community/bronto-cli/internal/instrument"
 	"github.com/bronto-community/bronto-cli/internal/instrument/canitrace"
@@ -50,6 +52,9 @@ func TestPromptRecipeSection(t *testing.T) {
 		"Measured start command: `node --import ./otel-setup.mjs {entrypoint}` in place of `node {entrypoint}`",
 		"capture is OFF in this plan. The recipe records content (`acmeTelemetry({ recordContent: true })`); apply `acmeTelemetry({ recordContent: false })` in its place",
 		"- duplicate-spans: Acme's own client spans",
+		"- `ACME_OTEL_CONTENT=none`\n",
+		"- `ACME_OTEL_REDACT=1`\n",
+		"these measured checks are expected to fail: `usage.input_tokens`, `usage.output_tokens`. Pass that on to the person",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("prompt lacks %q", want)
@@ -73,6 +78,50 @@ func TestPromptRecipeSection(t *testing.T) {
 	}
 	if !strings.Contains(on, "capture is ON in this plan, so keep the recipe's `acmeTelemetry({ recordContent: true })`") {
 		t.Error("with capture on, the prompt must keep the recipe's content setting")
+	}
+	if strings.Contains(on, "ACME_OTEL_CONTENT") || strings.Contains(on, "expected to fail") {
+		t.Error("off_env and off_loses apply only with content off")
+	}
+}
+
+// Rubric 2 and later measure tool and agent scenarios, so the recipe's
+// single-call limit is dropped; rubric 1 keeps it.
+func TestPromptRecipeRubricWording(t *testing.T) {
+	const limit = "not agent loops or tool calls"
+	one, err := BuildPrompt(recipeInput(t, "npm", "acme-agents", false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(one, limit) {
+		t.Error("rubric 1 must keep the single-call limit")
+	}
+	in := recipeInput(t, "npm", "acme-agents", false)
+	fix := os.DirFS("../canitrace/testdata")
+	idx, err := fs.ReadFile(fix, canitrace.IndexPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := fstest.MapFS{canitrace.IndexPath: {Data: []byte(strings.Replace(string(idx), `"rubric": "1"`, `"rubric": "2"`, 1))}}
+	subs, _ := fs.Glob(fix, "api/v1/subjects/*.json")
+	for _, s := range subs {
+		b, _ := fs.ReadFile(fix, s)
+		m[s] = &fstest.MapFile{Data: b}
+	}
+	cat, err := canitrace.Open(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref, err := cat.Lookup("npm", "acme-agents")
+	if err != nil || ref == nil || ref.Rubric != "2" {
+		t.Fatalf("Lookup = %+v, %v", ref, err)
+	}
+	in.Plan.Steps[0].Recipe, in.Plan.Steps[1].Recipe, in.Recipes = ref, ref, cat
+	two, err := BuildPrompt(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(two, limit) || !strings.Contains(two, "rubric 2, measured") {
+		t.Error("rubric 2 must drop the single-call limit")
 	}
 }
 

@@ -184,7 +184,11 @@ func writeRecipe(b *strings.Builder, sr stepRecipe, capture bool) {
 		fmt.Fprintf(b, ", measured as: %s", strings.TrimSuffix(ref.Hint, "."))
 	}
 	fmt.Fprintf(b, ". Layer %s (%s), runs in the process, %d%% of the scored checks; rubric %s, measured %s.", r.Layer, r.Title, r.Standing.Percent, ref.Rubric, r.Measured)
-	b.WriteString(" It measures single LLM calls only, not agent loops or tool calls: the framework playbook's agent-tree checks still apply.\n\n")
+	if canitrace.RubricSingleCallOnly(ref.Rubric) {
+		b.WriteString(" It measures single LLM calls only, not agent loops or tool calls: the framework playbook's agent-tree checks still apply.\n\n")
+	} else {
+		b.WriteString("\n\n")
+	}
 	if r.Expect.Summary != "" {
 		fmt.Fprintf(b, "Measured result: %s\n\n", r.Expect.Summary)
 	}
@@ -255,6 +259,16 @@ func writeRecipe(b *strings.Builder, sr stepRecipe, capture bool) {
 		fmt.Fprintf(b, "Message content: capture is ON in this plan, so keep the recipe's `%s`.\n\n", c.Setting)
 	case c.Captured != nil && *c.Captured:
 		fmt.Fprintf(b, "Message content: capture is OFF in this plan. The recipe records content (`%s`); apply `%s` in its place, also in the set-up file above.\n\n", c.Setting, c.Off)
+		if len(c.OffEnv) > 0 {
+			b.WriteString("Also set these environment variables for content off, as configuration or documentation next to the Bronto environment (never secrets):\n\n")
+			for _, e := range c.OffEnv {
+				fmt.Fprintf(b, "- `%s=%s`\n", e.Name, e.Value)
+			}
+			b.WriteString("\n")
+		}
+		if len(c.OffLoses) > 0 {
+			fmt.Fprintf(b, "With content off, these measured checks are expected to fail: %s. Pass that on to the person as a caveat (for example, token counts may be lost).\n\n", "`"+strings.Join(c.OffLoses, "`, `")+"`")
+		}
 	case c.Captured != nil && capture:
 		fmt.Fprintf(b, "Message content: the recipe records none%s, but capture is ON in this plan: turn it on with the framework playbook's switch.\n\n", codeParen(c.Setting))
 	case c.Captured != nil:

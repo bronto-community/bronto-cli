@@ -343,6 +343,11 @@
           "captured": true,
           "setting": "acmeTelemetry({ recordContent: true })",
           "off": "acmeTelemetry({ recordContent: false })",
+          "off_env": [
+            { "name": "ACME_OTEL_CONTENT", "value": "none" },
+            { "name": "ACME_OTEL_REDACT", "value": "1" }
+          ],
+          "off_loses": ["usage.input_tokens", "usage.output_tokens"],
           "scored": false
         }
       },

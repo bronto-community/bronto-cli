@@ -14,9 +14,10 @@
 // canitrace. BRONTO_CANITRACE_DIR points at a local copy instead, for
 // trying data that isn't embedded yet.
 //
-// canitrace measures single LLM calls (a plain, a cached and a failed chat
-// call), not agent loops or tool calls: a recipe never vouches for an
-// agent trace.
+// Rubric 1 measures single LLM calls (a plain, a cached and a failed chat
+// call), not agent loops or tool calls: such a recipe never vouches for an
+// agent trace. Rubric 2 and later also measure tool and agent scenarios;
+// see RubricSingleCallOnly.
 package canitrace
 
 import (
@@ -28,6 +29,7 @@ import (
 	"os"
 	"path"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -226,6 +228,18 @@ type Content struct {
 	// Captured, the setting that turns recording off.
 	Setting string `json:"setting"`
 	Off     string `json:"off"`
+	// OffEnv, when present with Off, is the environment that turns
+	// recording off: every pair is set. Optional.
+	OffEnv []OffEnv `json:"off_env"`
+	// OffLoses lists the check ids expected to fail with content off.
+	// Optional.
+	OffLoses []string `json:"off_loses"`
+}
+
+// OffEnv is one environment variable to set when content capture is off.
+type OffEnv struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
 }
 
 // Caveat is a warning about the recipe.
@@ -457,4 +471,12 @@ func (c *Catalog) document(subject, href string) (*Document, error) {
 	}
 	c.docs[subject] = &d
 	return &d, nil
+}
+
+// RubricSingleCallOnly reports whether recipes of a rubric version measure
+// single LLM calls only (rubric 1, or a version that doesn't parse), not
+// agent loops or tool calls.
+func RubricSingleCallOnly(version string) bool {
+	n, err := strconv.Atoi(strings.TrimSpace(version))
+	return err != nil || n < 2
 }

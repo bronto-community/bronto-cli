@@ -309,3 +309,27 @@ func TestRunChecksSeveralServices(t *testing.T) {
 		t.Errorf("wheres = %q", q.wheres)
 	}
 }
+
+// Missing logs read differently for OBI, which sends none, and for a
+// service instrumented in code, which should.
+func TestRunChecksNoLogsWording(t *testing.T) {
+	const run = "6b4f2ac3"
+	for _, tc := range []struct {
+		code      bool
+		want, fix string
+		notWant   string
+	}{
+		{false, "fine for OBI", "logs exporter", ""},
+		{true, "code-instrumented service sends none yet", "log bridge", "OBI"},
+	} {
+		q := &fakeQuerier{rows: loadRows(t, recordedRun), runID: run}
+		r, err := RunChecks(context.Background(), q, CheckRequest{Services: []string{"cli-test-instrument-langgraph"}, RunID: run, Code: tc.code}, "Last 1 hour")
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := checksByName(r)["logs:cli-test-instrument-langgraph"]
+		if c.OK || !strings.Contains(c.Detail, tc.want) || !strings.Contains(c.Fix, tc.fix) || (tc.notWant != "" && strings.Contains(c.Detail, tc.notWant)) {
+			t.Errorf("code=%v: %+v", tc.code, c)
+		}
+	}
+}

@@ -31,6 +31,8 @@ type checkOptions struct {
 	runID, since string
 	expect       []string
 	wait         time.Duration
+	// code: the services were instrumented in code (the last setup was app).
+	code bool
 	// from replaces since when set: the last setup's time.
 	from time.Time
 	// target labels the report: what the last setup instrumented.
@@ -141,7 +143,7 @@ func runCheck(ctx context.Context, app *App, o checkOptions) error {
 			label = "the last " + o.since
 		}
 	}
-	req := instrument.CheckRequest{Services: o.services, RunID: o.runID, Expect: o.expect}
+	req := instrument.CheckRequest{Services: o.services, RunID: o.runID, Expect: o.expect, Code: o.code}
 	for _, e := range o.expect {
 		if e == "no-content" {
 			req.NoFields = []string{"gen_ai.input.messages", "gen_ai.output.messages"}

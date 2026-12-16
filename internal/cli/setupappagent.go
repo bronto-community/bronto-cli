@@ -340,7 +340,7 @@ func runSmoke(ctx context.Context, dir, smoke string, env []string, timeout time
 // services, since it ran.
 func checkSince(ctx context.Context, app *App, rec lastSetup) (instrument.Report, error) {
 	q := &brontoQuerier{app: app, client: bronto.NewClient(app.HTTPClient, app.Config.BaseURL()), from: rec.AppliedAt.Add(-watchSkew)}
-	req := instrument.CheckRequest{Services: rec.Services, RunID: rec.RunID, Expect: []string{"genai"}}
+	req := instrument.CheckRequest{Services: rec.Services, RunID: rec.RunID, Expect: []string{"genai"}, Code: true}
 	return instrument.RunChecks(ctx, q, req, "since the smoke run")
 }
 

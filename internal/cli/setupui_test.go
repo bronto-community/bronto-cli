@@ -196,7 +196,7 @@ func TestAnimUIAgentRun(t *testing.T) {
 		"  ✔ support-agent\n      invoke_agent support-agent",
 		"      ├─ chat claude-sonnet          812 tokens  1.2 s\n      ├─ execute_tool lookup_order               42 ms\n      └─ chat claude-sonnet          985 tokens  1.1 s\n",
 		"< Data is in Bronto! >",
-		"✔ Data is in Bronto → https://bronto.example/x\n  Next: bronto traces show t1",
+		"✔ Data is in Bronto → Open in Bronto ↗\n  Next: bronto traces show t1",
 	}
 	for _, w := range want {
 		if !strings.Contains(s, w) {
@@ -208,8 +208,8 @@ func TestAnimUIAgentRun(t *testing.T) {
 			t.Errorf("live text %q left on screen:\n%s", gone, s)
 		}
 	}
-	if !strings.Contains(term.String(), "\x1b]8;;https://bronto.example/x\x1b\\https://bronto.example/x\x1b]8;;\x1b\\") {
-		t.Error("the link isn't an OSC 8 hyperlink with the URL shown")
+	if !strings.Contains(term.String(), "\x1b]8;;https://bronto.example/x\x1b\\Open in Bronto ↗\x1b]8;;\x1b\\") {
+		t.Error("the link isn't an OSC 8 hyperlink with a short label")
 	}
 }
 
@@ -256,7 +256,7 @@ func TestAnimUINarrowHasNoMascot(t *testing.T) {
 	if strings.ContainsAny(s, "█▀▄") {
 		t.Errorf("mascot on a narrow terminal:\n%s", s)
 	}
-	if want := "bronto setup cluster · kind-dev\nWaiting for GenAI calls…\n✔ Data is in Bronto → https://bronto.example/x"; s != want {
+	if want := "bronto setup cluster · kind-dev\nWaiting for GenAI calls…\n✔ Data is in Bronto → Open in Bronto ↗"; s != want {
 		t.Errorf("screen:\n%s\nwant:\n%s", s, want)
 	}
 }
@@ -440,7 +440,7 @@ func TestSetupDemo(t *testing.T) {
 			}
 			u.Close()
 			s, visible := screen(term.String())
-			if !visible || !strings.Contains(s, "✔ Data is in Bronto → "+demoLink) || !strings.Contains(s, "└─ chat claude-sonnet          985 tokens") {
+			if !visible || !strings.Contains(s, "✔ Data is in Bronto → Open in Bronto ↗") || !strings.Contains(s, "└─ chat claude-sonnet          985 tokens") {
 				t.Errorf("animated demo (cursor visible %v):\n%s", visible, s)
 			}
 		})
@@ -491,7 +491,7 @@ func TestSetupComposeAnimated(t *testing.T) {
 	o, _ := screen(out)
 	n, _ := screen(notes)
 	for _, want := range []string{"Plan: OBI sidecar for agent, api + collector → Bronto (eu)", "  ✔ agent\n      chat claude-sonnet-5-5",
-		"      chat claude-sonnet-5-5", "< Data is in Bronto! >", "✔ Data is in Bronto → https://app.eu.bronto.io/org/org-1/search?", "Next: bronto traces show trace-agent"} {
+		"      chat claude-sonnet-5-5", "< Data is in Bronto! >", "✔ Data is in Bronto → Open in Bronto ↗", "Next: bronto traces show trace-agent"} {
 		if !strings.Contains(o, want) {
 			t.Errorf("stdout lacks %q:\n%s", want, o)
 		}
@@ -552,7 +552,7 @@ func TestSetupAppAgentAnimated(t *testing.T) {
 		t.Errorf("progress lines under the live view:\n%s", n)
 	}
 	o, _ := screen(out)
-	if strings.Contains(o, "Open in Bronto:") || !strings.Contains(o, "✔ Data is in Bronto → https://app.eu.bronto.io/org/org-1/search?") || !strings.Contains(o, "Smoke run: ok") {
+	if strings.Contains(o, "Open in Bronto:") || !strings.Contains(o, "✔ Data is in Bronto → Open in Bronto ↗") || !strings.Contains(o, "Smoke run: ok") {
 		t.Errorf("stdout:\n%s", o)
 	}
 }

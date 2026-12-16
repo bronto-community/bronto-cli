@@ -4,8 +4,8 @@
 
 == stderr:
 ✓ <TMP>/docker-compose.yml updated
-✓ <TMP>/obi.yaml created
-✓ <TMP>/collector.yaml created
+✓ <TMP>/bronto/obi.yaml created
+✓ <TMP>/bronto/collector.yaml created
 Starting the stack (docker compose up -d)...
 ✓ stack started (0s)
 Waiting for GenAI calls… use your app (Ctrl-C to stop; check later with `bronto setup verify`)

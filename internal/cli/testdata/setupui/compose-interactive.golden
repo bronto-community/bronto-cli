@@ -1,10 +1,10 @@
 == exit: 0
 == stdout:
 Plan: OBI sidecar for agent, api + collector → Bronto (eu)
-  modify  <TMP>/docker-compose.yml     add bronto-obi-agent, bronto-obi-api (privileged, in their service's PID and network namespace, no Docker socket) and bronto-collector
-  create  <TMP>/obi.yaml        OBI configuration (GenAI capture on), shared by the sidecars
-  create  <TMP>/collector.yaml  collector configuration (exports to Bronto)
-  create  <TMP>/.env                   BRONTO_INGEST_KEY (the new ingestion key; the plan never shows it)
+  modify  <TMP>/docker-compose.yml  add bronto-obi-agent, bronto-obi-api (privileged, in their service's PID and network namespace, no Docker socket) and bronto-collector
+  create  <TMP>/bronto/obi.yaml  OBI configuration (GenAI capture on), shared by the sidecars
+  create  <TMP>/bronto/collector.yaml  collector configuration (exports to Bronto)
+  create  <TMP>/.env  BRONTO_INGEST_KEY (the new ingestion key; the plan never shows it)
   key     create ingestion-only key bronto-ingest-compose-<PROJECT> (no expiry), stored in .env
   Message content off · baseline tier · the full plan: --dry-run --json
 Waiting for GenAI calls… use your app (Ctrl-C to stop; check later with `bronto setup verify`)
@@ -16,7 +16,7 @@ Data is in Bronto → <LINK>
 Apply? [y/N]: ✓ created ingestion key bronto-ingest-compose-<PROJECT> (no expiry)
 ✓ <TMP>/.env: BRONTO_INGEST_KEY set
 ✓ <TMP>/docker-compose.yml updated
-✓ <TMP>/obi.yaml created
-✓ <TMP>/collector.yaml created
+✓ <TMP>/bronto/obi.yaml created
+✓ <TMP>/bronto/collector.yaml created
 Start the stack now (docker compose up -d)? [Y/n]: Starting the stack (docker compose up -d)...
 ✓ stack started (0s)

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
 
@@ -62,16 +63,49 @@ func exitOf(err error) string {
 var (
 	goldenLinkRe   = regexp.MustCompile(`https://app\.eu\.bronto\.io/org/org-1/search\?\S+`)
 	goldenKeyRe    = regexp.MustCompile(`bronto-ingest-compose-[A-Za-z0-9_-]+`)
-	goldenTmpRe    = regexp.MustCompile(`(/private)?` + regexp.QuoteMeta(filepath.Clean(os.TempDir())) + `/[^\s:'")]*`)
 	goldenCommitRe = regexp.MustCompile(`\b[0-9a-f]{12}\b`)
+	goldenPadRe    = regexp.MustCompile(`(<TMP>\S*) {2,}`)
+	goldenTmpRe    = goldenTmpRegexp(tempRoots())
 )
+
+// tempRoots lists the spellings of the temp directory the output may use:
+// as os.TempDir reports it and with symlinks resolved (macOS /var is
+// /private/var, Windows may swap an 8.3 short name for the long one).
+func tempRoots() []string {
+	roots := []string{filepath.Clean(os.TempDir())}
+	if r, err := filepath.EvalSymlinks(roots[0]); err == nil && r != roots[0] {
+		roots = append(roots, filepath.Clean(r))
+	}
+	return roots
+}
+
+// goldenTmpRegexp matches a directory made by t.TempDir() (<temp>/<TestName><n>/001)
+// or os.MkdirTemp (<temp>/<name><n>) plus the rest of the path. Separators match either way and the root
+// case-insensitively, so Windows paths work.
+func goldenTmpRegexp(roots []string) *regexp.Regexp {
+	var alts []string
+	for _, r := range roots {
+		q := regexp.QuoteMeta(strings.ReplaceAll(r, `\`, "/"))
+		q = strings.ReplaceAll(q, "/", `[\\/]`)
+		alts = append(alts, q)
+	}
+	return regexp.MustCompile(`(?i)(?:/private)?(?:` + strings.Join(alts, "|") + `)[\\/][^\\/\s]+(?:[\\/]\d{3})?((?:[\\/][^\s:'")\\/]+)*)`)
+}
 
 // normalizeSetupOutput replaces what differs between runs: temp paths,
 // key names made from them, the search link's time range.
-func normalizeSetupOutput(s string) string {
+func normalizeSetupOutput(s string) string { return normalizeSetupOutputWith(s, goldenTmpRe) }
+
+// normalizeSetupOutputWith replaces the temp directory with <TMP>, writes the
+// rest of the path with forward slashes, and collapses the padding after a
+// path (plan table columns depend on how long the temp path is).
+func normalizeSetupOutputWith(s string, tmpRe *regexp.Regexp) string {
 	s = goldenLinkRe.ReplaceAllString(s, "<LINK>")
 	s = goldenKeyRe.ReplaceAllString(s, "bronto-ingest-compose-<PROJECT>")
-	s = goldenTmpRe.ReplaceAllStringFunc(s, func(p string) string { return "<TMP>/" + filepath.Base(p) })
+	s = tmpRe.ReplaceAllStringFunc(s, func(p string) string {
+		return "<TMP>" + strings.ReplaceAll(tmpRe.FindStringSubmatch(p)[1], `\`, "/")
+	})
+	s = goldenPadRe.ReplaceAllString(s, "$1  ")
 	return goldenCommitRe.ReplaceAllString(s, "<SHA>")
 }
 
@@ -181,4 +215,23 @@ func goldenAppAgent(t *testing.T) (string, string, error) {
 	}
 	srv, _ := fakeSpanSearch(t, []map[string]any{chatSpan("app-pydantic", "claude-sonnet-5-5")}, []string{"app-pydantic"})
 	return setupRun(t, srv.URL, "y\n", true, "setup", "app", dir, "--agent", "claude", "--smoke", "true", "--wait", "1m")
+}
+
+// TestNormalizeSetupOutputWindows runs the normaliser over Windows-style
+// output, which CI on Windows is the only other place to see.
+func TestNormalizeSetupOutputWindows(t *testing.T) {
+	const root = `C:\Users\RUNNER~1\AppData\Local\Temp`
+	const dir = root + `\TestSetupPlainOutputGoldencompose-interactive309760495\001`
+	re := goldenTmpRegexp([]string{root})
+	in := "  modify  " + dir + `\docker-compose.yml     add x` + "\n" +
+		"  create  " + dir + `\bronto\obi.yaml        OBI` + "\n" +
+		"  create  c:/users/runner~1/appdata/local/temp/TestX1/002/.env  key\n" +
+		"made in " + root + `\bronto-cluster-42\bronto\obi-values.yaml` + "\n"
+	want := "  modify  <TMP>/docker-compose.yml  add x\n" +
+		"  create  <TMP>/bronto/obi.yaml  OBI\n" +
+		"  create  <TMP>/.env  key\n" +
+		"made in <TMP>/bronto/obi-values.yaml\n"
+	if got := normalizeSetupOutputWith(in, re); got != want {
+		t.Fatalf("got:\n%q\nwant:\n%q", got, want)
+	}
 }

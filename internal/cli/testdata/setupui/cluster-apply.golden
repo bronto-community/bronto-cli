@@ -9,9 +9,9 @@ Plan: OBI DaemonSet (namespace shop) + collector in kind-dev → Bronto (eu)
   Message content off · baseline tier · the full plan: --dry-run --json
 
 == stderr:
-✓ <TMP>/obi-values.yaml created
-✓ <TMP>/collector-values.yaml created
+✓ <TMP>/bronto/obi-values.yaml created
+✓ <TMP>/bronto/collector-values.yaml created
 ✓ ran kubectl --context kind-dev apply -f -
-✓ ran helm upgrade --install bronto-collector opentelemetry-collector --repo https://open-telemetry.github.io/opentelemetry-helm-charts --version 0.184.3 -n bronto --create-namespace -f <TMP>/collector-values.yaml --wait --timeout 5m --kube-context kind-dev
-✓ ran helm upgrade --install bronto-obi opentelemetry-ebpf-instrumentation --repo https://open-telemetry.github.io/opentelemetry-helm-charts --version 0.16.7 -n bronto --create-namespace -f <TMP>/obi-values.yaml --wait --timeout 5m --kube-context kind-dev
+✓ ran helm upgrade --install bronto-collector opentelemetry-collector --repo https://open-telemetry.github.io/opentelemetry-helm-charts --version 0.184.3 -n bronto --create-namespace -f <TMP>/bronto/collector-values.yaml --wait --timeout 5m --kube-context kind-dev
+✓ ran helm upgrade --install bronto-obi opentelemetry-ebpf-instrumentation --repo https://open-telemetry.github.io/opentelemetry-helm-charts --version 0.16.7 -n bronto --create-namespace -f <TMP>/bronto/obi-values.yaml --wait --timeout 5m --kube-context kind-dev
 Check that data arrives: bronto setup verify

@@ -38,8 +38,8 @@ Plan: instrument app-pydantic in code (pydantic-ai, anthropic) → Bronto (eu)
   Message content off · full tier · the full plan: --dry-run --json
 Let Claude Code change the code in <TMP>/app-pydantic? [y/N]: 
 Running Claude Code (model sonnet, at most 30 turns, $3.00)...
-  agent: tries Read <TMP>/pyproject.toml
-  agent: tries Edit <TMP>/telemetry.py
+  agent: tries Read <TMP>/app-pydantic/pyproject.toml
+  agent: tries Edit <TMP>/app-pydantic/telemetry.py
 
 Smoke run (true)...
 Waiting for the smoke run's GenAI calls (up to 1m)...

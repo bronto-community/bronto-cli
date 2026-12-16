@@ -83,6 +83,7 @@ func newSetupVerifyCmd() *cobra.Command {
 				}
 				checkMode = true
 				check.services, check.runID, check.target = rec.Services, rec.RunID, rec.label()
+				check.code = rec.Kind == instrument.KindApp
 				if !cmd.Flags().Changed("since") {
 					// Since the setup, but no more than a day back.
 					check.from = rec.AppliedAt.Add(-watchSkew)

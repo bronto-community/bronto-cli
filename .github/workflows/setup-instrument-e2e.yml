@@ -142,11 +142,13 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      # Pinned: the replay scripts depend on Claude Code's tools and request shapes; bump it
-      # together with a replay run (and a new recording if its tools change).
+      # Pinned by examples/instrument/agent-replay/claude-code/package-lock.json: the replay scripts
+      # depend on Claude Code's tools and request shapes; bump it together with a replay run
+      # (and a new recording if its tools change).
       - name: Install Claude Code and uv
         run: |
-          npm install -g --no-audit --no-fund @anthropic-ai/claude-code@2.1.346
+          npm ci --no-audit --no-fund --prefix examples/instrument/agent-replay/claude-code
+          echo "$PWD/examples/instrument/agent-replay/claude-code/node_modules/.bin" >> "$GITHUB_PATH"
           pipx install uv==0.13.15
           node --version
       # Claude Code gets a dummy ANTHROPIC_API_KEY and talks only to the mock; the test org's

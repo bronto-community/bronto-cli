@@ -86,6 +86,9 @@ type CheckRequest struct {
 	Expect   []string // genai
 	// NoFields must be absent (content capture off), e.g. gen_ai.input.messages.
 	NoFields []string
+	// Code is set when the services were instrumented in code (setup app),
+	// not by OBI or a baseline collector: they are expected to send logs.
+	Code bool
 }
 
 // Check is one line of the report.
@@ -237,9 +240,13 @@ func RunChecks(ctx context.Context, q Querier, r CheckRequest, since string) (Re
 			return rep, err
 		}
 		c := Check{Check: "logs:" + svc, OK: ln > 0, Count: &ln, Query: where}
-		if ln > 0 {
+		switch {
+		case ln > 0:
 			c.Detail = plural(ln, "log record") + " found"
-		} else {
+		case r.Code:
+			c.Detail = "no logs found (the code-instrumented service sends none yet)"
+			c.Fix = "Add the OpenTelemetry log bridge for the app's logging library and the logs exporter, with the same export settings, to correlate logs with traces."
+		default:
 			c.Detail = "no logs found (fine for OBI, which sends none)"
 			c.Fix = "To correlate logs with traces, add the OpenTelemetry logs exporter (or log bridge) to the service, with the same export settings."
 		}

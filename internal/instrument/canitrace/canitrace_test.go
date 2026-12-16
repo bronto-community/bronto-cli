@@ -52,6 +52,20 @@ func TestLookupInProcessRecipe(t *testing.T) {
 	if r.Expect.Content.Captured == nil || !*r.Expect.Content.Captured || r.Expect.Content.Off != "acmeTelemetry({ recordContent: false })" {
 		t.Errorf("content = %+v", r.Expect.Content)
 	}
+	if got := r.Expect.Content.OffEnv; len(got) != 2 || got[0] != (OffEnv{Name: "ACME_OTEL_CONTENT", Value: "none"}) {
+		t.Errorf("off_env = %+v", got)
+	}
+	if got := r.Expect.Content.OffLoses; len(got) != 2 || got[0] != "usage.input_tokens" {
+		t.Errorf("off_loses = %v", got)
+	}
+}
+
+func TestRubricSingleCallOnly(t *testing.T) {
+	for v, want := range map[string]bool{"1": true, "": true, "x": true, "2": false, "10": false} {
+		if got := RubricSingleCallOnly(v); got != want {
+			t.Errorf("RubricSingleCallOnly(%q) = %v, want %v", v, got, want)
+		}
+	}
 }
 
 // A recommended recipe that runs in the process is the in-process one.
