@@ -11,7 +11,10 @@ func TestAccountCommands(t *testing.T) {
 	checkCmdRequests(t, []cmdRequest{
 		{[]string{"policies", "list", "logset", tDash}, "GET /policies/resources/logset/" + tDash},
 		{[]string{"datasets", "resolve", "--from-expr", "env = 'prod'", "--where", "a = 1", "--since", "10m", "--match-type", "IEXACT"},
-			`POST /datasets/resolve {"from_expr":"env = 'prod'","match_type":"IEXACT","time_range":"Last 10 minutes","where":"a = 1"}`},
+			`POST /datasets/resolve {"from_expr":"env = 'prod'","match_type":"IEXACT","time_range":"Last 10 minutes","where":"SELECT * WHERE a = 1"}`},
+		// --where alone works, and a whole query passes through unchanged.
+		{[]string{"datasets", "resolve", "--where", "select * where a = 1", "--since", "10m"},
+			`POST /datasets/resolve {"time_range":"Last 10 minutes","where":"select * where a = 1"}`},
 		// A read, though a POST: --dry-run still sends it.
 		{[]string{"datasets", "resolve", "--from-expr", "a = 1", "--since", "10m", "--dry-run"},
 			`POST /datasets/resolve {"from_expr":"a = 1","time_range":"Last 10 minutes"}`},
@@ -19,8 +22,8 @@ func TestAccountCommands(t *testing.T) {
 			"PATCH /widgets/" + tDash + ` {"display":{"stacked_bars":true}}`},
 	})
 	checkCmdUsageErrors(t, [][]string{
-		{"datasets", "resolve", "--where", "a = 1"}, // live, the API answers 500 without --from-expr
-		{"widgets", "patch", tDash},                 // no body
+		{"datasets", "resolve"},     // neither --from-expr nor --where
+		{"widgets", "patch", tDash}, // no body
 	})
 
 	var got []string
