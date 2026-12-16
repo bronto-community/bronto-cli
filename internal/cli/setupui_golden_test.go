@@ -125,8 +125,9 @@ func assertSetupGolden(t *testing.T, name, got string) {
 	if err != nil {
 		t.Fatalf("reading golden %s: %v (run with -update-setup-golden)", path, err)
 	}
-	if got != string(want) {
-		t.Fatalf("setup output does not match %s:\n--- got ---\n%s\n--- want ---\n%s", path, got, want)
+	// A Windows checkout may turn the golden's line endings into CRLF.
+	if w := strings.ReplaceAll(string(want), "\r\n", "\n"); got != w {
+		t.Fatalf("setup output does not match %s:\n--- got ---\n%s\n--- want ---\n%s", path, got, w)
 	}
 }
 

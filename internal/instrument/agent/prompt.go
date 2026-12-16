@@ -267,7 +267,15 @@ func writeRecipe(b *strings.Builder, sr stepRecipe, capture bool) {
 			b.WriteString("\n")
 		}
 		if len(c.OffLoses) > 0 {
-			fmt.Fprintf(b, "With content off, these measured checks are expected to fail: %s. Pass that on to the person as a caveat (for example, token counts may be lost).\n\n", "`"+strings.Join(c.OffLoses, "`, `")+"`")
+			lost := make([]string, 0, len(c.OffLoses))
+			for _, l := range c.OffLoses {
+				if l.Title != "" {
+					lost = append(lost, fmt.Sprintf("`%s` (%s)", l.Check, l.Title))
+				} else {
+					lost = append(lost, "`"+l.Check+"`")
+				}
+			}
+			fmt.Fprintf(b, "With content off, these measured checks are expected to fail: %s. Pass that on to the person as a caveat (for example, token counts may be lost).\n\n", strings.Join(lost, ", "))
 		}
 	case c.Captured != nil && capture:
 		fmt.Fprintf(b, "Message content: the recipe records none%s, but capture is ON in this plan: turn it on with the framework playbook's switch.\n\n", codeParen(c.Setting))

@@ -55,7 +55,7 @@ func TestLookupInProcessRecipe(t *testing.T) {
 	if got := r.Expect.Content.OffEnv; len(got) != 2 || got[0] != (OffEnv{Name: "ACME_OTEL_CONTENT", Value: "none"}) {
 		t.Errorf("off_env = %+v", got)
 	}
-	if got := r.Expect.Content.OffLoses; len(got) != 2 || got[0] != "usage.input_tokens" {
+	if got := r.Expect.Content.OffLoses; len(got) != 2 || got[0].Check != "usage.input_tokens" || got[0].Title == "" {
 		t.Errorf("off_loses = %v", got)
 	}
 }

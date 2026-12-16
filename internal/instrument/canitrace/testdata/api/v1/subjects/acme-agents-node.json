@@ -347,7 +347,7 @@
             { "name": "ACME_OTEL_CONTENT", "value": "none" },
             { "name": "ACME_OTEL_REDACT", "value": "1" }
           ],
-          "off_loses": ["usage.input_tokens", "usage.output_tokens"],
+          "off_loses": [{"check": "usage.input_tokens", "title": "Input token count", "passes": 1}, {"check": "usage.output_tokens", "title": "Output token count", "passes": 1}],
           "scored": false
         }
       },

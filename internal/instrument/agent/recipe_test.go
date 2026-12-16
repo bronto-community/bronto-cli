@@ -54,7 +54,7 @@ func TestPromptRecipeSection(t *testing.T) {
 		"- duplicate-spans: Acme's own client spans",
 		"- `ACME_OTEL_CONTENT=none`\n",
 		"- `ACME_OTEL_REDACT=1`\n",
-		"these measured checks are expected to fail: `usage.input_tokens`, `usage.output_tokens`. Pass that on to the person",
+		"these measured checks are expected to fail: `usage.input_tokens` (Input token count), `usage.output_tokens` (Output token count). Pass that on to the person",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("prompt lacks %q", want)

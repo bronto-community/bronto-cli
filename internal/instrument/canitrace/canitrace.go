@@ -231,9 +231,9 @@ type Content struct {
 	// OffEnv, when present with Off, is the environment that turns
 	// recording off: every pair is set. Optional.
 	OffEnv []OffEnv `json:"off_env"`
-	// OffLoses lists the check ids expected to fail with content off.
+	// OffLoses lists the checks expected to fail with content off.
 	// Optional.
-	OffLoses []string `json:"off_loses"`
+	OffLoses []OffLoss `json:"off_loses"`
 }
 
 // OffEnv is one environment variable to set when content capture is off.
@@ -479,4 +479,12 @@ func (c *Catalog) document(subject, href string) (*Document, error) {
 func RubricSingleCallOnly(version string) bool {
 	n, err := strconv.Atoi(strings.TrimSpace(version))
 	return err != nil || n < 2
+}
+
+// OffLoss is a check the content-off setting is expected to lose, with
+// the capability passes it had as measured.
+type OffLoss struct {
+	Check  string `json:"check"`
+	Title  string `json:"title"`
+	Passes int    `json:"passes"`
 }
