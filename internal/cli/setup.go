@@ -95,7 +95,7 @@ func newSetupCmd() *cobra.Command {
 	remove.Flags().StringVar(&removeName, "name", "", "MCP server name (default from the MCP URL, e.g. bronto-eu)")
 	remove.Flags().BoolVar(&removeYes, "yes", false, "apply the displayed plan without prompting")
 	cmd.AddCommand(newSetupStatusCmd(), remove, newSetupHeadersCmd(), newSetupVerifyCmd(),
-		newSetupAppCmd(), newSetupComposeCmd(), newSetupClusterCmd())
+		newSetupAppCmd(), newSetupComposeCmd(), newSetupClusterCmd(), newSetupDemoCmd())
 	return cmd
 }
 

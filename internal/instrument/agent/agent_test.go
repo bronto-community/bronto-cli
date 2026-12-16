@@ -2,13 +2,16 @@ package agent
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bronto-community/bronto-cli/internal/instrument"
 )
@@ -304,5 +307,105 @@ func TestSnapshotChangedFiles(t *testing.T) {
 	after, _ := Snapshot(dir)
 	if got, want := ChangedFiles(before, after), []string{"main.py", "otel.py"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("ChangedFiles = %v, want %v", got, want)
+	}
+}
+
+func TestParseStreamEvents(t *testing.T) {
+	stream := `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"1","name":"Read","input":{"file_path":"/w/agent.py"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"1","content":"..."}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"2","name":"Edit","input":{"file_path":"/w/telemetry.py","old_string":"","new_string":"a\nb\nc\n"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"2","content":"ok"}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"3","name":"Edit","input":{"file_path":"/w/agent.py","old_string":"import x\nrun()\n","new_string":"import x\nimport telemetry\nsetup()\nrun()\n"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"3","content":"ok"}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"4","name":"Edit","input":{"file_path":"/etc/x","old_string":"a","new_string":"b"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"4","is_error":true,"content":"permission denied"}]}}
+{"type":"result","subtype":"success"}
+`
+	var got []Event
+	var progress bytes.Buffer
+	if _, err := parseStream(strings.NewReader(stream), &progress, func(e Event) { got = append(got, e) }); err != nil {
+		t.Fatal(err)
+	}
+	want := []Event{
+		{Kind: EventTool, Tool: "Read", Detail: "/w/agent.py"},
+		{Kind: EventToolDone, Tool: "Read", Detail: "/w/agent.py"},
+		{Kind: EventTool, Tool: "Edit", Detail: "/w/telemetry.py"},
+		{Kind: EventEdit, Tool: "Edit", Detail: "/w/telemetry.py", Path: "/w/telemetry.py", Created: true, Added: 3},
+		{Kind: EventToolDone, Tool: "Edit", Detail: "/w/telemetry.py"},
+		{Kind: EventTool, Tool: "Edit", Detail: "/w/agent.py"},
+		{Kind: EventEdit, Tool: "Edit", Detail: "/w/agent.py", Path: "/w/agent.py", Added: 2},
+		{Kind: EventToolDone, Tool: "Edit", Detail: "/w/agent.py"},
+		{Kind: EventTool, Tool: "Edit", Detail: "/etc/x"},
+		{Kind: EventToolDone, Tool: "Edit", Detail: "/etc/x", Failed: true},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("events:\n%+v\nwant:\n%+v", got, want)
+	}
+	// The progress lines stay as they were.
+	if !strings.HasPrefix(progress.String(), "  agent: tries Read /w/agent.py\n  agent: tries Edit /w/telemetry.py\n") {
+		t.Errorf("progress = %q", progress.String())
+	}
+}
+
+func TestLineDelta(t *testing.T) {
+	for _, tc := range []struct {
+		old, new     string
+		added, remov int
+	}{
+		{"", "a\nb\n", 2, 0},
+		{"a\nb\nc", "a\nB\nc", 1, 1},
+		{"a\nb", "a\nb\nc\nd", 2, 0},
+		{"x", "", 0, 1},
+	} {
+		if a, r := lineDelta(tc.old, tc.new); a != tc.added || r != tc.remov {
+			t.Errorf("lineDelta(%q, %q) = +%d −%d", tc.old, tc.new, a, r)
+		}
+	}
+}
+
+func TestRunClaudeDoesNotWaitForLeftoverProcesses(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "claude")
+	script := "#!/bin/sh\nsleep 30 &\necho '{\"type\":\"result\",\"subtype\":\"success\",\"num_turns\":1}'\n"
+	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil { // #nosec G306 -- a test executable
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	start := time.Now()
+	res, err := RunClaude(context.Background(), ClaudeOptions{Binary: "claude", Dir: dir}, "go", nil, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Subtype != "success" {
+		t.Errorf("result not parsed: %+v", res)
+	}
+	if d := time.Since(start); d > 10*time.Second {
+		t.Errorf("RunClaude took %s with a background process left running", d)
+	}
+}
+
+func TestParseStreamWriteOverExistingFileIsAModification(t *testing.T) {
+	dir := t.TempDir()
+	old := filepath.Join(dir, "old.py")
+	if err := os.WriteFile(old, []byte("x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fresh := filepath.Join(dir, "new.py")
+	stream := `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"1","name":"Write","input":{"file_path":"` + old + `","content":"a\nb\n"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"1","content":"ok"}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"2","name":"Write","input":{"file_path":"` + fresh + `","content":"a\nb\n"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"2","content":"ok"}]}}
+{"type":"result","subtype":"success"}
+`
+	created := map[string]bool{}
+	if _, err := parseStream(strings.NewReader(stream), nil, func(e Event) {
+		if e.Kind == EventEdit {
+			created[filepath.Base(e.Path)] = e.Created
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if created["old.py"] || !created["new.py"] {
+		t.Errorf("Created = %v, want old.py false and new.py true", created)
 	}
 }

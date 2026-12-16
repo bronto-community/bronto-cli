@@ -136,3 +136,14 @@ func commitText(c appCommit) string {
 	}
 	return fmt.Sprintf("Committed on branch %s (%s), off %s. Review it with git diff %s...%s; undo with bronto setup app --undo.", c.Branch, short(c.Commit), c.Base, c.Base, c.Branch)
 }
+
+// commitLines is commitText for the animated renderer: two short lines
+// that don't wrap, the second dim. ok is false when there is nothing to
+// say or committing failed (use commitText then).
+func commitLines(c appCommit) (head, hint string, ok bool) {
+	if c.Repo == "" || c.Err != "" {
+		return "", "", false
+	}
+	return fmt.Sprintf("Committed on %s (%s)", c.Branch, short(c.Commit)),
+		fmt.Sprintf("  review: git diff %s...%s · undo: bronto setup app --undo", c.Base, c.Branch), true
+}

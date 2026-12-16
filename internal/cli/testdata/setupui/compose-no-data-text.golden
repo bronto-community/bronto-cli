@@ -1,0 +1,20 @@
+== exit: 6 no_data
+== stdout:
+Plan: OBI sidecar for agent, api + collector → Bronto (eu)
+  modify  <TMP>/docker-compose.yml     add bronto-obi-agent, bronto-obi-api (privileged, in their service's PID and network namespace, no Docker socket) and bronto-collector
+  create  <TMP>/obi.yaml        OBI configuration (GenAI capture on), shared by the sidecars
+  create  <TMP>/collector.yaml  collector configuration (exports to Bronto)
+  key     BRONTO_INGEST_KEY from the environment
+         BRONTO_INGEST_KEY from the environment; nothing is created or stored: docker compose reads it from the shell
+  Message content off · baseline tier · the full plan: --dry-run --json
+Waiting for GenAI calls… use your app (Ctrl-C to stop; check later with `bronto setup verify`)
+  ✗ agent  no GenAI call yet
+  ✗ api    no GenAI call yet
+No GenAI calls arrived in 0s. Use your app (a request that reaches an LLM), then: bronto setup verify
+
+== stderr:
+✓ <TMP>/docker-compose.yml updated
+✓ <TMP>/obi.yaml created
+✓ <TMP>/collector.yaml created
+Starting the stack (docker compose up -d)...
+✓ stack started (0s)

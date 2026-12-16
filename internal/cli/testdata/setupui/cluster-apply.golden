@@ -1,0 +1,17 @@
+== exit: 0
+== stdout:
+Plan: OBI DaemonSet (namespace shop) + collector in kind-dev → Bronto (eu)
+  create  bronto/obi-values.yaml        Helm values: OBI DaemonSet (GenAI capture on)
+  create  bronto/collector-values.yaml  Helm values: collector (exports to Bronto)
+  key     BRONTO_INGEST_KEY from the environment, stored in secret bronto/bronto-ingest
+         BRONTO_INGEST_KEY from the environment; nothing is created: --apply stores it as secret bronto/bronto-ingest
+  found   OpenTelemetry Collector: observability/otel (Deployment, image otel/opentelemetry-collector-contrib:0.130.0): --existing add
+  Message content off · baseline tier · the full plan: --dry-run --json
+
+== stderr:
+✓ <TMP>/obi-values.yaml created
+✓ <TMP>/collector-values.yaml created
+✓ ran kubectl --context kind-dev apply -f -
+✓ ran helm upgrade --install bronto-collector opentelemetry-collector --repo https://open-telemetry.github.io/opentelemetry-helm-charts --version 0.184.3 -n bronto --create-namespace -f <TMP>/collector-values.yaml --wait --timeout 5m --kube-context kind-dev
+✓ ran helm upgrade --install bronto-obi opentelemetry-ebpf-instrumentation --repo https://open-telemetry.github.io/opentelemetry-helm-charts --version 0.16.7 -n bronto --create-namespace -f <TMP>/obi-values.yaml --wait --timeout 5m --kube-context kind-dev
+Check that data arrives: bronto setup verify

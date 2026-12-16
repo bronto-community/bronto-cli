@@ -1,0 +1,30 @@
+== exit: 0
+== stdout:
+Plan: instrument app-pydantic in code (pydantic-ai, anthropic) → Bronto (eu)
+  For you or your agent:
+    1. Instrument pydantic-ai (python) with GenAI semantic conventions; message content off
+       playbook pydantic-ai, in pyproject.toml
+    2. Export OTLP/HTTP to Bronto where the service runs; the key comes from BRONTO_INGEST_KEY
+       OTEL_EXPORTER_OTLP_ENDPOINT=https://ingestion.eu.bronto.io
+       OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
+       OTEL_EXPORTER_OTLP_HEADERS=x-bronto-api-key=${BRONTO_INGEST_KEY}
+       OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta
+       OTEL_SEMCONV_STABILITY_OPT_IN=gen_ai_latest_experimental
+       OTEL_SERVICE_NAME=app-pydantic
+       OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=false
+  Message content off · full tier · the full plan: --dry-run --json
+Waiting for GenAI calls… use your app (Ctrl-C to stop; check later with `bronto setup verify`)
+  ✓ app-pydantic  chat claude-sonnet-5-5      812 tokens  1.2 s
+Data is in Bronto → <LINK>
+
+== stderr:
+Next, for you or your agent:
+  1. Instrument pydantic-ai (python) with GenAI semantic conventions; message content off
+  2. Export OTLP/HTTP to Bronto where the service runs; the key comes from BRONTO_INGEST_KEY
+     OTEL_EXPORTER_OTLP_ENDPOINT=https://ingestion.eu.bronto.io
+     OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
+     OTEL_EXPORTER_OTLP_HEADERS=x-bronto-api-key=${BRONTO_INGEST_KEY}
+     OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta
+     OTEL_SEMCONV_STABILITY_OPT_IN=gen_ai_latest_experimental
+     OTEL_SERVICE_NAME=app-pydantic
+     OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=false

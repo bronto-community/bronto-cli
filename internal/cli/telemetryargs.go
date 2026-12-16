@@ -83,6 +83,7 @@ var flagClasses = map[string]argClass{
 	"namespace": argValue, // service.namespace
 	"existing":  argValue, // amend, replace or add
 	"key-ttl":   argValue, // a length: 90d, 720h
+	"flow":      argValue, // setup demo: app or compose
 	// setup app --agent
 	"agent":        argValue, // claude or none
 	"model":        argValue,

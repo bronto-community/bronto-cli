@@ -84,6 +84,8 @@ Data is in Bronto → https://app.eu.bronto.io/org/…
 
 `--wait 5m` changes how long it waits (10 minutes by default), `--no-wait` skips it. In scripts and with `-o json` it waits only with `--wait`. The exit code is `0` when every service arrived, `7` when only some did and `6` when none did. Ctrl-C stops waiting; the setup itself is done.
 
+In a color terminal, setup animates the run: a spinner on each step, the coding agent's edits as they land, the first trace of each service as a tree (one extra search per service), and the Bronto mascot. Scripts, pipes, `-o json`, `--quiet`, `NO_COLOR` and `TERM=dumb` get the plain output above. To keep the plain output in a terminal too, set `BRONTO_NO_ANIMATION=1`.
+
 ## Verify
 
 ```sh

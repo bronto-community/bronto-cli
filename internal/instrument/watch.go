@@ -18,6 +18,8 @@ type Arrival struct {
 	InputTokens  int           `json:"input_tokens,omitempty"`
 	OutputTokens int           `json:"output_tokens,omitempty"`
 	Duration     time.Duration `json:"duration_ns,omitempty"`
+	// TraceID is the span's trace, read only with WatchRequest.TraceIDs.
+	TraceID string `json:"-"`
 }
 
 // Tokens is the call's input plus output tokens.
@@ -31,6 +33,8 @@ type WatchRequest struct {
 	RunID    string
 	Poll     time.Duration
 	Timeout  time.Duration
+	// TraceIDs: also read each arrival's trace id (for showing its trace).
+	TraceIDs bool
 }
 
 // WatchResult is how a watch ended.
@@ -58,6 +62,9 @@ func (RealClock) After(d time.Duration) <-chan time.Time { return time.After(d) 
 
 const fieldDuration = "Span:duration_nano"
 
+// FieldTraceID is a span's trace id.
+const FieldTraceID = "Span:trace_id"
+
 // ChatWhere is the span filter Watch polls with: chat spans of services
 // (any of them) and the run id.
 func ChatWhere(services []string, runID string) string {
@@ -72,6 +79,9 @@ func Watch(ctx context.Context, q Querier, r WatchRequest, clk Clock, onArrival 
 	res := WatchResult{Arrived: []Arrival{}}
 	pending := append([]string{}, r.Services...)
 	fields := []string{fieldService, fieldRequestModel, fieldResponseModel, fieldInputTokens, fieldOutputTokens, fieldDuration}
+	if r.TraceIDs {
+		fields = append(fields, FieldTraceID)
+	}
 	deadline := clk.Now().Add(r.Timeout)
 	finish := func() (WatchResult, error) {
 		res.Missing = pending
@@ -138,7 +148,7 @@ func firstArrivals(rows []map[string]any, pending []string, anyService bool) []A
 		}
 		a := Arrival{Service: svc, Model: value(row, fieldRequestModel),
 			InputTokens: number(value(row, fieldInputTokens)), OutputTokens: number(value(row, fieldOutputTokens)),
-			Duration: time.Duration(number(value(row, fieldDuration)))}
+			Duration: time.Duration(number(value(row, fieldDuration))), TraceID: value(row, FieldTraceID)}
 		if a.Model == "" {
 			a.Model = value(row, fieldResponseModel)
 		}

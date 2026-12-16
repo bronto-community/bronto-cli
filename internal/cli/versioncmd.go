@@ -182,9 +182,8 @@ func writeVerboseVersion(w io.Writer, lines []string, mascot, color bool) error 
 				art = mascotMini[i]
 			}
 			pad := strings.Repeat(" ", mascotMiniWidth-len([]rune(art)))
-			if color && art != "" {
-				st := pickMascotStyle(true)
-				art = "\x1b[38;" + st.colors['y'] + "m" + art + mascotReset
+			if color {
+				art = paintMascot(pickMascotStyle(true), art)
 			}
 			sb.WriteString(art + pad)
 		}

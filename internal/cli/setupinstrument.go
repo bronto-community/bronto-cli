@@ -409,7 +409,17 @@ func runInstrument(cmd *cobra.Command, f instrumentFlags, t instrument.Target, d
 		return err
 	}
 	ctx := cmd.Context()
+	ui := newSetupUI(app)
+	defer ui.Close()
+	if a, ok := ui.(*animUI); ok {
+		a.bindContext(ctx) // Ctrl-C cuts the animation's pauses short
+	}
+	if f.app == nil || f.app.agent != "none" {
+		ui.Intro(t)
+	}
+	ui.Start("Looking at what's there…", "")
 	d, err := det.Detect(ctx, t)
+	ui.Stop()
 	if err != nil {
 		var ce *clierr.Error
 		if errors.As(err, &ce) {
@@ -509,9 +519,10 @@ func runInstrument(cmd *cobra.Command, f instrumentFlags, t instrument.Target, d
 		p.Key = &kc.plan
 	}
 	if f.app != nil && f.app.agent != "" {
-		return runAppAgent(cmd, app, f, p, target)
+		return runAppAgent(cmd, app, ui, f, p, target)
 	}
-	if err := onboardingOutput(app, p, planText(p, regionOf(app))); err != nil {
+	ui.Detected(p)
+	if err := onboardingOutput(app, p, ui.Style(planText(p, regionOf(app)))); err != nil {
 		return err
 	}
 	if app.DryRun {
@@ -522,7 +533,7 @@ func runInstrument(cmd *cobra.Command, f instrumentFlags, t instrument.Target, d
 		// coding agent. Then wait for the app's first GenAI call.
 		rec := saveSetupRecord(app, p, timeNow())
 		printNext(app, p, true)
-		return waitAfterSetup(cmd, app, f, rec, true)
+		return waitAfterSetup(cmd, app, ui, f, rec, true)
 	}
 	if !f.yes {
 		if !app.StdoutIsTTY || !stdinIsTTY() {
@@ -555,16 +566,20 @@ func runInstrument(cmd *cobra.Command, f instrumentFlags, t instrument.Target, d
 			}
 			return err
 		}
+		capp.notes = app.notes // its notices land above the live region too
 	}
 	var newKey *createdKey
 	if kc.plan.Source == instrument.KeyCreate {
+		ui.Start("Creating ingestion key "+kc.plan.Name+"…", "")
 		k, err := createIngestKey(ctx, capp, kc.plan.Name, kc.ttl)
 		if err != nil {
+			ui.Fail("creating ingestion key " + kc.plan.Name)
 			if k.ID != "" {
 				recordManifest(app, t.Kind, target, func(m *setupManifest) { m.Keys = append(m.Keys, k.manifestKey) })
 			}
 			return err
 		}
+		ui.Stop()
 		newKey, kc.secret = &k, k.secret
 		recordManifest(app, t.Kind, target, func(m *setupManifest) { m.Keys = append(m.Keys, k.manifestKey) })
 		app.Notef("✓ created ingestion key %s (%s)\n", k.Name, keyLife(k.ExpiresAt))
@@ -580,7 +595,13 @@ func runInstrument(cmd *cobra.Command, f instrumentFlags, t instrument.Target, d
 	}
 	before := snapshotFiles(p, baseDir)
 	nsExisted := t.Kind == instrument.KindCluster && f.apply && clusterNamespaceExists(ctx, t.Location)
+	step := applyStepLabel(p, f)
+	ui.Start(step+"…", "")
 	res, err := instrumentApplier(p, f).Apply(ctx, p)
+	if err != nil {
+		ui.Fail(step)
+	}
+	ui.Stop()
 	actions := map[string]instrument.FileAction{}
 	for _, fc := range p.Files {
 		actions[filepath.Base(fc.Path)] = fc.Action
@@ -622,7 +643,7 @@ func runInstrument(cmd *cobra.Command, f instrumentFlags, t instrument.Target, d
 		if newKey != nil {
 			upKey = newKey.secret
 		}
-		if running, err = composeUp(cmd, app, f, p, upKey); err != nil {
+		if running, err = composeUp(cmd, app, ui, f, p, upKey); err != nil {
 			return err
 		}
 	case instrument.KindCluster:
@@ -639,7 +660,20 @@ func runInstrument(cmd *cobra.Command, f instrumentFlags, t instrument.Target, d
 		revokeOld(ctx, app, capp, t.Kind, target, kc.revoke, running)
 	}
 	printNext(app, p, running)
-	return waitAfterSetup(cmd, app, f, rec, running)
+	return waitAfterSetup(cmd, app, ui, f, rec, running)
+}
+
+// applyStepLabel says what applying p does, for the animated renderer.
+func applyStepLabel(p instrument.Plan, f instrumentFlags) string {
+	switch {
+	case p.PullRequest != nil:
+		return "Pushing the branch and the pull request"
+	case p.Target.Kind == instrument.KindCluster && f.apply:
+		return "Installing OBI and the collector with Helm"
+	case p.Target.Kind == instrument.KindCluster:
+		return "Writing the Helm values"
+	}
+	return "Writing the files"
 }
 
 // confirm asks a yes/no question on the terminal; def is the answer to
@@ -797,7 +831,7 @@ func ingestKeyAvailable(dir string) bool {
 // composeUp starts the stack after applying, when the user wants it:
 // --yes starts it, --no-up skips it, otherwise it asks. It reports
 // whether the stack was started.
-func composeUp(cmd *cobra.Command, app *App, f instrumentFlags, p instrument.Plan, key string) (bool, error) {
+func composeUp(cmd *cobra.Command, app *App, ui setupUI, f instrumentFlags, p instrument.Plan, key string) (bool, error) {
 	if f.noUp {
 		return false, nil
 	}
@@ -823,9 +857,13 @@ func composeUp(cmd *cobra.Command, app *App, f instrumentFlags, p instrument.Pla
 		// different one in the shell, which docker compose prefers to .env.
 		env = append(env, instrument.IngestKeyEnv+"="+key)
 	}
-	app.Notef("Starting the stack (%s)...\n", instrument.ShellJoin(argv))
+	ui.Start("Starting the stack ("+instrument.ShellJoin(argv)+")…", fmt.Sprintf("Starting the stack (%s)...\n", instrument.ShellJoin(argv)))
 	start := time.Now()
 	out, err := instrumentExec(cmd.Context(), instrument.Cmd{Argv: argv, Env: env, Dir: dir})
+	if err != nil {
+		ui.Fail("starting the stack")
+	}
+	ui.Stop()
 	if err != nil {
 		if cmd.Context().Err() != nil {
 			return false, cmd.Context().Err()

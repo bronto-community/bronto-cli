@@ -25,6 +25,12 @@ import (
 // mascotReset ends any color a mascot cell started.
 const mascotReset = "\x1b[0m"
 
+// Cursor visibility, for animations.
+const (
+	ansiHideCursor = "\x1b[?25l"
+	ansiShowCursor = "\x1b[?25h"
+)
+
 // Pixel colors as SGR color parameters (after "38;" or "48;"): truecolor
 // sampled from the logo, plus 256-color approximations for terminals
 // without truecolor.
@@ -254,6 +260,12 @@ func newRumbleCmd() *cobra.Command {
 // tether steps down-right to reach it.
 func rumbleLayout(msg string, st mascotStyle) []string {
 	fig := trimmedFrameOf(mascotFrameSmall)
+	return append(bubbleOver(fig, msg), renderMascot(fig, st, 0)...)
+}
+
+// bubbleOver is the speech bubble with msg and its tether, placed for
+// the figure fig drawn below it.
+func bubbleOver(fig []string, msg string) []string {
 	head := headColumn(fig)
 
 	bubble := speechBubble(msg)
@@ -271,14 +283,13 @@ func rumbleLayout(msg string, st mascotStyle) []string {
 	}
 	pad := strings.Repeat(" ", indent)
 
-	out := make([]string, 0, len(bubble)+len(fig)+2)
+	out := make([]string, 0, len(bubble)+2)
 	for _, l := range bubble {
 		out = append(out, pad+l)
 	}
 	// two-step tether from the bubble's right area down toward the head
 	out = append(out, strings.Repeat(" ", head-2)+"\\")
 	out = append(out, strings.Repeat(" ", head-1)+"\\")
-	out = append(out, renderMascot(fig, st, 0)...)
 	return out
 }
 
@@ -332,8 +343,8 @@ func marchMascots(ctx context.Context, app *App, st mascotStyle, count int) erro
 	fw := mascotFrameWidth()
 	h := mascotFrameHeight
 
-	_, _ = fmt.Fprint(app.Stdout, "\x1b[?25l")                                // hide cursor
-	defer func() { _, _ = fmt.Fprint(app.Stdout, "\x1b[?25h"+mascotReset) }() // restore on any exit
+	_, _ = fmt.Fprint(app.Stdout, ansiHideCursor)
+	defer func() { _, _ = fmt.Fprint(app.Stdout, ansiShowCursor+mascotReset) }() // restore on any exit
 
 	// each herd member trails the one ahead by ~1.5 body widths
 	gap := fw*3/2 + 4
@@ -465,8 +476,8 @@ func rainHerd(ctx context.Context, app *App, st mascotStyle, count int) error {
 	}
 	drops := planRain(width, height, fw, fh, count, newRainRNG())
 
-	_, _ = fmt.Fprint(app.Stdout, "\x1b[?25l")
-	defer func() { _, _ = fmt.Fprint(app.Stdout, "\x1b[?25h"+mascotReset) }()
+	_, _ = fmt.Fprint(app.Stdout, ansiHideCursor)
+	defer func() { _, _ = fmt.Fprint(app.Stdout, ansiShowCursor+mascotReset) }()
 
 	drawn := false
 	for {

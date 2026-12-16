@@ -145,3 +145,20 @@ func (c ctxQuerier) Spans(ctx context.Context, where string, fields []string, li
 	}
 	return c.fakeQuerier.Spans(ctx, where, fields, limit)
 }
+
+// TraceIDs reads each arrival's trace id; without it the id stays empty.
+func TestWatchTraceIDs(t *testing.T) {
+	for _, want := range []bool{false, true} {
+		row := chatRow("support-agent", "m", 1, 1, 1)
+		row[FieldTraceID] = "t1"
+		q := &fakeQuerier{rows: []map[string]any{row}}
+		var got Arrival
+		if _, err := Watch(context.Background(), q, WatchRequest{Services: []string{"support-agent"}, Timeout: time.Minute, TraceIDs: want}, &fakeClock{now: time.Unix(0, 0)},
+			func(a Arrival) { got = a }); err != nil {
+			t.Fatal(err)
+		}
+		if (got.TraceID == "t1") != want {
+			t.Errorf("TraceIDs %v: trace id %q", want, got.TraceID)
+		}
+	}
+}

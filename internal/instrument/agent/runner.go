@@ -35,6 +35,9 @@ type ClaudeOptions struct {
 	// Bare skips hooks, plugins, CLAUDE.md discovery and keychain reads
 	// (Claude Code then needs ANTHROPIC_API_KEY). Right for CI.
 	Bare bool
+	// OnEvent, when set, gets each tool call and file edit as the stream
+	// reports it, for a live view.
+	OnEvent func(Event)
 }
 
 // Tools is the tool set the agent is offered, with --bare or without.
@@ -147,10 +150,24 @@ type streamEvent struct {
 // ParseStream reads stream-json events, writes one progress line per tool
 // call to progress, and returns the final result.
 func ParseStream(r io.Reader, progress io.Writer) (Result, error) {
+	return parseStream(r, progress, nil)
+}
+
+// parseStream is ParseStream that also reports events to onEvent.
+func parseStream(r io.Reader, progress io.Writer, onEvent func(Event)) (Result, error) {
 	var res Result
 	found := false
-	type call struct{ name, detail string }
+	type call struct {
+		name, detail string
+		input        json.RawMessage
+		existed      bool // a Write's file was there before the call
+	}
 	calls := map[string]call{}
+	emit := func(e Event) {
+		if onEvent != nil {
+			onEvent(e)
+		}
+	}
 	denied := map[string]string{} // tool_use_id -> "Tool path"
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 1024*1024), 16*1024*1024)
@@ -164,17 +181,26 @@ func ParseStream(r io.Reader, progress io.Writer) (Result, error) {
 			for _, c := range ev.Message.Content {
 				if c.Type == "tool_use" {
 					res.ToolCalls++
-					calls[c.ID] = call{c.Name, toolDetail(c.Input)}
+					calls[c.ID] = call{c.Name, toolDetail(c.Input), c.Input, fileExists(c.Name, c.Input)}
 					if progress != nil {
 						_, _ = fmt.Fprintf(progress, "  agent: tries %s %s\n", c.Name, toolDetail(c.Input))
 					}
+					emit(Event{Kind: EventTool, Tool: c.Name, Detail: toolDetail(c.Input)})
 				}
 			}
 		case "user":
 			for _, c := range ev.Message.Content {
-				if c.Type == "tool_result" && c.IsError && isEditTool(calls[c.ToolUseID].name) && looksDenied(c.Content) {
-					denied[c.ToolUseID] = calls[c.ToolUseID].name + " " + calls[c.ToolUseID].detail
+				if c.Type != "tool_result" {
+					continue
 				}
+				cl := calls[c.ToolUseID]
+				if c.IsError && isEditTool(cl.name) && looksDenied(c.Content) {
+					denied[c.ToolUseID] = cl.name + " " + cl.detail
+				}
+				if !c.IsError && isEditTool(cl.name) {
+					emit(editEvent(cl.name, cl.input, cl.existed))
+				}
+				emit(Event{Kind: EventToolDone, Tool: cl.name, Detail: cl.detail, Failed: c.IsError})
 			}
 		case "result":
 			found = true
@@ -252,6 +278,10 @@ func AgentEnv(environ []string) []string {
 	return out
 }
 
+// claudeWaitDelay is how long RunClaude waits for output to close after
+// Claude Code exits.
+const claudeWaitDelay = 2 * time.Second
+
 // RunClaude runs Claude Code headless with prompt on stdin, streaming
 // progress, and returns its result.
 func RunClaude(ctx context.Context, o ClaudeOptions, prompt string, progress, stderr io.Writer) (Result, error) {
@@ -268,16 +298,32 @@ func RunClaude(ctx context.Context, o ClaudeOptions, prompt string, progress, st
 	cmd.Env = AgentEnv(os.Environ())
 	cmd.Stdin = strings.NewReader(prompt)
 	cmd.Stderr = stderr
-	out, err := cmd.StdoutPipe()
-	if err != nil {
-		return Result{}, err
-	}
+	// A process the agent left running must not hold Wait forever.
+	cmd.WaitDelay = claudeWaitDelay
+	// The stream goes through our own pipe, not the process's: a child
+	// the agent left running keeps the process's pipe open, and the
+	// parser would wait on it forever. Wait gives up on it after
+	// WaitDelay, and closing pw then ends the parser.
+	pr, pw := io.Pipe()
+	cmd.Stdout = pw
 	start := time.Now()
 	if err := cmd.Start(); err != nil {
 		return Result{}, err
 	}
-	res, perr := ParseStream(out, progress)
+	type parsed struct {
+		res  Result
+		perr error
+	}
+	done := make(chan parsed, 1)
+	go func() {
+		r, e := parseStream(pr, progress, o.OnEvent)
+		_, _ = io.Copy(io.Discard, pr) // keep Wait's copy from blocking after an early stop
+		done <- parsed{r, e}
+	}()
 	werr := cmd.Wait()
+	_ = pw.Close()
+	p := <-done
+	res, perr := p.res, p.perr
 	res.Wall = time.Since(start)
 	if perr != nil {
 		if werr != nil {

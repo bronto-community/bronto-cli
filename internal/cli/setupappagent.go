@@ -74,7 +74,7 @@ type appAgentSummary struct {
 	Link        string             `json:"link,omitempty"`
 }
 
-func runAppAgent(cmd *cobra.Command, app *App, f instrumentFlags, p instrument.Plan, target string) error {
+func runAppAgent(cmd *cobra.Command, app *App, ui setupUI, f instrumentFlags, p instrument.Plan, target string) error {
 	af := f.app
 	if af.agent != "claude" && af.agent != "none" {
 		return clierr.New("usage_invalid_flags", "--agent "+af.agent+": expected claude or none")
@@ -115,7 +115,8 @@ func runAppAgent(cmd *cobra.Command, app *App, f instrumentFlags, p instrument.P
 		return err
 	}
 
-	app.Notef("%s\n", planText(p, regionOf(app)))
+	ui.Detected(p)
+	app.Notef("%s\n", ui.Style(planText(p, regionOf(app))))
 	if smoke == "" {
 		return clierr.New("usage_invalid_flags", "no smoke command: the directory has no smoke.sh").
 			WithHint("Pass --smoke '<command that runs the app once>'.")
@@ -147,19 +148,25 @@ func runAppAgent(cmd *cobra.Command, app *App, f instrumentFlags, p instrument.P
 
 	ctx := cmd.Context()
 	sum := appAgentSummary{Target: dir, Playbooks: agent.Playbooks(p)}
-	app.Notef("\nRunning Claude Code (model %s, at most %d turns, $%.2f)...\n", af.model, af.maxTurns, af.maxBudgetUSD)
 	before, err := agent.Snapshot(dir)
 	if err != nil {
 		return err
 	}
+	ui.AgentStart(dir, fmt.Sprintf("\nRunning Claude Code (model %s, at most %d turns, $%.2f)...\n", af.model, af.maxTurns, af.maxBudgetUSD))
+	progress := app.Stderr
+	if ui.Animated() { // the live view shows the agent's calls and edits instead
+		progress = io.Discard
+	}
 	res, err := runAgent(ctx, agent.ClaudeOptions{
 		Dir: dir, Smoke: smoke, MaxTurns: af.maxTurns, MaxBudgetUSD: af.maxBudgetUSD, Model: af.model,
-		Bare: os.Getenv("ANTHROPIC_API_KEY") != "",
-	}, prompt, app.Stderr, app.Stderr)
+		Bare: os.Getenv("ANTHROPIC_API_KEY") != "", OnEvent: ui.AgentEvent,
+	}, prompt, progress, ui.Output())
 	sum.Agent = res
 	if err != nil {
+		ui.Fail("Claude Code failed")
 		return clierr.New("instrument_agent_failed", "the coding agent failed: "+err.Error())
 	}
+	ui.Done(fmt.Sprintf("Claude Code finished · %d turns · %s · $%.2f", res.Turns, res.Wall.Round(time.Second), res.CostUSD))
 	after, err := agent.Snapshot(dir)
 	if err != nil {
 		return err
@@ -172,30 +179,44 @@ func runAppAgent(cmd *cobra.Command, app *App, f instrumentFlags, p instrument.P
 	commit := commitAgentChanges(ctx, dir, sum.Changed, p)
 	sum.Branch, sum.Commit, sum.CommitError = commit.Branch, commit.Commit, commit.Err
 	recordAgentChanges(app, target, dir, before, after, sum.Changed, commit)
-	if t := commitText(commit); t != "" {
+	if head, hint, ok := commitLines(commit); ok && ui.Animated() {
+		app.Notef("✓ %s\n%s\n", head, paint(sgrDim, hint))
+	} else if t := commitText(commit); t != "" {
 		app.Notef("%s\n", t)
 	}
 
 	sum.SmokeRunID = p.RunID
 	startedAt := timeNow()
-	app.Notef("\nSmoke run (%s)...\n", smoke)
-	if err := runSmoke(ctx, dir, smoke, smokeEnv(p, key, p.RunID), af.smokeTimeout, app.Stderr); err != nil {
+	ui.Start("Smoke run ("+smoke+")…", fmt.Sprintf("\nSmoke run (%s)...\n", smoke))
+	var watched instrument.WatchResult
+	if err := runSmoke(ctx, dir, smoke, smokeEnv(p, key, p.RunID), af.smokeTimeout, ui.Output()); err != nil {
+		ui.Fail("smoke run (" + smoke + ")")
 		sum.SmokeError = err.Error()
 	} else {
+		ui.Done("smoke run ok")
 		rec := saveSetupRecord(app, p, startedAt)
 		capp, err := newApp(cmd, appOptions{})
 		if err != nil {
 			return err
 		}
+		capp.notes = app.notes // its notices land above the live region too
 		wait := agentWait
 		if cmd.Flags().Changed("wait") {
 			wait = f.wait
 		}
 		if !f.noWait {
-			app.Notef("Waiting for the smoke run's GenAI calls (up to %s)...\n", humanDuration(wait))
-			if _, err := instrument.Watch(ctx, &brontoQuerier{app: capp, client: bronto.NewClient(capp.HTTPClient, capp.Config.BaseURL()), from: rec.AppliedAt.Add(-watchSkew)},
-				instrument.WatchRequest{Services: rec.Services, RunID: rec.RunID, Poll: verifyPoll, Timeout: wait}, setupClock,
-				func(a instrument.Arrival) { app.Notef("%s\n", arrivalLine(a, len(a.Service))) }); err != nil {
+			w := noteWriter(app)
+			q := &brontoQuerier{app: capp, client: bronto.NewClient(capp.HTTPClient, capp.Config.BaseURL()), from: rec.AppliedAt.Add(-watchSkew)}
+			ui.Waiting(w, fmt.Sprintf("Waiting for the smoke run's GenAI calls (up to %s)...", humanDuration(wait)), rec.Services)
+			var fetch traceFetcher
+			if ui.Animated() {
+				fetch = genaiTraceFetcher(ctx, q)
+			}
+			watched, err = instrument.Watch(ctx, q,
+				instrument.WatchRequest{Services: rec.Services, RunID: rec.RunID, Poll: verifyPoll, Timeout: wait, TraceIDs: fetch != nil}, setupClock,
+				func(a instrument.Arrival) { ui.Arrival(w, a, len(a.Service), fetch) })
+			ui.Stop()
+			if err != nil {
 				return err
 			}
 		}
@@ -208,8 +229,17 @@ func runAppAgent(cmd *cobra.Command, app *App, f instrumentFlags, p instrument.P
 			sum.Link, _ = searchWebURL(ctx, capp, nil, "", instrument.BaseWhere(rec.Services, rec.RunID), spec)
 		}
 	}
-	if err := onboardingOutput(app, sum, summaryText(sum)); err != nil {
+	// The animated renderer ends a healthy run with the link, celebrated.
+	celebrate := ui.Animated() && sum.Link != "" && sum.SmokeError == "" && sum.Verify != nil && sum.Verify.ExitCode == 0
+	shown := sum
+	if celebrate {
+		shown.Link = ""
+	}
+	if err := onboardingOutput(app, sum, ui.Style(summaryText(shown))); err != nil {
 		return err
+	}
+	if celebrate {
+		ui.Finish(app.Stdout, "", sum.Link, nextStep(watched))
 	}
 	switch {
 	case sum.SmokeError != "":
@@ -285,12 +315,22 @@ func smokeEnv(p instrument.Plan, key, runID string) []string {
 	return env
 }
 
+// smokeWaitDelay is how long runSmoke waits for a finished smoke command's
+// output to close before it stops waiting.
+const smokeWaitDelay = 2 * time.Second
+
 func runSmoke(ctx context.Context, dir, smoke string, env []string, timeout time.Duration, out io.Writer) error {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	c := exec.CommandContext(ctx, "sh", "-c", smoke) // #nosec G204 -- the user's own smoke command
 	c.Dir, c.Env, c.Stdout, c.Stderr = dir, env, out, out
-	if err := c.Run(); err != nil {
+	// A smoke run that leaves a background process holding the pipes
+	// open (uvicorn &) must not hang setup: Run gives up on the output
+	// this long after the shell exits.
+	c.WaitDelay = smokeWaitDelay
+	// ErrWaitDelay: the command succeeded but left a process holding its
+	// output open; that is not a failed smoke run.
+	if err := c.Run(); err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		return fmt.Errorf("%s: %w", smoke, err)
 	}
 	return nil

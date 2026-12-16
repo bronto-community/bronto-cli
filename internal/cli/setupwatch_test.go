@@ -265,7 +265,7 @@ func TestSetupVerifyLastSetup(t *testing.T) {
 
 func TestFinishWatchInterrupted(t *testing.T) {
 	var b bytes.Buffer
-	err := finishWatch(nil, nil, &b, lastSetup{}, time.Minute, instrument.WatchResult{Interrupted: true, Status: instrument.NoData}, 0)
+	err := finishWatch(nil, nil, &plainUI{}, &b, lastSetup{}, time.Minute, instrument.WatchResult{Interrupted: true, Status: instrument.NoData}, 0)
 	if err != nil || !strings.Contains(b.String(), "Stopped waiting. Check later with: bronto setup verify") {
 		t.Errorf("%v: %q", err, b.String())
 	}

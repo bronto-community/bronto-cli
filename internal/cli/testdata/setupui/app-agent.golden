@@ -1,0 +1,46 @@
+== exit: 0
+== stdout:
+
+Agent: success, 4 turns, 2 tool calls, 42s, $0.12 (10 in / 20 out tokens, 0 cache read, 0 cache write)
+Changed files (by content): telemetry.py
+
+Agent's summary:
+Added telemetry.py.
+
+Smoke run: ok
+healthy: service app-pydantic, since the smoke run
+services: app-pydantic
+✓ spans: 1 span found
+✓ logs:app-pydantic: 3 log records found
+! genai:invoke_agent: none found
+    fix: No agent spans. The baseline tier (OBI) sees LLM calls only; agent-loop spans need the full tier: instrument the agent framework (bronto setup app).
+✓ genai:chat: 1 span match
+! genai:execute_tool: none found
+    fix: No tool spans. Fine if the run called no tool; otherwise instrument tool execution (most framework playbooks cover it).
+✓ genai:gen_ai.request.model: 1 span match (claude-sonnet-5-5)
+✓ genai:gen_ai.usage.input_tokens: 1 span match
+✓ genai:gen_ai.usage.output_tokens: 1 span match
+Open in Bronto: <LINK>
+
+== stderr:
+Plan: instrument app-pydantic in code (pydantic-ai, anthropic) → Bronto (eu)
+  For you or your agent:
+    1. Instrument pydantic-ai (python) with GenAI semantic conventions; message content off
+       playbook pydantic-ai, in pyproject.toml
+    2. Export OTLP/HTTP to Bronto where the service runs; the key comes from BRONTO_INGEST_KEY
+       OTEL_EXPORTER_OTLP_ENDPOINT=https://ingestion.eu.bronto.io
+       OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
+       OTEL_EXPORTER_OTLP_HEADERS=x-bronto-api-key=${BRONTO_INGEST_KEY}
+       OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta
+       OTEL_SEMCONV_STABILITY_OPT_IN=gen_ai_latest_experimental
+       OTEL_SERVICE_NAME=app-pydantic
+       OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=false
+  Message content off · full tier · the full plan: --dry-run --json
+Let Claude Code change the code in <TMP>/app-pydantic? [y/N]: 
+Running Claude Code (model sonnet, at most 30 turns, $3.00)...
+  agent: tries Read <TMP>/pyproject.toml
+  agent: tries Edit <TMP>/telemetry.py
+
+Smoke run (true)...
+Waiting for the smoke run's GenAI calls (up to 1m)...
+  ✓ app-pydantic  chat claude-sonnet-5-5      812 tokens  1.2 s
