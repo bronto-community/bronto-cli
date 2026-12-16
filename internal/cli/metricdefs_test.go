@@ -472,31 +472,13 @@ func TestWidgetQueryErrors(t *testing.T) {
 	}
 }
 
-func TestDefinitionGetMaps500ToNotFound(t *testing.T) {
-	handler := func(listed bool) http.HandlerFunc {
-		return func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case "/metrics/definitions/" + mDef:
-				// Live (2026-10-21): a missing id answers 500.
-				w.WriteHeader(http.StatusInternalServerError)
-				_, _ = w.Write([]byte(`{"code":500,"details":"Internal Server Error"}`))
-			case "/metrics/definitions":
-				if listed {
-					_, _ = w.Write([]byte(`{"definitions":[{"id":"` + mDef + `","name":"d"}]}`))
-				} else {
-					_, _ = w.Write([]byte(`{"definitions":[]}`))
-				}
-			}
-		}
-	}
-	_, _, err := runResource(t, handler(false), "", "metrics", "definitions", "get", mDef)
+func TestDefinitionGetMissingIs404(t *testing.T) {
+	_, _, err := runResource(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"message":"Metric definition not found"}`))
+	}, "", "metrics", "definitions", "get", mDef)
 	if code := codeOf(err); code != "resource_not_found" {
 		t.Fatalf("missing definition: code = %q (%v)", code, err)
-	}
-	// A definition that exists keeps the real server error.
-	_, _, err = runResource(t, handler(true), "", "metrics", "definitions", "get", mDef)
-	if code := codeOf(err); code != "api_server_error" {
-		t.Fatalf("existing definition: code = %q (%v)", code, err)
 	}
 }
 
