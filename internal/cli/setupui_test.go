@@ -157,7 +157,7 @@ func TestAnimUIAgentRun(t *testing.T) {
 	}
 	u.Stop()
 
-	w := filepath.FromSlash("/w")
+	w := t.TempDir()
 	u.AgentStart(w, "plain")
 	u.AgentEvent(agent.Event{Kind: agent.EventTool, Tool: "Read", Detail: filepath.Join(w, "agent.py")})
 	if s, _ := screen(term.String()); !strings.Contains(s, "Claude Code is reading agent.py") || !strings.Contains(s, "█▀") {
