@@ -132,38 +132,6 @@ func definitionListRows(rows []map[string]any, _ output.Format) []map[string]any
 	return rows
 }
 
-// newDefinitionGetCmd is the generic get with one fix: live (2026-10-21) a
-// GET of a missing definition id, deleted or never created, answers 500
-// instead of 404. On a 500 for an id the list doesn't have, it reports
-// resource_not_found (exit 4) instead of a server error.
-func newDefinitionGetCmd(desc resourceDesc) *cobra.Command {
-	cmd := newResourceGetCmd(desc)
-	inner := cmd.RunE
-	cmd.RunE = func(cmd *cobra.Command, args []string) error {
-		err := inner(cmd, args)
-		var ce *clierr.Error
-		if err == nil || !errors.As(err, &ce) || ce.Code != "api_server_error" || !uuidRe.MatchString(args[0]) {
-			return err
-		}
-		app, appErr := NewApp(cmd)
-		if appErr != nil {
-			return err
-		}
-		payload, listErr := doJSONRequest(cmd.Context(), app, http.MethodGet, desc.listPath(), nil)
-		if listErr != nil {
-			return err
-		}
-		for _, row := range rowsFromPayload(payload, desc.ListRowKeys...) {
-			if desc.rowID(row) == args[0] {
-				return err // it exists: the 500 is a real server error
-			}
-		}
-		return clierr.New("resource_not_found", fmt.Sprintf("no %s with id %s", desc.singular(), args[0])).
-			WithHint(fmt.Sprintf("Run 'bronto %s list' to see ids and names.", desc.display()))
-	}
-	return cmd
-}
-
 // timeseriesFlags are the time and resolution flags of the two query
 // commands, mapped onto GET /timeseries/{id}'s query parameters.
 type timeseriesFlags struct {

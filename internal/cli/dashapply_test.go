@@ -3,6 +3,7 @@ package cli
 import (
 	"encoding/json"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -833,6 +834,25 @@ func TestValidate(t *testing.T) {
 	_, stderr, err = runResource(t, f.handler, "", "dashboards", "validate", "-f", bad, "--live")
 	if err == nil || !strings.Contains(stderr, `no dataset "nope/nope"`) {
 		t.Fatalf("missing dataset: %v\n%s", err, stderr)
+	}
+}
+
+// TestValidateLiveShowsServerMessage: a 412 from /timeseries/search (the
+// percentile + group_by limit) reaches the output with the server's text.
+func TestValidateLiveShowsServerMessage(t *testing.T) {
+	const msg = "Percentile functions cannot be used with GROUP BY when there are more than 1000 groups in the selected time range"
+	f := newFakeOrg(t)
+	handler := func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/timeseries/search" {
+			w.WriteHeader(http.StatusPreconditionFailed)
+			_, _ = w.Write([]byte(`{"message":"` + msg + `"}`))
+			return
+		}
+		f.handler(w, r)
+	}
+	_, stderr, err := runResource(t, handler, "", "dashboards", "validate", "-f", writeManifest(t, testManifest), "--live")
+	if err == nil || !strings.Contains(stderr, "the API rejected its queries") || !strings.Contains(stderr, msg) {
+		t.Fatalf("412: %v\n%s", err, stderr)
 	}
 }
 
