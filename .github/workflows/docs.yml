@@ -110,6 +110,7 @@ jobs:
           allowed-endpoints: >
             api.github.com:443
             azure.archive.ubuntu.com:80
+            docs.bronto.io:443
             github.com:443
             nodejs.org:443
             packages.microsoft.com:443
@@ -156,6 +157,8 @@ jobs:
           # Ubuntu 24.04 blocks Chrome's user-namespace sandbox, which VHS
           # drives headless.
           VHS_NO_SANDBOX: "true"
+      # Kept out of docs-check so local runs stay offline.
+      - run: make docs-links-external
 
   # docs-required fails a PR that changes user-facing CLI code without
   # touching the hand-written docs, unless it carries `no-docs-needed`.

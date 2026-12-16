@@ -1,6 +1,6 @@
 # Docs site shell (docs/, Mintlify). Included by the top-level Makefile.
 
-.PHONY: docs-install docs-validate docs-dev
+.PHONY: docs-install docs-validate docs-links-external docs-dev
 
 # docs-install installs the exact locked dependencies (the mint CLI).
 docs-install:
@@ -11,6 +11,11 @@ docs-install:
 docs-validate: docs-install
 	cd docs && npx --no-install mint validate
 	cd docs && npx --no-install mint broken-links --check-anchors
+
+# docs-links-external checks that links to docs.bronto.io pages in docs/cli
+# and docs/reference-links.yaml still resolve. Needs network, not credentials.
+docs-links-external:
+	scripts/docs-links-external.sh
 
 # docs-dev runs the local preview with live reload (http://localhost:3000).
 docs-dev:
