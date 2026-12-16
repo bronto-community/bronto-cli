@@ -29,7 +29,7 @@ bronto datasets <command> [flags]
 | [`bronto datasets list`](/cli/reference/commands/datasets#bronto-datasets-list) | List datasets |
 | [`bronto datasets monitors`](/cli/reference/commands/datasets#bronto-datasets-monitors) | List the monitors that use a dataset |
 | [`bronto datasets parser`](/cli/reference/commands/datasets#bronto-datasets-parser) | Show or change the parser assigned to a dataset |
-| [`bronto datasets resolve`](/cli/reference/commands/datasets#bronto-datasets-resolve) | Find the datasets a from expression selects |
+| [`bronto datasets resolve`](/cli/reference/commands/datasets#bronto-datasets-resolve) | Find the datasets a query would read |
 | [`bronto datasets update`](/cli/reference/commands/datasets#bronto-datasets-update) | Update a dataset |
 
 Also accepts the [global flags](/cli/reference/commands/global-flags).
@@ -228,7 +228,8 @@ bronto datasets parser unset default/nginx
 
 Asks Bronto which datasets a query would read: those a --from-expr
 selects, narrowed by --where to the ones with matching events in the time
-window. Prints the dataset ids and the keys used to resolve them.
+window. Either flag works alone. Prints the dataset ids and the keys used to
+resolve them.
 
 ```sh
 bronto datasets resolve [flags]
@@ -251,6 +252,7 @@ Also accepts the [global flags](/cli/reference/commands/global-flags).
 ```sh
 bronto datasets resolve --from-expr "environment = 'production'"
 bronto datasets resolve --from-expr "environment = 'production'" --where "status >= 500" --since 1h
+bronto datasets resolve --where "status >= 500"
 ```
 
 ## bronto datasets update
