@@ -165,8 +165,10 @@ func TestAnimUIAgentRun(t *testing.T) {
 	}
 	u.AgentEvent(agent.Event{Kind: agent.EventEdit, Tool: "Edit", Path: filepath.Join(w, "telemetry.py"), Created: true, Added: 38})
 	u.AgentEvent(agent.Event{Kind: agent.EventEdit, Tool: "Edit", Path: filepath.Join(w, "agent.py"), Added: 4, Removed: 1})
+	u.AgentEvent(agent.Event{Kind: agent.EventEdit, Tool: "Edit", Path: filepath.Join(w, "agent.py"), Added: 2, Removed: 0})
+	u.AgentEvent(agent.Event{Kind: agent.EventEdit, Tool: "Edit", Path: filepath.Join(w, "telemetry.py"), Added: 1, Removed: 0})
 	u.AgentEvent(agent.Event{Kind: agent.EventToolDone, Tool: "Edit"})
-	if s, _ := screen(term.String()); !strings.Contains(s, "Claude Code is thinking · 2 edits") {
+	if s, _ := screen(term.String()); !strings.Contains(s, "Claude Code is thinking · 2 files edited") || !strings.Contains(s, "+ telemetry.py (39 lines)") || !strings.Contains(s, "~ agent.py (+6 −1)") {
 		t.Errorf("agent status after edits:\n%s", s)
 	}
 	u.Done("Claude Code finished")
@@ -193,7 +195,7 @@ func TestAnimUIAgentRun(t *testing.T) {
 	}
 	want := []string{
 		" ▄███    bronto setup app · ~/code/support-agent",
-		"  + telemetry.py (38 lines)\n  ~ agent.py (+4 −1)\n✔ Claude Code finished\nWaiting for GenAI calls… use your app (Ctrl-C to stop)\n",
+		"  + telemetry.py (39 lines)\n  ~ agent.py (+6 −1)\n✔ Claude Code finished\nWaiting for GenAI calls… use your app (Ctrl-C to stop)\n",
 		"  ✔ support-agent\n      invoke_agent support-agent",
 		"      ├─ chat claude-sonnet          812 tokens  1.2 s\n      ├─ execute_tool lookup_order               42 ms\n      └─ chat claude-sonnet          985 tokens  1.1 s\n",
 		"< Data is in Bronto! >",
@@ -789,5 +791,54 @@ func TestRunSmokeDoesNotWaitForBackgroundProcess(t *testing.T) {
 	}
 	if d := time.Since(t0); d > 15*time.Second {
 		t.Errorf("runSmoke took %s", d)
+	}
+}
+
+func TestAnimUIEditsOneLinePerFile(t *testing.T) {
+	u, term, _ := testAnimUI(100)
+	w := t.TempDir()
+	u.AgentStart(w, "plain")
+	for _, e := range []agent.Event{
+		{Path: filepath.Join(w, "main.py"), Added: 6, Removed: 2},
+		{Path: filepath.Join(w, "other.py"), Added: 1},
+		{Path: filepath.Join(w, "main.py"), Added: 2},
+	} {
+		e.Kind, e.Tool = agent.EventEdit, "Edit"
+		u.AgentEvent(e)
+	}
+	u.Done("Claude Code finished")
+	s, _ := screen(term.String())
+	if strings.Count(s, "main.py") != 1 || !strings.Contains(s, "~ main.py (+8 −2)\n  ~ other.py (+1 −0)\n✔ Claude Code finished") {
+		t.Errorf("edit lines:\n%s", s)
+	}
+}
+
+func TestAgentSummaryLines(t *testing.T) {
+	md := "Done with **pydantic-ai** and `code`.\n\n**Changes:**\n- `a.py`: one __two__\n* second item that is long enough to wrap around the narrow terminal width we use here\n## Heading\n"
+	got := strings.Join(agentSummaryLines(md, 40, 12), "\n")
+	plain := regexp.MustCompile("\x1b\\[[0-9;]*m").ReplaceAllString(got, "")
+	for _, bad := range []string{"**", "__", "`", "##", "- ", "* "} {
+		if strings.Contains(plain, bad) {
+			t.Errorf("%q left in:\n%s", bad, plain)
+		}
+	}
+	for _, want := range []string{"  Done with pydantic-ai and code.", "  Changes:", "  • a.py: one two", "  • second item", "    ", "  Heading"} {
+		if !strings.Contains(plain, want) {
+			t.Errorf("missing %q in:\n%s", want, plain)
+		}
+	}
+	for _, l := range strings.Split(plain, "\n") {
+		if len([]rune(l)) > 40 {
+			t.Errorf("line over width: %q", l)
+		}
+	}
+	if !strings.Contains(got, sgrBold+"pydantic-ai") {
+		t.Errorf("emphasis not bold: %q", got)
+	}
+
+	long := strings.Repeat("- item\n", 20)
+	lines := agentSummaryLines(long, 80, 12)
+	if len(lines) != 12 || !strings.Contains(lines[11], "… 9 more lines") {
+		t.Errorf("cap: %d lines, last %q", len(lines), lines[len(lines)-1])
 	}
 }

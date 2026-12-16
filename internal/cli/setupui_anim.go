@@ -121,7 +121,7 @@ type animUI struct {
 
 	agentDir, agentStatus string
 	agentStart            time.Time
-	agentEdits            int
+	agentEdits            []agentEdit // one per file, in first-edit order; kept live until the agent ends
 
 	waitLeft  []string
 	waitAny   bool // waiting for any service, not named ones
@@ -224,6 +224,7 @@ func (u *animUI) redraw() {
 
 // setLive shows f as the live region on w and keeps it animating.
 func (u *animUI) setLive(w io.Writer, f liveFunc) {
+	u.flushEdits()
 	u.erase()
 	u.live, u.liveW = f, w
 	if !u.hidden {
@@ -240,6 +241,7 @@ func (u *animUI) setLive(w io.Writer, f liveFunc) {
 // clearLive removes the live region and shows the cursor again.
 func (u *animUI) clearLive() {
 	u.out.flush()
+	u.flushEdits()
 	u.erase()
 	u.live = nil
 	if u.quit != nil {
@@ -338,6 +340,13 @@ func (u *animUI) Detected(p instrument.Plan) {
 
 func (u *animUI) Style(text string) string { return styleNotice(stylePlan(text)) }
 
+// AgentSummary is the agent's closing summary, its Markdown rendered for
+// the terminal and cut to a few lines. The full text is in the --json
+// output only, so the cut says how many lines it left out.
+func (u *animUI) AgentSummary(md string) string {
+	return strings.Join(agentSummaryLines(md, u.width(), summaryMaxLines), "\n")
+}
+
 func (u *animUI) Note(format string, args ...any) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
@@ -381,22 +390,74 @@ func (u *animUI) Output() io.Writer { return u.out }
 func (u *animUI) AgentStart(dir, _ string) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	u.agentDir, u.agentStatus, u.agentStart, u.agentEdits = dir, "is starting", u.clk.Now(), 0
+	u.agentDir, u.agentStatus, u.agentStart, u.agentEdits = dir, "is starting", u.clk.Now(), nil
 	u.setLive(u.stderr, u.agentLive)
 }
 
 func (u *animUI) agentLive(now time.Time, width int) []string {
 	el := now.Sub(u.agentStart)
 	edits := ""
-	if u.agentEdits > 0 {
-		edits = fmt.Sprintf(" · %d %s", u.agentEdits, plural(u.agentEdits, "edit", "edits"))
+	if n := len(u.agentEdits); n > 0 {
+		edits = fmt.Sprintf(" · %d %s edited", n, plural(n, "file", "files"))
 	}
 	status := spinner(el) + " " + paint(sgrBold, "Claude Code") + " " + u.agentStatus + paint(sgrDim, edits) + elapsedText(el)
+	// The edit list stays live, one line per file with its counts summed,
+	// and goes to the scrollback when the agent ends.
+	var lines []string
+	shown := u.agentEdits
+	if len(shown) > liveEditLines {
+		lines = append(lines, paint(sgrDim, fmt.Sprintf("  … %d more", len(shown)-liveEditLines)))
+		shown = shown[len(shown)-liveEditLines:]
+	}
+	for _, e := range shown {
+		lines = append(lines, e.line())
+	}
 	if width < narrowWidth {
-		return []string{status}
+		return append(lines, status)
 	}
 	art := paintMini(miniThinking(int(el/uiTick)), u.st)
-	return []string{art[0], art[1] + "   " + status, art[2]}
+	return append(lines, art[0], art[1]+"   "+status, art[2])
+}
+
+// liveEditLines is how many edited files the live region lists.
+const liveEditLines = 8
+
+// agentEdit is one file the agent changed, its edits summed.
+type agentEdit struct {
+	path           string
+	created        bool
+	added, removed int
+}
+
+func (e agentEdit) line() string {
+	return editLine(e.path, agent.Event{Created: e.created, Added: e.added, Removed: e.removed})
+}
+
+// noteEdit adds an edit to its file's line.
+func (u *animUI) noteEdit(path string, e agent.Event) {
+	for i := range u.agentEdits {
+		if u.agentEdits[i].path == path {
+			a := &u.agentEdits[i]
+			a.created = a.created || e.Created
+			a.added += e.Added
+			a.removed += e.Removed
+			return
+		}
+	}
+	u.agentEdits = append(u.agentEdits, agentEdit{path: path, created: e.Created, added: e.Added, removed: e.Removed})
+}
+
+// flushEdits moves the edit list from the live region to the scrollback.
+// It leaves the cursor below the list, with no live region drawn.
+func (u *animUI) flushEdits() {
+	if len(u.agentEdits) == 0 {
+		return
+	}
+	u.erase()
+	for _, e := range u.agentEdits {
+		_, _ = io.WriteString(u.stderr, e.line()+"\n")
+	}
+	u.agentEdits = nil
 }
 
 func (u *animUI) AgentEvent(e agent.Event) {
@@ -408,8 +469,7 @@ func (u *animUI) AgentEvent(e agent.Event) {
 	case agent.EventToolDone:
 		u.agentStatus = "is thinking"
 	case agent.EventEdit:
-		u.agentEdits++
-		u.print(u.stderr, editLine(u.rel(e.Path), e)+"\n")
+		u.noteEdit(u.rel(e.Path), e)
 	}
 	if u.live != nil {
 		u.redraw()

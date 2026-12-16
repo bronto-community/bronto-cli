@@ -145,8 +145,14 @@ func (d setupDemo) appFlow() {
 	step("Edit", dir+"/pyproject.toml", 700*time.Millisecond, &agent.Event{Added: 3})
 	step("Edit", dir+"/telemetry.py", 900*time.Millisecond, &agent.Event{Created: true, Added: 38})
 	step("Edit", dir+"/agent.py", 700*time.Millisecond, &agent.Event{Added: 4, Removed: 1})
+	if ui.Animated() { // the same file again: the list keeps one line for it
+		step("Edit", dir+"/agent.py", 700*time.Millisecond, &agent.Event{Added: 2})
+	}
 	step("Bash", "./smoke.sh", 800*time.Millisecond, nil)
 	ui.Done("Claude Code finished · 9 turns · 48s · $0.21")
+	if r, ok := ui.(interface{ AgentSummary(string) string }); ok {
+		d.app.Notef("\nAgent's summary:\n%s\n", r.AgentSummary(demoAgentSummary))
+	}
 	head, hint, _ := commitLines(appCommit{Repo: "r", Branch: "bronto/setup-instrumentation", Base: "main", Commit: "0123456789ab"})
 	if ui.Animated() {
 		d.app.Notef("✓ %s\n%s\n", head, paint(sgrDim, hint))
@@ -219,3 +225,13 @@ func (d setupDemo) composeFlow() {
 	ui.Stop()
 	ui.Finish(w, "Data is in Bronto → "+demoLink, demoLink, "bronto traces show 4bf92f3577b34da6a3ce929d0e0e4736")
 }
+
+// demoAgentSummary is a closing summary as Claude Code writes it: Markdown.
+const demoAgentSummary = `I instrumented the support agent with **pydantic-ai**'s built-in OpenTelemetry support.
+
+**What changed:**
+- ` + "`pyproject.toml`" + `: pinned ` + "`opentelemetry-sdk`" + ` and the OTLP/HTTP exporter
+- ` + "`telemetry.py`" + ` (new): sets up the tracer provider and ` + "`Agent.instrument_all()`" + `, with message content off
+- ` + "`agent.py`" + `: calls ` + "`setup_telemetry()`" + ` before the agent is created
+
+**Smoke run:** the app starts and finishes against the mock LLM.`

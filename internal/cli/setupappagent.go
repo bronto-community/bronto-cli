@@ -235,6 +235,10 @@ func runAppAgent(cmd *cobra.Command, app *App, ui setupUI, f instrumentFlags, p 
 	if celebrate {
 		shown.Link = ""
 	}
+	// The animated renderer shows the agent's Markdown summary readably.
+	if r, ok := ui.(interface{ AgentSummary(string) string }); ok && strings.TrimSpace(shown.Agent.Summary) != "" {
+		shown.Agent.Summary = r.AgentSummary(shown.Agent.Summary)
+	}
 	if err := onboardingOutput(app, sum, ui.Style(summaryText(shown))); err != nil {
 		return err
 	}
