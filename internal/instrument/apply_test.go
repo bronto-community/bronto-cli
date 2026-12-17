@@ -36,7 +36,7 @@ func clusterPlan(t *testing.T, install bool) Plan {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := DefaultPlanner{}.Plan(context.Background(), d, Options{Endpoint: testEndpoint, RunID: "run-1", Install: install})
+	p, err := DefaultPlanner{}.Plan(context.Background(), d, Options{Endpoint: testEndpoint, RunID: "run-1", Install: install, Namespaces: []string{"shop"}})
 	if err != nil {
 		t.Fatal(err)
 	}

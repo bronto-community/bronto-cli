@@ -141,15 +141,15 @@
       "id": "04-run",
       "kind": "run",
       "tier": "baseline",
-      "summary": "Use the app: make requests that reach an LLM",
+      "summary": "Use the app: make requests, some that reach an LLM",
       "automated": false
     },
     {
       "id": "05-verify",
       "kind": "verify",
       "tier": "baseline",
-      "summary": "Wait for each service's first GenAI spans in Bronto",
-      "command": "bronto setup verify --service agent,api --expect genai",
+      "summary": "Wait for each service's first spans in Bronto, and GenAI spans from agent, api",
+      "command": "bronto setup verify --service agent,api,redis --genai-service agent,api",
       "automated": true
     }
   ],
@@ -157,8 +157,8 @@
     {
       "path": "docker-compose.yml",
       "action": "modify",
-      "summary": "add bronto-obi-agent, bronto-obi-api (privileged, in their service's PID and network namespace, no Docker socket) and bronto-collector",
-      "content": "# A small stack: an agent built from local code, an API that calls OpenAI, and redis.\nservices:\n  agent:\n    build:\n      context: ./agent\n    ports:\n      - \"8000:8000\"\n    environment:\n      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}\n  api:\n    image: ghcr.io/example/api:1.4\n    ports:\n      - \"127.0.0.1:8080:9000/tcp\"\n    environment:\n      - OPENAI_API_KEY=${OPENAI_API_KEY}\n      - LOG_LEVEL=info\n  redis:\n    image: redis:7\n    expose:\n      - 6379\n\n  bronto-obi-agent: # added by bronto setup compose\n    image: otel/ebpf-instrument:v1.0.0\n    # Shares this service's PID and network namespaces: OBI sees only its processes,\n    # needs no Docker socket, and reaches bronto-collector over the service's network.\n    pid: service:agent\n    network_mode: service:agent\n    # eBPF needs privileges. Where the kernel allows it, privileged: false with\n    # cap_add: [SYS_ADMIN] (or OBI's finer-grained capabilities) works too.\n    privileged: true\n    volumes:\n      - ./bronto/obi.yaml:/etc/obi/obi.yaml:ro\n    environment:\n      OTEL_EBPF_CONFIG_PATH: /etc/obi/obi.yaml\n      OTEL_SERVICE_NAME: agent\n      OTEL_EBPF_OPEN_PORT: \"8000\"\n    depends_on:\n      - agent\n      - bronto-collector\n    restart: unless-stopped\n\n  bronto-obi-api: # added by bronto setup compose\n    image: otel/ebpf-instrument:v1.0.0\n    # Shares this service's PID and network namespaces: OBI sees only its processes,\n    # needs no Docker socket, and reaches bronto-collector over the service's network.\n    pid: service:api\n    network_mode: service:api\n    # eBPF needs privileges. Where the kernel allows it, privileged: false with\n    # cap_add: [SYS_ADMIN] (or OBI's finer-grained capabilities) works too.\n    privileged: true\n    volumes:\n      - ./bronto/obi.yaml:/etc/obi/obi.yaml:ro\n    environment:\n      OTEL_EBPF_CONFIG_PATH: /etc/obi/obi.yaml\n      OTEL_SERVICE_NAME: api\n      OTEL_EBPF_OPEN_PORT: \"9000\"\n    depends_on:\n      - api\n      - bronto-collector\n    restart: unless-stopped\n\n  bronto-collector: # added by bronto setup compose\n    image: otel/opentelemetry-collector-contrib:0.166.0\n    command:\n      - --config=/etc/otelcol-contrib/config.yaml\n    volumes:\n      - ./bronto/collector.yaml:/etc/otelcol-contrib/config.yaml:ro\n    environment:\n      BRONTO_INGEST_KEY: ${BRONTO_INGEST_KEY:?set BRONTO_INGEST_KEY (shell or .env) to a Bronto ingestion key}\n    restart: unless-stopped\n"
+      "summary": "add bronto-obi-agent, bronto-obi-api, bronto-obi-redis (privileged, in their service's PID and network namespace, no Docker socket) and bronto-collector",
+      "content": "# A small stack: an agent built from local code, an API that calls OpenAI, and redis.\nservices:\n  agent:\n    build:\n      context: ./agent\n    ports:\n      - \"8000:8000\"\n    environment:\n      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}\n  api:\n    image: ghcr.io/example/api:1.4\n    ports:\n      - \"127.0.0.1:8080:9000/tcp\"\n    environment:\n      - OPENAI_API_KEY=${OPENAI_API_KEY}\n      - LOG_LEVEL=info\n  redis:\n    image: redis:7\n    expose:\n      - 6379\n\n  bronto-obi-agent: # added by bronto setup compose\n    image: otel/ebpf-instrument:v1.0.0\n    # Shares this service's PID and network namespaces: OBI sees only its processes,\n    # needs no Docker socket, and reaches bronto-collector over the service's network.\n    pid: service:agent\n    network_mode: service:agent\n    # eBPF needs privileges. Where the kernel allows it, privileged: false with\n    # cap_add: [SYS_ADMIN] (or OBI's finer-grained capabilities) works too.\n    privileged: true\n    volumes:\n      - ./bronto/obi.yaml:/etc/obi/obi.yaml:ro\n    environment:\n      OTEL_EBPF_CONFIG_PATH: /etc/obi/obi.yaml\n      OTEL_SERVICE_NAME: agent\n      OTEL_EBPF_OPEN_PORT: \"8000\"\n    depends_on:\n      - agent\n      - bronto-collector\n    restart: unless-stopped\n\n  bronto-obi-api: # added by bronto setup compose\n    image: otel/ebpf-instrument:v1.0.0\n    # Shares this service's PID and network namespaces: OBI sees only its processes,\n    # needs no Docker socket, and reaches bronto-collector over the service's network.\n    pid: service:api\n    network_mode: service:api\n    # eBPF needs privileges. Where the kernel allows it, privileged: false with\n    # cap_add: [SYS_ADMIN] (or OBI's finer-grained capabilities) works too.\n    privileged: true\n    volumes:\n      - ./bronto/obi.yaml:/etc/obi/obi.yaml:ro\n    environment:\n      OTEL_EBPF_CONFIG_PATH: /etc/obi/obi.yaml\n      OTEL_SERVICE_NAME: api\n      OTEL_EBPF_OPEN_PORT: \"9000\"\n    depends_on:\n      - api\n      - bronto-collector\n    restart: unless-stopped\n\n  bronto-obi-redis: # added by bronto setup compose\n    image: otel/ebpf-instrument:v1.0.0\n    # Shares this service's PID and network namespaces: OBI sees only its processes,\n    # needs no Docker socket, and reaches bronto-collector over the service's network.\n    pid: service:redis\n    network_mode: service:redis\n    # eBPF needs privileges. Where the kernel allows it, privileged: false with\n    # cap_add: [SYS_ADMIN] (or OBI's finer-grained capabilities) works too.\n    privileged: true\n    volumes:\n      - ./bronto/obi.yaml:/etc/obi/obi.yaml:ro\n    environment:\n      OTEL_EBPF_CONFIG_PATH: /etc/obi/obi.yaml\n      OTEL_SERVICE_NAME: redis\n      OTEL_EBPF_OPEN_PORT: \"6379\"\n    depends_on:\n      - redis\n      - bronto-collector\n    restart: unless-stopped\n\n  bronto-collector: # added by bronto setup compose\n    image: otel/opentelemetry-collector-contrib:0.166.0\n    command:\n      - --config=/etc/otelcol-contrib/config.yaml\n    volumes:\n      - ./bronto/collector.yaml:/etc/otelcol-contrib/config.yaml:ro\n    environment:\n      BRONTO_INGEST_KEY: ${BRONTO_INGEST_KEY:?set BRONTO_INGEST_KEY (shell or .env) to a Bronto ingestion key}\n    restart: unless-stopped\n"
     },
     {
       "path": "bronto/obi.yaml",
@@ -174,8 +174,13 @@
     }
   ],
   "verify": {
-    "command": "bronto setup verify --service agent,api --expect genai",
+    "command": "bronto setup verify --service agent,api,redis --genai-service agent,api",
     "services": [
+      "agent",
+      "api",
+      "redis"
+    ],
+    "genai_services": [
       "agent",
       "api"
     ],

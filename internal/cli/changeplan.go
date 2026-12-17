@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -94,7 +95,7 @@ func (p changePlan) Confirm(cmd *cobra.Command, app *App, yes bool) (bool, error
 	if _, err := fmt.Fprint(app.Stderr, "Apply these changes? [y/N]: "); err != nil {
 		return false, err
 	}
-	line, err := readLine(cmd.InOrStdin())
+	line, err := readLineContext(cmd.Context(), cmd.InOrStdin())
 	if err != nil && !errors.Is(err, io.EOF) {
 		return false, err
 	}
@@ -234,6 +235,30 @@ func createBackup(file string) (*os.File, string, error) {
 
 func planFileError(path string, err error) error {
 	return clierr.New("config_io_error", fmt.Sprintf("could not read or write %s: %v", path, err))
+}
+
+// readLineContext is readLine that gives up when ctx ends (Ctrl-C), so a
+// prompt doesn't block the interrupt: the read goes on in the background
+// while the process exits (130, as for any interrupted run).
+func readLineContext(ctx context.Context, r io.Reader) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	type result struct {
+		line string
+		err  error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		line, err := readLine(r)
+		ch <- result{line, err}
+	}()
+	select {
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case res := <-ch:
+		return res.line, res.err
+	}
 }
 
 // readLine reads one line of an answer a byte at a time, so a second prompt

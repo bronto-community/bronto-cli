@@ -90,14 +90,20 @@ func chatSpan(svc, model string) map[string]any {
 	}
 }
 
+// traceSpan is a span without GenAI attributes.
+func traceSpan(svc, name string) map[string]any {
+	return map[string]any{"Resource:service.name": svc, "Span:name": name, "Span:duration_nano": 2e6}
+}
+
 // The interactive flow: plan, Apply?, Start the stack?, then each
-// service's first GenAI call as it arrives, and a link.
+// service's first span (a GenAI call from those that call an LLM) as it
+// arrives, and a link.
 func TestSetupComposeInteractive(t *testing.T) {
 	ups := fakeDocker(t)
 	t.Setenv(instrument.IngestKeyEnv, "")
 	compose := composeCopy(t)
 	var wheres []string
-	rows := []map[string]any{chatSpan("agent", "claude-sonnet-5-5"), chatSpan("api", "gpt-5-mini")}
+	rows := []map[string]any{chatSpan("agent", "claude-sonnet-5-5"), chatSpan("api", "gpt-5-mini"), traceSpan("redis", "SET")}
 	keys := newFakeKeys(t, spanSearchHandler(t, &rows, nil, &wheres))
 	srv := keys.server(t)
 	out, notes, err := setupRun(t, srv.URL, "y\n\n", true, "setup", "compose", compose, "--tier", "baseline")
@@ -105,10 +111,11 @@ func TestSetupComposeInteractive(t *testing.T) {
 		t.Fatalf("%v\n%s\n%s", err, out, notes)
 	}
 	for _, want := range []string{
-		"Plan: OBI sidecar for agent, api + collector → Bronto (eu)",
-		"Waiting for GenAI calls… use your app (Ctrl-C to stop; check later with `bronto setup verify`)",
+		"Plan: OBI sidecar for agent, api, redis + collector → Bronto (eu)",
+		"Waiting for traces and GenAI calls… use your app (Ctrl-C to stop; check later with `bronto setup verify`)",
 		"  ✓ agent  chat claude-sonnet-5-5      812 tokens  1.2 s",
 		"  ✓ api    chat gpt-5-mini             812 tokens  1.2 s",
+		"  ✓ redis  span SET   2 ms",
 		"Data is in Bronto → https://app.eu.bronto.io/org/org-1/search?",
 	} {
 		if !strings.Contains(out, want) {
@@ -135,7 +142,7 @@ func TestSetupComposeInteractive(t *testing.T) {
 	if !strings.Contains(notes, "✓ created ingestion key bronto-ingest-compose-") || strings.Contains(out+notes, secret) {
 		t.Errorf("key creation:\n%s\n%s", out, notes)
 	}
-	if len(wheres) != 1 || !strings.HasSuffix(wheres[0], "AND Span:gen_ai.operation.name = 'chat'") {
+	if len(wheres) != 2 || !strings.HasSuffix(wheres[0], "AND Span:gen_ai.operation.name = 'chat'") || wheres[1] != "Resource:service.name = 'redis'" {
 		t.Errorf("searches = %q", wheres)
 	}
 	// The record bronto setup verify reads.
@@ -144,7 +151,7 @@ func TestSetupComposeInteractive(t *testing.T) {
 		t.Fatalf("record: %v, %v", rec, err)
 	}
 	abs, _ := filepath.Abs(compose)
-	if rec.Kind != instrument.KindCompose || rec.Target != abs || !slices.Equal(rec.Services, []string{"agent", "api"}) || rec.Region != "eu" || rec.RunID != "" || time.Since(rec.AppliedAt) > time.Minute {
+	if rec.Kind != instrument.KindCompose || rec.Target != abs || !slices.Equal(rec.Services, []string{"agent", "api", "redis"}) || !slices.Equal(rec.GenAIServices, []string{"agent", "api"}) || rec.Region != "eu" || rec.RunID != "" || time.Since(rec.AppliedAt) > time.Minute {
 		t.Errorf("record = %+v", rec)
 	}
 	b, _ := os.ReadFile(filepath.Join(os.Getenv("BRONTO_CONFIG_DIR"), "bronto", "last-setup.json"))
@@ -166,7 +173,9 @@ func TestSetupComposeWaitExitCodes(t *testing.T) {
 		"no wait by default": {nil, nil, 0},
 		"no data":            {nil, []string{"--wait", "50ms"}, 6},
 		"some services":      {[]map[string]any{chatSpan("api", "m")}, []string{"--wait", "50ms"}, 7},
-		"all services":       {[]map[string]any{chatSpan("api", "m"), chatSpan("agent", "m")}, []string{"--wait", "1m"}, 0},
+		// redis doesn't call an LLM: its silence doesn't fail the wait.
+		"genai services": {[]map[string]any{chatSpan("api", "m"), chatSpan("agent", "m")}, []string{"--wait", "50ms"}, 0},
+		"all services":   {[]map[string]any{chatSpan("api", "m"), chatSpan("agent", "m"), traceSpan("redis", "SET")}, []string{"--wait", "1m"}, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			srv, wheres := fakeSpanSearch(t, tc.rows, nil)
@@ -189,7 +198,7 @@ func TestSetupComposeWaitExitCodes(t *testing.T) {
 			if tc.args == nil && (len(*wheres) != 0 || !strings.Contains(notes, "Check that data arrives: bronto setup verify")) {
 				t.Errorf("waited without --wait: %q\n%s", *wheres, notes)
 			}
-			if tc.code == 7 && !strings.Contains(notes, "✗ agent  no GenAI call yet") {
+			if tc.code == 7 && (!strings.Contains(notes, "✗ agent  no GenAI call yet") || !strings.Contains(notes, "! redis  no spans yet")) {
 				t.Errorf("missing service not named:\n%s", notes)
 			}
 		})
@@ -234,14 +243,14 @@ func TestSetupVerifyLastSetup(t *testing.T) {
 		t.Fatalf("no record: %v", err)
 	}
 	applied := time.Now().Add(-5 * time.Minute).UTC().Truncate(time.Second)
-	if err := writeLastSetup(lastSetup{Kind: instrument.KindCompose, Target: "/src/shop/compose.yaml", Services: []string{"agent", "api"}, AppliedAt: applied, Region: "eu"}); err != nil {
+	if err := writeLastSetup(lastSetup{Kind: instrument.KindCompose, Target: "/src/shop/compose.yaml", Services: []string{"agent", "api"}, GenAIServices: []string{"agent"}, AppliedAt: applied, Region: "eu"}); err != nil {
 		t.Fatal(err)
 	}
 	srv, wheres := fakeSpanSearch(t, []map[string]any{chatSpan("agent", "m")}, []string{"agent"})
 	out, _, err := setupRun(t, srv.URL, "", false, "setup", "verify", "-o", "json")
 	var st *StatusExit
-	if !errors.As(err, &st) || st.Code != 7 {
-		t.Fatalf("api sent nothing, so it needs attention: %v\n%s", err, out)
+	if err != nil {
+		t.Fatalf("agent's chat span passes; api's silence is information: %v\n%s", err, out)
 	}
 	var rep instrument.Report
 	if err := json.Unmarshal([]byte(out), &rep); err != nil {
@@ -251,15 +260,47 @@ func TestSetupVerifyLastSetup(t *testing.T) {
 	for _, c := range rep.Checks {
 		checks[c.Check] = c.OK
 	}
-	if rep.Target != "compose /src/shop/compose.yaml" || !slices.Equal(rep.ExpectedServices, []string{"agent", "api"}) || !checks["service:agent"] || checks["service:api"] || !checks["genai:chat"] {
+	if rep.Target != "compose /src/shop/compose.yaml" || !slices.Equal(rep.ExpectedServices, []string{"agent", "api"}) || !slices.Equal(rep.GenAIServices, []string{"agent"}) ||
+		!checks["service:agent"] || checks["service:api"] || !checks["genai:chat"] {
 		t.Errorf("report = %+v", rep)
 	}
 	if !strings.HasPrefix((*wheres)[0], "(Resource:service.name = 'agent' OR Resource:service.name = 'api')") {
 		t.Errorf("searches = %q", *wheres)
 	}
+	// No chat span from agent, which calls an LLM: needs attention.
+	srv2, _ := fakeSpanSearch(t, []map[string]any{traceSpan("api", "GET /")}, []string{"api"})
+	if out, _, err := setupRun(t, srv2.URL, "", false, "setup", "verify", "-o", "json"); !errors.As(err, &st) || st.Code != 7 {
+		t.Errorf("agent sent no chat span: %v\n%s", err, out)
+	}
 	// Flags still win over the record.
 	if out, _, err := setupRun(t, srv.URL, "", false, "setup", "verify", "--service", "agent", "-o", "json"); err != nil || !strings.Contains(out, `"service": "agent"`) {
 		t.Errorf("--service: %v\n%s", err, out)
+	}
+	// A setup without an LLM client: spans are enough, no GenAI checks.
+	if err := writeLastSetup(lastSetup{Kind: instrument.KindCompose, Target: "/src/web/compose.yaml", Services: []string{"web", "db"}, AppliedAt: applied, Region: "eu"}); err != nil {
+		t.Fatal(err)
+	}
+	srv, _ = fakeSpanSearch(t, []map[string]any{traceSpan("web", "GET /"), traceSpan("db", "SELECT")}, nil)
+	out, _, err = setupRun(t, srv.URL, "", false, "setup", "verify", "-o", "json")
+	if err != nil || strings.Contains(out, `"genai:`) {
+		t.Errorf("traces only: %v\n%s", err, out)
+	}
+}
+
+// --genai-service limits the GenAI checks to some of the --service
+// services, implies --expect genai, and must name one of them.
+func TestSetupVerifyGenAIService(t *testing.T) {
+	t.Setenv("BRONTO_CONFIG_DIR", t.TempDir())
+	srv, _ := fakeSpanSearch(t, []map[string]any{chatSpan("agent", "m"), traceSpan("web", "GET /")}, nil)
+	out, _, err := setupRun(t, srv.URL, "", false, "setup", "verify", "--service", "agent,web", "--genai-service", "agent", "-o", "json")
+	if err != nil {
+		t.Fatalf("web needs no chat span: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, `"genai:chat"`) || !strings.Contains(out, `"genai_services": [`) {
+		t.Errorf("GenAI checks for agent:\n%s", out)
+	}
+	if _, _, err := setupRun(t, srv.URL, "", false, "setup", "verify", "--service", "web", "--genai-service", "agent"); codeOf(err) != "usage_invalid_flags" {
+		t.Errorf("--genai-service outside --service: %v", err)
 	}
 }
 

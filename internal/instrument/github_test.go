@@ -109,7 +109,7 @@ func TestClusterApplierOpensPR(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := DefaultPlanner{}.Plan(context.Background(), d, Options{Endpoint: testEndpoint, PR: true, PRRepo: "acme/gitops", PRPrefix: "clusters/dev"})
+	p, err := DefaultPlanner{}.Plan(context.Background(), d, Options{Endpoint: testEndpoint, PR: true, PRRepo: "acme/gitops", PRPrefix: "clusters/dev", Namespaces: []string{"shop"}})
 	if err != nil {
 		t.Fatal(err)
 	}

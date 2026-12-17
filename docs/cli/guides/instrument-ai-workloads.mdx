@@ -1,15 +1,15 @@
 ---
-title: "Instrument AI workloads"
-description: "Make an AI application, a Docker Compose stack or a Kubernetes cluster send its LLM, tool and agent calls to Bronto with the bronto CLI, then check that the first calls arrived."
+title: "Instrument applications"
+description: "Make an application, a Docker Compose stack or a Kubernetes cluster send traces, metrics and logs to Bronto with the bronto CLI, including LLM, tool and agent calls, then check that the first data arrived."
 icon: "sparkles"
 ---
 
-`bronto setup app`, `bronto setup compose` and `bronto setup cluster` make an AI workload send traces, metrics and logs to Bronto, then wait for its first GenAI call to arrive. They show a plan and ask before changing anything.
+`bronto setup app`, `bronto setup compose` and `bronto setup cluster` make a workload send traces, metrics and logs to Bronto, then wait for its first data to arrive. They show a plan and ask before changing anything.
 
 ```sh
-bronto setup app                  # a directory: the code changes for you or your coding agent
-bronto setup compose              # a compose file: adds OBI and a collector, starts the stack
-bronto setup cluster kind-dev     # a Kubernetes cluster: Helm values for OBI and a collector
+bronto setup app                     # a directory: the code changes for you or your coding agent
+bronto setup compose                 # a compose file: adds OBI and a collector, starts the stack
+bronto setup cluster kind-dev -n shop  # a Kubernetes namespace: Helm values for OBI and a collector
 ```
 
 Each command takes `--dry-run` to show the plan and stop. `--json` prints it as JSON.
@@ -18,7 +18,7 @@ Each command takes `--dry-run` to show the plan and stop. `--json` prints it as 
 
 Two ways to get telemetry, picked with `--tier`:
 
-- **Baseline (zero code).** [OBI](https://opentelemetry.io/docs/zero-code/obi/), OpenTelemetry eBPF Instrumentation, watches your processes from the kernel. It sees every call to an LLM provider, tool or MCP server over HTTP, including model, tokens and timing, and sends them through an OpenTelemetry Collector to Bronto. Nothing in your code changes. It is the default for compose stacks and clusters.
+- **Baseline (zero code).** [OBI](https://opentelemetry.io/docs/zero-code/obi/), OpenTelemetry eBPF Instrumentation, watches your processes from the kernel. It records HTTP, gRPC, SQL, Redis and Kafka calls, and calls to LLM providers and MCP servers with model, tokens and timing, and sends them through an OpenTelemetry Collector to Bronto. Nothing in your code changes. It is the default for compose stacks and clusters, and covers every service in them.
 - **Full (code changes).** A coding agent instruments the code by following the framework's playbook, so one agent run becomes one trace with its steps. It is the default for a directory with an agent framework or an LLM client. `bronto setup app` prints the steps (or `--dry-run --json` for the plan); `--agent claude` has Claude Code make them.
 
 What each command does:
@@ -26,8 +26,23 @@ What each command does:
 | Command | Changes | After applying |
 | --- | --- | --- |
 | `setup app` | Code, by you or your agent | Runs your smoke command once with Bronto export (`--agent claude`) |
-| `setup compose` | Adds an OBI sidecar per service and a collector to your compose file | Offers `docker compose up -d` |
-| `setup cluster` | Writes Helm values (a local git branch when `--out` is in a repository, or a GitHub pull request with `--pr`); `--apply` also installs OBI and a collector with `helm` | Waits for the workloads' calls |
+| `setup compose` | Adds an OBI sidecar per service (not to a one-shot job such as a migration that another service waits for with `condition: service_completed_successfully`) and a collector to your compose file | Offers `docker compose up -d` |
+| `setup cluster` | Writes Helm values for the namespaces you choose (a local git branch when `--out` is in a repository, or a GitHub pull request with `--pr`); `--apply` also installs OBI and a collector with `helm` | Waits for the workloads' first spans |
+
+## Choose the namespaces (cluster)
+
+`setup cluster` instruments every workload in the Kubernetes namespaces you name:
+
+```sh
+bronto setup cluster kind-dev -n shop -n agents
+bronto setup cluster kind-dev --all-namespaces
+```
+
+`-n` (`--namespace`) is repeatable; `--all-namespaces` covers every namespace except the system ones (`kube-system` and the like). Pass one or the other. Without either, a terminal lists the namespaces that have workloads, marks those with an LLM client `(AI)`, and asks which to instrument; nothing is preselected. In a script, with `--yes` or with `-o json`, setup stops with `usage_namespace_required` (exit code `2`) and the hint lists the namespaces it found. Even `--quiet` shows the terminal's list, since it's part of the question.
+
+`-n` with a namespace where the scan found no workloads (it reads Deployments, StatefulSets and DaemonSets) only adds a warning to the plan: a GitOps pull request may deploy there later. OBI instruments what runs there, but setup doesn't wait for its data. A system namespace stops setup with `usage_system_namespace`, and `--all-namespaces` on a cluster with nothing to instrument stops it with `instrument_no_workloads`.
+
+`--service-namespace` is something else: it sets `service.namespace`, the Bronto collection the telemetry lands in.
 
 ## The ingestion key
 
@@ -70,19 +85,18 @@ bronto setup cluster prod --pr=acme/gitops --dry-run
 
 `--pr` alone uses the GitHub origin of the clone `--out` is in; `--pr=owner/repo` names the repository (always with `=`). The CLI commits the Helm values through the GitHub API on branch `bronto/instrument-cluster-<context>` and opens a pull request; nothing is pushed from your machine and your working tree stays untouched. Running it again updates the same branch and pull request. The token comes from `GH_TOKEN`, `GITHUB_TOKEN` or `gh auth token`, and needs write access to the repository's contents and pull requests.
 
-OBI then instruments only the namespaces where setup found workloads that use an LLM; `--all-namespaces` widens that to every namespace except the system ones.
+## Wait for the first data
 
-## Wait for the first call
-
-After applying, in a terminal, the CLI waits for each service's first GenAI call and prints it as it arrives. Use your application while it waits:
+After applying, in a terminal, the CLI waits for each service's first span and prints it as it arrives. For a service that calls an LLM, it waits for the first GenAI call instead. Use your application while it waits. The wait passes once every service that calls an LLM has sent a GenAI call and at least one span has arrived; it then watches the other services for 30 seconds more. A service that sends nothing, such as a cache or a job that ran once, is listed as `! <service>  no spans yet` but doesn't fail the wait:
 
 ```text
-Waiting for GenAI calls… use your app (Ctrl-C to stop; check later with `bronto setup verify`)
+Waiting for traces and GenAI calls… use your app (Ctrl-C to stop; check later with `bronto setup verify`)
+  ✓ web             span GET /checkout   35 ms
   ✓ support-agent   chat claude-sonnet-5-5   812 tokens  1.2 s
 Data is in Bronto → https://app.eu.bronto.io/org/…
 ```
 
-`--wait 5m` changes how long it waits (10 minutes by default), `--no-wait` skips it. In scripts and with `-o json` it waits only with `--wait`. The exit code is `0` when every service arrived, `7` when only some did and `6` when none did. Ctrl-C stops waiting; the setup itself is done.
+`--wait 5m` changes how long it waits (10 minutes by default), `--no-wait` skips it. In scripts and with `-o json` it waits only with `--wait`. The exit code is `0` when the wait passed, `7` when spans arrived but a service that calls an LLM sent no GenAI call, and `6` when nothing arrived. Ctrl-C stops waiting; the setup itself is done.
 
 In a color terminal, setup animates the run: a spinner on each step, the coding agent's edits as they land, the first trace of each service as a tree (one extra search per service), and the Bronto mascot. Scripts, pipes, `-o json`, `--quiet`, `NO_COLOR` and `TERM=dumb` get the plain output above. To keep the plain output in a terminal too, set `BRONTO_NO_ANIMATION=1`.
 
@@ -93,7 +107,18 @@ bronto setup verify
 bronto setup verify --service support-agent --since 1h
 ```
 
-Without flags it checks the services the last `setup` instrumented. It checks for `chat`, `invoke_agent` and `execute_tool` spans, the model and token usage, prints a fix hint for each failed check, and uses the same exit codes as the wait. `--wait` polls until data arrives.
+Without flags it checks the services the last `setup` instrumented: at least one span from any of them, and a GenAI call from each that calls an LLM. A service without spans gets an informational check (`!`), not a failed one. It prints a fix hint for each failed check and uses the same exit codes as the wait. `--wait` polls until data arrives. The GenAI checks are covered in the next section.
+
+## AI workloads
+
+Setup instruments every service the same way. Where it finds an agent framework or an LLM client (from the code, the dependencies or variables such as `OPENAI_API_KEY`), it also expects GenAI spans, following the OpenTelemetry GenAI conventions:
+
+- The plan's `verify.genai_services` lists those services, and its verify command names them with `--genai-service`.
+- The wait shows their first `chat` call, with model, tokens and duration, and in a color terminal the trace as a tree of agent, LLM and tool spans.
+- `bronto setup verify` checks them for `chat`, `invoke_agent` and `execute_tool` spans, the model and token usage. A service without an LLM client only needs spans.
+- For a directory with an agent framework, `--tier auto` picks the full tier: the agent loop, LLM calls and tool calls become one trace.
+
+When setup finds no agent framework or LLM client, it skips the GenAI checks. To ask for them anyway, run `bronto setup verify --service <name> --expect genai`.
 
 ## Message content
 
@@ -113,7 +138,7 @@ Prompts, completions and tool arguments are not sent unless you opt in with `--c
 
 **Managed clusters that don't allow privileged workloads.** GKE Autopilot, EKS Fargate and OpenShift (by default) don't let a DaemonSet run privileged or see other pods' processes, so OBI can't be installed. `setup cluster` detects them and stops with `instrument_cluster_unsupported`. Use the code tier for those workloads: `bronto setup app`, in each application's repository.
 
-**The wait times out.** Setup finished but no GenAI call arrived. Call your application, then run `bronto setup verify --wait`. Check that the application calls a provider the plan lists, and that the collector has a valid key (a wrong or revoked key shows as a 401 in the collector's logs; `--rotate-key` replaces it).
+**The wait times out.** Setup finished but no data arrived. Use your application, then run `bronto setup verify --wait`. Check that the collector has a valid key (a wrong or revoked key shows as a 401 in the collector's logs; `--rotate-key` replaces it). For a missing GenAI call, check that the application calls a provider the plan lists.
 
 **A call is missing, but others arrive.** OBI recognises a provider call from the request and the provider's response headers. A gateway or self-hosted server that doesn't send the provider's usual headers may not be recognised; the code tier covers it.
 

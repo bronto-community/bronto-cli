@@ -5,12 +5,13 @@
 #
 # Builds the CLI and the sample images, creates a kind cluster with its own kubeconfig
 # (never the user's), deploys the mock LLM, three uninstrumented agent apps and a traffic
-# loop (manifests.yaml), and runs `bronto setup cluster <context> --apply --yes` the way a
-# user does: it detects the apps, scopes OBI to their namespace, stores the ingestion key
-# as a secret, installs the OBI and collector charts with helm and waits for each app's
-# first GenAI call. Two oracles:
-#   (b) Bronto: `setup cluster --wait 3m` itself, which exits 0 only when every app's first
-#       chat span arrived in the test org. Needs BRONTO_IT_MGMT_KEY and BRONTO_IT_INGEST_KEY;
+# loop (manifests.yaml), and runs `bronto setup cluster <context> -n cli-test-instrument
+# --apply --yes` the way a user does: it scopes OBI to the apps' namespace, detects the apps,
+# stores the ingestion key as a secret, installs the OBI and collector charts with helm and
+# waits for each workload's first spans, a GenAI call from each app. Two oracles:
+#   (b) Bronto: `setup cluster --wait 3m` itself, which exits 0 only when each app's first
+#       chat span arrived in the test org (the mock LLM is watched too, but its silence
+#       wouldn't fail the wait). Needs BRONTO_IT_MGMT_KEY and BRONTO_IT_INGEST_KEY;
 #       without them setup runs with --no-wait and (b) is skipped.
 #   (a) local, no credentials: the collector release is upgraded with ci-collector-values.yaml
 #       (traces also to the debug exporter); every app must have gen_ai chat spans in the
@@ -48,7 +49,7 @@ dump_logs() {
   group "bronto-collector logs (tail)"; k -n bronto logs deployment/bronto-collector --tail 100; endgroup
   group "app logs"
   local s
-  for s in "${services[@]}" mock-llm; do k -n cli-test-instrument logs "deployment/$s" --tail 20; done
+  for s in "${services[@]}" cli-test-instrument-mock-llm; do k -n cli-test-instrument logs "deployment/$s" --tail 20; done
   k -n cli-test-instrument-traffic logs deployment/cli-test-instrument-traffic --tail 20
   endgroup
 }
@@ -108,7 +109,7 @@ endgroup
 
 group "Deploy the samples"
 k apply -f "$ex/cluster/manifests.yaml" >/dev/null || { fail "kubectl apply"; exit 1; }
-for d in mock-llm "${services[@]}"; do
+for d in cli-test-instrument-mock-llm "${services[@]}"; do
   k -n cli-test-instrument rollout status "deployment/$d" --timeout 5m || { fail "rollout $d"; dump_logs; exit 1; }
 done
 k -n cli-test-instrument-traffic rollout status deployment/cli-test-instrument-traffic --timeout 3m || { fail "rollout traffic"; dump_logs; exit 1; }
@@ -132,7 +133,7 @@ fi
 
 mkdir -p "$work/out"
 # --key-from-env: the CI ingestion key (or the placeholder); setup creates no key.
-setup=("$bin" setup cluster "$kctx" --out "$work/out" --apply --yes --key-from-env --run-id "$run_id")
+setup=("$bin" setup cluster "$kctx" -n cli-test-instrument --out "$work/out" --apply --yes --key-from-env --run-id "$run_id")
 if [[ $have_bronto == 1 ]]; then
   group "bronto setup cluster (oracle b: waits for GenAI calls in Bronto)"
   "${setup[@]}" --wait 3m
@@ -140,7 +141,7 @@ if [[ $have_bronto == 1 ]]; then
   endgroup
   case $code in
     0) echo "oracle (b): PASS" ;;
-    1 | 6) fail "oracle (b): not every app's GenAI calls arrived (exit $code)" ;;
+    1 | 6 | 7) fail "oracle (b): not every app's GenAI calls arrived (exit $code)" ;;
     *) fail "setup cluster exited $code"; dump_logs; exit 1 ;;
   esac
 else

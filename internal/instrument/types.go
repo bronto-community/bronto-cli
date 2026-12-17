@@ -96,6 +96,10 @@ type Service struct {
 	// networks (names), when set.
 	NetworkMode string   `json:"network_mode,omitempty"`
 	Networks    []string `json:"networks,omitempty"`
+	// OneShot: a compose service another one waits for to complete
+	// (depends_on condition service_completed_successfully): a migration
+	// or seed job, which setup doesn't instrument or wait for.
+	OneShot bool `json:"one_shot,omitempty"`
 	// Components found in the service's build context or environment.
 	Components []Component `json:"components,omitempty"`
 }
@@ -213,12 +217,17 @@ type VerifyExpectations struct {
 	Command string `json:"command"`
 	Service string `json:"service,omitempty"`
 	// Services are the service.name values this plan instruments, which
-	// bronto setup waits for after applying (empty: any service).
-	Services []string          `json:"services,omitempty"`
-	RunID    string            `json:"run_id,omitempty"`
-	Expect   []string          `json:"expect"` // traces, genai
-	Spans    []SpanExpectation `json:"spans,omitempty"`
-	NoFields []string          `json:"no_fields,omitempty"` // must be absent, e.g. message content when capture is off
+	// bronto setup waits for after applying (empty: any service). Each
+	// must send spans.
+	Services []string `json:"services,omitempty"`
+	// GenAIServices are those of Services where detection found an agent
+	// framework or LLM client: only they must also send GenAI spans (a
+	// chat span, model, token usage). Empty: no GenAI checks.
+	GenAIServices []string          `json:"genai_services,omitempty"`
+	RunID         string            `json:"run_id,omitempty"`
+	Expect        []string          `json:"expect"` // traces; genai when GenAIServices isn't empty
+	Spans         []SpanExpectation `json:"spans,omitempty"`
+	NoFields      []string          `json:"no_fields,omitempty"` // must be absent, e.g. message content when capture is off
 }
 
 // Plan is the contract between the CLI and whoever applies it (the CLI
@@ -306,8 +315,11 @@ type Options struct {
 	// through the GitHub API and opens a pull request. PRPrefix is --out's
 	// path in that repository ("" = its root).
 	PRRepo, PRPrefix string
-	// AllNamespaces: OBI instruments every namespace but the system ones,
-	// not only those with AI workloads.
+	// Namespaces are the Kubernetes namespaces OBI instruments (setup
+	// cluster -n): every workload in them. AllNamespaces instead
+	// instruments every namespace but the system ones. A cluster plan needs
+	// one of them (ErrNoNamespace).
+	Namespaces    []string
 	AllNamespaces bool
 	// SharedOBI: compose gets one OBI for every container (host PID
 	// namespace, Docker socket) instead of a sidecar per service.

@@ -53,14 +53,15 @@ func TestWatchStreamsEachServiceOnce(t *testing.T) {
 		}
 	}
 	var got []Arrival
-	res, err := Watch(context.Background(), q, WatchRequest{Services: []string{"support-agent", "research-agent"}, Poll: 5 * time.Second, Timeout: time.Minute}, clk,
+	agents := []string{"support-agent", "research-agent"}
+	res, err := Watch(context.Background(), q, WatchRequest{Services: agents, GenAIServices: agents, Poll: 5 * time.Second, Timeout: time.Minute}, clk,
 		func(a Arrival) { got = append(got, a) })
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := []Arrival{
-		{Service: "support-agent", Model: "claude-sonnet-5-5", InputTokens: 700, OutputTokens: 112, Duration: 1200 * time.Millisecond},
-		{Service: "research-agent", Model: "gpt-5-mini", InputTokens: 400, OutputTokens: 30},
+		{Service: "support-agent", Operation: "chat", Model: "claude-sonnet-5-5", InputTokens: 700, OutputTokens: 112, Duration: 1200 * time.Millisecond},
+		{Service: "research-agent", Operation: "chat", Model: "gpt-5-mini", InputTokens: 400, OutputTokens: 30},
 	}
 	if !reflect.DeepEqual(got, want) || !reflect.DeepEqual(res.Arrived, want) {
 		t.Errorf("arrivals = %+v", got)
@@ -82,26 +83,44 @@ func TestWatchStreamsEachServiceOnce(t *testing.T) {
 func TestWatchTimesOut(t *testing.T) {
 	for name, tc := range map[string]struct {
 		rows   []map[string]any
+		genai  []string
+		settle time.Duration
 		status Health
+		waits  []time.Duration
 	}{
-		"none":    {nil, NoData},
-		"partial": {[]map[string]any{chatRow("a", "m", 1, 1, 1)}, NeedsAttention},
+		"none": {nil, []string{"a", "b"}, 0, NoData, []time.Duration{4 * time.Second, 4 * time.Second, 2 * time.Second}},
+		// b calls an LLM and sent no chat span: the wait runs out.
+		"genai missing": {[]map[string]any{chatRow("a", "m", 1, 1, 1)}, []string{"a", "b"}, 0, NeedsAttention, []time.Duration{4 * time.Second, 4 * time.Second, 2 * time.Second}},
+		// b doesn't call an LLM: a's span passes the wait at once, b's
+		// silence is information.
+		"traces": {[]map[string]any{chatRow("a", "m", 1, 1, 1)}, nil, 0, Healthy, nil},
+		// With a settle time, it goes on waiting for b that long (the last
+		// wait cut to it).
+		"settle": {[]map[string]any{chatRow("a", "m", 1, 1, 1)}, []string{"a"}, 5 * time.Second, Healthy, []time.Duration{4 * time.Second, time.Second}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			q := &fakeQuerier{rows: tc.rows}
 			clk := &fakeClock{now: time.Unix(0, 0)}
-			res, err := Watch(context.Background(), q, WatchRequest{Services: []string{"a", "b"}, Poll: 4 * time.Second, Timeout: 10 * time.Second}, clk, nil)
+			res, err := Watch(context.Background(), q, WatchRequest{Services: []string{"a", "b"}, GenAIServices: tc.genai, Poll: 4 * time.Second, Timeout: 10 * time.Second, Settle: tc.settle}, clk, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if res.Status != tc.status || !reflect.DeepEqual(res.Missing, []string{"b"}) && name == "partial" {
+			if res.Status != tc.status || len(tc.rows) > 0 && !reflect.DeepEqual(res.Missing, []string{"b"}) {
 				t.Errorf("result = %+v", res)
 			}
-			// The last wait is cut to the deadline.
-			if !reflect.DeepEqual(clk.waits, []time.Duration{4 * time.Second, 4 * time.Second, 2 * time.Second}) {
-				t.Errorf("waits = %v", clk.waits)
+			if !reflect.DeepEqual(clk.waits, tc.waits) {
+				t.Errorf("waits = %v, want %v", clk.waits, tc.waits)
 			}
 		})
+	}
+}
+
+// Without services or a run id, a watch would match any span in the
+// organization: it refuses.
+func TestWatchNothing(t *testing.T) {
+	q := &fakeQuerier{}
+	if _, err := Watch(context.Background(), q, WatchRequest{Timeout: time.Minute}, &fakeClock{}, nil); !errors.Is(err, ErrNothingToWatch) || len(q.wheres) != 0 {
+		t.Errorf("err = %v, wheres = %q", err, q.wheres)
 	}
 }
 
@@ -115,8 +134,44 @@ func TestWatchAnyServiceAndRunID(t *testing.T) {
 	if res.Status != Healthy || len(res.Arrived) != 1 || res.Arrived[0].Model != "resp-model" {
 		t.Errorf("result = %+v", res)
 	}
-	if q.wheres[0] != "Resource:bronto.instrument.run_id = 'run-ci' AND Span:gen_ai.operation.name = 'chat'" {
+	if q.wheres[0] != "Resource:bronto.instrument.run_id = 'run-ci'" {
 		t.Errorf("where = %q", q.wheres[0])
+	}
+}
+
+// A service without an LLM client arrives with any span; one with an LLM
+// client only with a chat span. Each poll searches both kinds pending.
+func TestWatchTracesAndGenAI(t *testing.T) {
+	q := &fakeQuerier{rows: []map[string]any{
+		{"Resource:service.name": "web", "Span:name": "GET /checkout", "Span:duration_nano": 35e6},
+		{"Resource:service.name": "agent", "Span:name": "POST /ask"},
+	}}
+	clk := &fakeClock{now: time.Unix(0, 0)}
+	clk.onWait = func(n int) {
+		if n == 1 {
+			q.rows = append(q.rows, chatRow("agent", "m", 5, 5, 1e9))
+		}
+	}
+	var got []Arrival
+	res, err := Watch(context.Background(), q, WatchRequest{Services: []string{"web", "agent"}, GenAIServices: []string{"agent"}, Poll: time.Second, Timeout: time.Minute}, clk,
+		func(a Arrival) { got = append(got, a) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Arrival{
+		{Service: "web", Span: "GET /checkout", Duration: 35 * time.Millisecond},
+		{Service: "agent", Operation: "chat", Model: "m", InputTokens: 5, OutputTokens: 5, Duration: time.Second},
+	}
+	if res.Status != Healthy || !reflect.DeepEqual(got, want) {
+		t.Errorf("arrivals = %+v, result %+v", got, res)
+	}
+	wantWheres := []string{
+		"Resource:service.name = 'agent' AND Span:gen_ai.operation.name = 'chat'",
+		"Resource:service.name = 'web'",
+		"Resource:service.name = 'agent' AND Span:gen_ai.operation.name = 'chat'",
+	}
+	if !reflect.DeepEqual(q.wheres, wantWheres) {
+		t.Errorf("wheres = %q", q.wheres)
 	}
 }
 

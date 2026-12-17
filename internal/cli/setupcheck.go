@@ -30,7 +30,9 @@ type checkOptions struct {
 	services     []string
 	runID, since string
 	expect       []string
-	wait         time.Duration
+	// genaiServices: the GenAI checks are for these services only.
+	genaiServices []string
+	wait          time.Duration
 	// code: the services were instrumented in code (the last setup was app).
 	code bool
 	// from replaces since when set: the last setup's time.
@@ -143,7 +145,7 @@ func runCheck(ctx context.Context, app *App, o checkOptions) error {
 			label = "the last " + o.since
 		}
 	}
-	req := instrument.CheckRequest{Services: o.services, RunID: o.runID, Expect: o.expect, Code: o.code}
+	req := instrument.CheckRequest{Services: o.services, GenAIServices: o.genaiServices, RunID: o.runID, Expect: o.expect, Code: o.code}
 	for _, e := range o.expect {
 		if e == "no-content" {
 			req.NoFields = []string{"gen_ai.input.messages", "gen_ai.output.messages"}
@@ -187,6 +189,9 @@ func reportText(r instrument.Report) string {
 	}
 	if len(r.ExpectedServices) > 0 {
 		who = append(who, "services "+strings.Join(r.ExpectedServices, ", "))
+	}
+	if len(r.GenAIServices) > 0 && len(r.ExpectedServices) > 0 {
+		who = append(who, "GenAI from "+strings.Join(r.GenAIServices, ", "))
 	}
 	if r.RunID != "" {
 		who = append(who, "run "+r.RunID)

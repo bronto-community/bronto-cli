@@ -136,7 +136,7 @@ func runAppAgent(cmd *cobra.Command, app *App, ui setupUI, f instrumentFlags, p 
 				WithHint("Show this plan to the user, then rerun with --yes; or pass --dry-run to only plan.")
 		}
 		app.Notef("Let Claude Code change the code in %s? [y/N]: ", dir)
-		line, err := readLine(cmd.InOrStdin())
+		line, err := readLineContext(cmd.Context(), cmd.InOrStdin())
 		if err != nil && !errors.Is(err, io.EOF) {
 			return err
 		}
@@ -213,7 +213,7 @@ func runAppAgent(cmd *cobra.Command, app *App, ui setupUI, f instrumentFlags, p 
 				fetch = genaiTraceFetcher(ctx, q)
 			}
 			watched, err = instrument.Watch(ctx, q,
-				instrument.WatchRequest{Services: rec.Services, RunID: rec.RunID, Poll: verifyPoll, Timeout: wait, TraceIDs: fetch != nil}, setupClock,
+				instrument.WatchRequest{Services: rec.Services, GenAIServices: rec.GenAIServices, RunID: rec.RunID, Poll: verifyPoll, Timeout: wait, TraceIDs: fetch != nil}, setupClock,
 				func(a instrument.Arrival) { ui.Arrival(w, a, len(a.Service), fetch) })
 			ui.Stop()
 			if err != nil {
@@ -281,6 +281,9 @@ func renameService(p *instrument.Plan, name string) {
 	}
 	p.Verify.Service = name
 	p.Verify.Services = []string{name}
+	if len(p.Verify.GenAIServices) > 0 {
+		p.Verify.GenAIServices = []string{name}
+	}
 	cmd := p.Verify.Command
 	p.Verify.Command = strings.Replace(cmd, "--service "+old, "--service "+name, 1)
 	for i := range p.Steps {
@@ -344,7 +347,10 @@ func runSmoke(ctx context.Context, dir, smoke string, env []string, timeout time
 // services, since it ran.
 func checkSince(ctx context.Context, app *App, rec lastSetup) (instrument.Report, error) {
 	q := &brontoQuerier{app: app, client: bronto.NewClient(app.HTTPClient, app.Config.BaseURL()), from: rec.AppliedAt.Add(-watchSkew)}
-	req := instrument.CheckRequest{Services: rec.Services, RunID: rec.RunID, Expect: []string{"genai"}, Code: true}
+	req := instrument.CheckRequest{Services: rec.Services, GenAIServices: rec.GenAIServices, RunID: rec.RunID, Code: true}
+	if len(rec.GenAIServices) > 0 {
+		req.Expect = []string{"genai"}
+	}
 	return instrument.RunChecks(ctx, q, req, "since the smoke run")
 }
 

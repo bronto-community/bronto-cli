@@ -16,18 +16,29 @@ import (
 )
 
 // After bronto setup app, compose or cluster applies a plan, it waits for
-// each instrumented service's first GenAI call and prints it as it arrives
-// (instrument.Watch, one search per poll). On a terminal it waits by
+// each instrumented service's first spans (for a service that calls an
+// LLM, its first GenAI call) and prints them as they arrive
+// (instrument.Watch, a search or two per poll). On a terminal it waits by
 // default; elsewhere only with --wait, so scripts and agents get the plan
 // (or JSON) and return at once.
 //
-// Exit codes: 0 when every service arrived, when the user stopped waiting
-// with Ctrl-C (the setup itself is done) or when nothing waited; 7 (needs
-// attention) when some services arrived and others didn't before --wait
-// ran out; 6 when none did (as bronto setup verify).
+// The wait passes when every service that calls an LLM sent a GenAI call
+// and at least one span arrived; then it watches the others for
+// setupSettle more. A service that sent nothing else is listed, but isn't
+// a failure: a one-shot job or a cache may stay quiet.
+//
+// Exit codes: 0 when the wait passed, when the user stopped waiting with
+// Ctrl-C (the setup itself is done) or when nothing waited; 7 (needs
+// attention) when spans arrived but a service that calls an LLM sent no
+// GenAI call before --wait ran out; 6 when nothing arrived (as bronto
+// setup verify).
 
 // defaultSetupWait is how long setup waits on a terminal.
 const defaultSetupWait = 10 * time.Minute
+
+// setupSettle is how long the wait goes on for the other services once it
+// passed.
+const setupSettle = 30 * time.Second
 
 // watchSkew is how far before the apply the search starts: the
 // machine's clock and the spans' may differ a little.
@@ -62,6 +73,11 @@ func waitAfterSetup(cmd *cobra.Command, app *App, ui setupUI, f instrumentFlags,
 		app.Notef("Check that data arrives: bronto setup verify\n")
 		return nil
 	}
+	if len(rec.Services) == 0 && rec.RunID == "" {
+		// Nothing to filter on: a wait would match any span in the org.
+		app.Notef("No workloads to wait for yet: once they run, check with bronto setup verify --service <name>\n")
+		return nil
+	}
 	return watchSetup(cmd, app, ui, rec, f.wait)
 }
 
@@ -94,14 +110,18 @@ func watchSetup(cmd *cobra.Command, app *App, ui setupUI, rec lastSetup, wait ti
 // (on w). The animated renderer also shows each arrival's trace, one
 // search per service.
 func watchArrivals(ctx context.Context, ui setupUI, w io.Writer, q *brontoQuerier, rec lastSetup, wait time.Duration, width int) (instrument.WatchResult, error) {
-	ui.Waiting(w, "Waiting for GenAI calls… use your app (Ctrl-C to stop; check later with `bronto setup verify`)", rec.Services)
+	what := "traces"
+	if len(rec.GenAIServices) > 0 {
+		what = "traces and GenAI calls"
+	}
+	ui.Waiting(w, "Waiting for "+what+"… use your app (Ctrl-C to stop; check later with `bronto setup verify`)", rec.Services)
 	defer ui.Stop()
 	var fetch traceFetcher
 	if ui.Animated() {
 		fetch = genaiTraceFetcher(ctx, q)
 	}
 	return instrument.Watch(ctx, q, instrument.WatchRequest{
-		Services: rec.Services, RunID: rec.RunID, Poll: verifyPoll, Timeout: wait, TraceIDs: fetch != nil,
+		Services: rec.Services, GenAIServices: rec.GenAIServices, RunID: rec.RunID, Poll: verifyPoll, Timeout: wait, Settle: setupSettle, TraceIDs: fetch != nil,
 	}, setupClock, func(a instrument.Arrival) {
 		ui.Arrival(w, a, max(width, len(a.Service)), fetch)
 	})
@@ -113,15 +133,23 @@ func finishWatch(cmd *cobra.Command, capp *App, ui setupUI, w io.Writer, rec las
 		_, _ = fmt.Fprintf(w, "\nStopped waiting. %s\n", later)
 		return nil
 	}
+	// A service that calls an LLM and sent no GenAI call fails the wait
+	// (✗); another one that sent nothing is information (!).
+	var noCall []string
 	for _, s := range res.Missing {
-		_, _ = fmt.Fprintf(w, "  ✗ %-*s  no GenAI call yet\n", width, s)
+		mark, missing := "!", "no spans yet"
+		if contains(rec.GenAIServices, s) {
+			mark, missing = "✗", "no GenAI call yet"
+			noCall = append(noCall, s)
+		}
+		_, _ = fmt.Fprintf(w, "  %s %-*s  %s\n", mark, width, s, missing)
 	}
 	switch res.Status {
 	case instrument.NoData:
-		_, _ = fmt.Fprintf(w, "No GenAI calls arrived in %s. Use your app (a request that reaches an LLM), then: bronto setup verify\n", humanDuration(wait))
+		_, _ = fmt.Fprintf(w, "%s. %s, then: bronto setup verify\n", noDataText(rec, wait), useText(rec))
 		return &StatusExit{Code: instrument.NoData.ExitCode(), Status: string(instrument.NoData)}
 	case instrument.NeedsAttention:
-		_, _ = fmt.Fprintf(w, "Not every service sent a GenAI call in %s. %s\n", humanDuration(wait), later)
+		_, _ = fmt.Fprintf(w, "No GenAI call from %s in %s. Make requests that reach an LLM, then: bronto setup verify\n", orList(noCall), humanDuration(wait))
 		return &StatusExit{Code: instrument.NeedsAttention.ExitCode(), Status: string(instrument.NeedsAttention)}
 	}
 	spec, err := timerange.Resolve("1h", "", "", nil)
@@ -135,6 +163,41 @@ func finishWatch(cmd *cobra.Command, capp *App, ui setupUI, w io.Writer, rec las
 	return nil
 }
 
+// noDataText says what didn't arrive: a span from any service, or (for
+// the services that call an LLM, whose other spans don't count) a GenAI
+// call.
+func noDataText(rec lastSetup, wait time.Duration) string {
+	if len(rec.GenAIServices) == 0 {
+		return "No spans arrived in " + humanDuration(wait)
+	}
+	var others int
+	for _, s := range rec.Services {
+		if !contains(rec.GenAIServices, s) {
+			others++
+		}
+	}
+	text := "No GenAI call from " + orList(rec.GenAIServices)
+	if others > 0 {
+		text += ", and no spans from the other services,"
+	}
+	return text + " in " + humanDuration(wait)
+}
+
+// orList is "a", "a or b", "a, b or c".
+func orList(names []string) string {
+	if len(names) < 2 {
+		return strings.Join(names, "")
+	}
+	return strings.Join(names[:len(names)-1], ", ") + " or " + names[len(names)-1]
+}
+
+func useText(rec lastSetup) string {
+	if len(rec.GenAIServices) > 0 {
+		return "Use your app, including requests that reach an LLM"
+	}
+	return "Use your app"
+}
+
 // nextStep is the one command the animated renderer suggests after data
 // arrived: a look at the first trace when its id is known.
 func nextStep(res instrument.WatchResult) string {
@@ -146,10 +209,18 @@ func nextStep(res instrument.WatchResult) string {
 	return "bronto setup verify"
 }
 
-// arrivalLine is one service's first GenAI call:
+// arrivalLine is one service's first GenAI call, or its first span:
 //
 //	✓ support-agent   chat claude-sonnet-5-5   812 tokens   1.2 s
+//	✓ web             span GET /checkout   35 ms
 func arrivalLine(a instrument.Arrival, width int) string {
+	if a.Operation != "chat" {
+		line := fmt.Sprintf("  ✓ %-*s  span %s", width, termsafe.Line(a.Service), termsafe.Line(a.Span))
+		if a.Duration > 0 {
+			line += "   " + humanSpan(a.Duration)
+		}
+		return strings.TrimRight(line, " ")
+	}
 	model := termsafe.Line(a.Model)
 	if model == "" {
 		model = "(no model)"

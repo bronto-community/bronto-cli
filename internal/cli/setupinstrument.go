@@ -31,14 +31,16 @@ import (
 // instrumentFlags are the flags the three commands share. --dry-run is
 // the global flag.
 type instrumentFlags struct {
-	yes, json, captureContent bool
-	tier, namespace, runID    string
-	// After applying: wait for GenAI spans (see setupwatch.go).
+	yes, json, captureContent     bool
+	tier, serviceNamespace, runID string
+	// After applying: wait for each service's first spans (see setupwatch.go).
 	wait   time.Duration
 	noWait bool
 	// setup cluster only. pr is --pr: owner/repo, or prFromOrigin.
 	out, pr              string
 	apply, allNamespaces bool
+	// namespaces are the Kubernetes namespaces to instrument (-n).
+	namespaces []string
 	// setup compose only.
 	sharedOBI, noUp bool
 	// setup app only: --agent and friends.
@@ -64,9 +66,9 @@ func (f *instrumentFlags) register(cmd *cobra.Command) {
 	fl.BoolVar(&f.json, "json", false, "print the plan as JSON (the same as -o json)")
 	fl.StringVar(&f.tier, "tier", string(instrument.TierAuto), "auto, baseline (OBI with GenAI capture plus a collector, no code changes) or full (code instrumentation by a coding agent)")
 	fl.BoolVar(&f.captureContent, "capture-content", false, "also send prompts, completions and tool arguments (off by default)")
-	fl.StringVar(&f.namespace, "namespace", "", "service.namespace for the instrumented services (the log collection)")
-	fl.DurationVar(&f.wait, "wait", defaultSetupWait, "after applying, wait up to this long for each service's first GenAI call (without --wait, only on a terminal)")
-	fl.BoolVar(&f.noWait, "no-wait", false, "don't wait for GenAI calls after applying")
+	fl.StringVar(&f.serviceNamespace, "service-namespace", "", "service.namespace for the instrumented services (the log collection)")
+	fl.DurationVar(&f.wait, "wait", defaultSetupWait, "after applying, wait up to this long for data from each service, a GenAI call from those that call an LLM (without --wait, only on a terminal)")
+	fl.BoolVar(&f.noWait, "no-wait", false, "don't wait for data after applying")
 	// CI and tests only: tag the verify run with a run id (the collector's
 	// run-id processor, the smoke run's resource attribute). Also read from
 	// BRONTO_INSTRUMENT_RUN_ID. Hidden: users never need it.
@@ -166,10 +168,11 @@ func newSetupAppCmd() *cobra.Command {
 			"a coding agent makes by following Bronto's playbook for the framework. The plan (shown,\n" +
 			"or JSON with --json) is the contract that agent works from. Remote repositories (owner/repo)\n" +
 			"aren't supported yet. Without --dry-run it prints the steps for you or your agent, then\n" +
-			"waits on a terminal for the app's first GenAI call (--wait, --no-wait). With --agent\n" +
-			"claude (prototype), Claude Code runs headless with the plan and the embedded playbooks,\n" +
-			"limited to editing files here and running the --smoke command; bronto then runs the\n" +
-			"smoke command once with Bronto export and waits for its GenAI calls. In a git\n" +
+			"waits on a terminal for the app's first spans, or its first GenAI call when it calls an\n" +
+			"LLM (--wait, --no-wait). With --agent claude (prototype), Claude Code runs headless with\n" +
+			"the plan and the embedded playbooks, limited to editing files here and running the --smoke\n" +
+			"command; the CLI then runs the smoke command once with Bronto export and waits for its\n" +
+			"GenAI calls. In a git\n" +
 			"repository the agent's changes are committed on a new branch, bronto/setup-instrumentation,\n" +
 			"with your git configuration (if the commit fails they stay uncommitted). --agent none\n" +
 			"prints the agent prompt instead.\n\n" + existingAndUndoHelp,
@@ -202,12 +205,16 @@ func newSetupComposeCmd() *cobra.Command {
 	var f instrumentFlags
 	cmd := &cobra.Command{
 		Use:   "compose [file]",
-		Short: "Add zero-code instrumentation to a Docker Compose stack: OBI with GenAI capture plus a collector",
+		Short: "Add zero-code instrumentation to a Docker Compose stack: OBI plus a collector",
 		Long: "Reads a compose file (default: compose.yaml or docker-compose.yml here) and plans the\n" +
-			"baseline tier: a bronto-obi-<service> sidecar (OpenTelemetry eBPF Instrumentation, GenAI\n" +
-			"capture on) next to each service with an agent framework or LLM client, and\n" +
-			"bronto-collector (exports OTLP/HTTP to Bronto), added to the end of the file's services,\n" +
-			"plus their configuration in bronto/ next to it. Each sidecar shares its service's PID and\n" +
+			"baseline tier: a bronto-obi-<service> sidecar (OpenTelemetry eBPF Instrumentation) next\n" +
+			"to each service, and bronto-collector (exports OTLP/HTTP to Bronto), added to the end of\n" +
+			"the file's services, plus their configuration in bronto/ next to it. OBI records HTTP,\n" +
+			"gRPC, SQL, Redis and Kafka calls, and LLM calls with GenAI capture on: services where\n" +
+			"setup finds an agent framework or LLM client are also checked for GenAI spans. The\n" +
+			"collector and OBI themselves get no sidecar, nor does a one-shot job another service\n" +
+			"waits for (depends_on condition service_completed_successfully, such as a migration).\n" +
+			"Each sidecar shares its service's PID and\n" +
 			"network namespaces (pid and network_mode service:<name>), finds its process by port, and\n" +
 			"names it after the service; it runs privileged but needs neither the host's PID namespace\n" +
 			"nor the Docker socket. --shared-obi plans one bronto-obi for every container instead,\n" +
@@ -222,9 +229,11 @@ func newSetupComposeCmd() *cobra.Command {
 			"is the baseline; with --tier full, services built from local code with an agent\n" +
 			"framework get code-change steps for a coding agent instead of a sidecar.\n\n" +
 			"After applying, it offers to start the stack (docker compose up -d; --yes starts it,\n" +
-			"--no-up skips it), then waits on a terminal for each service's first GenAI call and\n" +
-			"prints it as it arrives (--wait, --no-wait; elsewhere only with --wait). Ctrl-C stops\n" +
-			"waiting; bronto setup verify checks the same services later.\n\n" + existingAndUndoHelp,
+			"--no-up skips it), then waits on a terminal for each service's first spans (a GenAI call\n" +
+			"from those that call an LLM) and prints them as they arrive (--wait, --no-wait; elsewhere\n" +
+			"only with --wait). The wait passes once each service that calls an LLM sent a GenAI call\n" +
+			"and at least one span arrived; a quiet other service is listed, not a failure. Ctrl-C\n" +
+			"stops waiting; bronto setup verify checks the same services later.\n\n" + existingAndUndoHelp,
 		Example: "  bronto setup compose --dry-run\n" +
 			"  bronto setup compose deploy/docker-compose.yml --dry-run --json\n" +
 			"  bronto setup compose\n" +
@@ -258,35 +267,40 @@ func newSetupClusterCmd() *cobra.Command {
 	var f instrumentFlags
 	cmd := &cobra.Command{
 		Use:   "cluster [context]",
-		Short: "Add zero-code instrumentation to a Kubernetes cluster: OBI DaemonSet with GenAI capture plus a collector",
+		Short: "Add zero-code instrumentation to a Kubernetes cluster: OBI DaemonSet plus a collector",
 		Long: "Lists the cluster's workloads with kubectl, read-only (default: the current context),\n" +
-			"and plans the baseline tier: Helm values for the upstream OBI and collector charts (pinned\n" +
-			"versions), with GenAI capture on, exporting to Bronto. Applying writes the values into\n" +
-			"--out (default: here). When that directory is in a git repository, such as the GitOps\n" +
-			"repository behind the cluster, they go to a new local branch instead, with a pull request\n" +
-			"description in the git directory; the working tree and current branch stay untouched, and\n" +
-			"nothing is pushed. --pr opens a pull request on GitHub instead: on the repository given\n" +
-			"(--pr=owner/repo) or the origin of the clone --out is in, through the GitHub API (no push,\n" +
-			"no local commit), on branch bronto/instrument-cluster-<context>; rerunning updates that\n" +
-			"branch and its open pull request. The token comes from GH_TOKEN, GITHUB_TOKEN or gh auth\n" +
+			"and plans the baseline tier for the namespaces you choose: Helm values for the upstream\n" +
+			"OBI and collector charts (pinned versions), with GenAI capture on, exporting to Bronto.\n" +
+			"OBI instruments every workload in those namespaces; workloads where setup finds an LLM\n" +
+			"client are also checked for GenAI spans. Pass the namespaces with -n (repeatable), or\n" +
+			"--all-namespaces for every namespace but the system ones. Without either, a terminal\n" +
+			"lists the namespaces that have workloads (those with an LLM client marked AI) to pick\n" +
+			"from; elsewhere setup cluster stops with usage_namespace_required and lists them. A -n\n" +
+			"namespace with nothing deployed yet (a GitOps pull request may deploy there) only warns.\n\n" +
+			"Applying writes the values into --out (default: here). When that directory is in a git\n" +
+			"repository, such as the GitOps repository behind the cluster, they go to a new local\n" +
+			"branch instead, with a pull request description in the git directory; the working tree\n" +
+			"and current branch stay untouched, and nothing is pushed. --pr opens a pull request on\n" +
+			"GitHub instead: on the repository given (--pr=owner/repo) or the origin of the clone --out\n" +
+			"is in, through the GitHub API (no push, no local commit), on branch\n" +
+			"bronto/instrument-cluster-<context>; rerunning updates that branch and its open pull\n" +
+			"request. The token comes from GH_TOKEN, GITHUB_TOKEN or gh auth\n" +
 			"token. --apply also installs them into the cluster: an ingestion-only key\n" +
 			"bronto-ingest-cluster-<context> (created, no expiry unless --key-ttl; --key-from-env uses\n" +
 			"BRONTO_INGEST_KEY instead) as secret bronto/bronto-ingest, labelled\n" +
 			"app.kubernetes.io/managed-by=bronto-setup, and both charts with helm, then waits on a\n" +
-			"terminal for the first GenAI calls from the workloads it found (--wait, --no-wait). A\n" +
-			"rerun keeps the key in the secret; --rotate-key replaces it, restarts the collector and\n" +
-			"then revokes the old key. Without --apply no key is created.\n\n" +
-			"OBI instruments only the namespaces where it found workloads with an LLM client\n" +
-			"(--all-namespaces: every namespace but the system ones). On GKE Autopilot, EKS Fargate and\n" +
-			"OpenShift, OBI's privileged DaemonSet can't run: setup cluster stops and says what to do\n" +
-			"instead.\n\n" + existingAndUndoHelp,
+			"terminal for the first spans from the workloads (a GenAI call from those that call an\n" +
+			"LLM; --wait, --no-wait). A rerun keeps the key in the secret; --rotate-key replaces it,\n" +
+			"restarts the collector and then revokes the old key. Without --apply no key is created.\n\n" +
+			"On GKE Autopilot, EKS Fargate and OpenShift, OBI's privileged DaemonSet can't run: setup\n" +
+			"cluster stops and says what to do instead.\n\n" + existingAndUndoHelp,
 		Example: "  bronto setup cluster --dry-run\n" +
-			"  bronto setup cluster kind-dev --dry-run --json\n" +
-			"  bronto setup cluster --out ~/src/gitops/clusters/prod --yes\n" +
-			"  bronto setup cluster prod --out ~/src/gitops/clusters/prod --pr --yes\n" +
-			"  bronto setup cluster prod --pr=acme/gitops --dry-run\n" +
-			"  bronto setup cluster kind-dev --apply --yes\n" +
-			"  BRONTO_INGEST_KEY=... bronto setup cluster kind-dev --apply --key-from-env --yes\n" +
+			"  bronto setup cluster kind-dev -n shop --dry-run --json\n" +
+			"  bronto setup cluster -n shop -n agents --out ~/src/gitops/clusters/prod --yes\n" +
+			"  bronto setup cluster prod -n shop --out ~/src/gitops/clusters/prod --pr --yes\n" +
+			"  bronto setup cluster prod --all-namespaces --pr=acme/gitops --dry-run\n" +
+			"  bronto setup cluster kind-dev -n shop --apply --yes\n" +
+			"  BRONTO_INGEST_KEY=... bronto setup cluster kind-dev -n shop --apply --key-from-env --yes\n" +
 			"  bronto setup cluster kind-dev --undo",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -309,7 +323,8 @@ func newSetupClusterCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&f.apply, "apply", false, "also install into the cluster with kubectl and helm (key from "+instrument.IngestKeyEnv+")")
 	cmd.Flags().StringVar(&f.pr, "pr", "", "open a pull request on GitHub: --pr=owner/repo, or --pr alone for the origin of the clone --out is in")
 	cmd.Flags().Lookup("pr").NoOptDefVal = prFromOrigin
-	cmd.Flags().BoolVar(&f.allNamespaces, "all-namespaces", false, "let OBI instrument every namespace but the system ones, not only those with AI workloads")
+	cmd.Flags().StringSliceVarP(&f.namespaces, "namespace", "n", nil, "Kubernetes namespace to instrument, every workload in it; repeatable or comma-separated")
+	cmd.Flags().BoolVar(&f.allNamespaces, "all-namespaces", false, "instrument every namespace but the system ones (instead of -n)")
 	return cmd
 }
 
@@ -386,6 +401,9 @@ func runInstrument(cmd *cobra.Command, f instrumentFlags, t instrument.Target, d
 	if f.force && !f.undo {
 		return clierr.New("usage_invalid_flags", "--force goes with --undo")
 	}
+	if f.allNamespaces && len(f.namespaces) > 0 {
+		return clierr.New("usage_conflicting_flags", "pass -n/--namespace or --all-namespaces, not both")
+	}
 	var ttl time.Duration
 	if f.keys.ttl != "" {
 		if ttl, err = parseKeyTTL(f.keys.ttl); err != nil {
@@ -441,6 +459,13 @@ func runInstrument(cmd *cobra.Command, f instrumentFlags, t instrument.Target, d
 	if runID != "" && !runIDRe.MatchString(runID) {
 		return clierr.New("usage_invalid_flags", "--run-id "+runID+": use letters, digits, '.', '_' and '-' (up to 64)")
 	}
+	// The Kubernetes namespaces to instrument: -n, or the user's pick.
+	if t.Kind == instrument.KindCluster && !f.allNamespaces {
+		var ok bool
+		if f.namespaces, ok, err = clusterNamespaces(cmd, app, f, d); err != nil || !ok {
+			return err
+		}
+	}
 	pr := f.pr != ""
 	var prRepo, prPrefix string
 	if pr {
@@ -483,11 +508,15 @@ func runInstrument(cmd *cobra.Command, f instrumentFlags, t instrument.Target, d
 	}
 	p, err := instrument.DefaultPlanner{}.Plan(ctx, d, instrument.Options{
 		Tier: tier, CaptureContent: f.captureContent, PR: pr, RunID: runID,
-		Endpoint: endpoint, ServiceNamespace: f.namespace, Install: f.apply, SharedOBI: f.sharedOBI,
-		PRRepo: prRepo, PRPrefix: prPrefix, AllNamespaces: f.allNamespaces,
+		Endpoint: endpoint, ServiceNamespace: f.serviceNamespace, Install: f.apply, SharedOBI: f.sharedOBI,
+		PRRepo: prRepo, PRPrefix: prPrefix, Namespaces: f.namespaces, AllNamespaces: f.allNamespaces,
 		ComposeFiles: composeFilesFor,
 		Existing:     found, ExistingMode: mode, Recipes: recipes,
 	})
+	if errors.Is(err, instrument.ErrNoWorkloads) {
+		return clierr.New("instrument_no_workloads", err.Error()).
+			WithHint("Deploy the workloads first, or name the namespaces they'll run in with -n (a GitOps pull request may deploy them).")
+	}
 	if err != nil {
 		return clierr.New("instrument_plan_failed", err.Error())
 	}
@@ -682,7 +711,7 @@ func confirm(cmd *cobra.Command, app *App, question string, def bool) (bool, err
 	if _, err := fmt.Fprint(app.Stderr, question); err != nil {
 		return false, err
 	}
-	line, err := readLine(cmd.InOrStdin())
+	line, err := readLineContext(cmd.Context(), cmd.InOrStdin())
 	if err != nil && !errors.Is(err, io.EOF) {
 		return false, err
 	}

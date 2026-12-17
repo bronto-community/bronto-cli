@@ -512,9 +512,9 @@ func (u *animUI) waitLive(now time.Time, width int) []string {
 		}
 		status = spinner(el) + " waiting for " + strings.Join(left, ", ") + elapsedText(el)
 	case u.waitAny:
-		status = spinner(el) + " waiting for the first GenAI call" + elapsedText(el)
+		status = spinner(el) + " waiting for the first span" + elapsedText(el)
 	default:
-		status = paint(sgrGreen, "✔") + " every service sent a GenAI call"
+		status = paint(sgrGreen, "✔") + " every service sent data"
 	}
 	if width < narrowWidth {
 		return append(lines, "  "+status)
@@ -536,7 +536,7 @@ func (u *animUI) Arrival(w io.Writer, a instrument.Arrival, width int, fetch tra
 		}
 	})
 	var tr *genaiTrace
-	if fetch != nil && a.TraceID != "" {
+	if fetch != nil && a.TraceID != "" && a.Operation == "chat" {
 		var err error
 		if tr, err = fetch(a.TraceID); err == nil && tr != nil && tr.rootMissing {
 			// The root's parent isn't searchable yet: once more, then

@@ -119,14 +119,14 @@
       "id": "05-run",
       "kind": "run",
       "tier": "baseline",
-      "summary": "Use the apps: make requests that reach an LLM, after OBI has started on the node",
+      "summary": "Use the apps after OBI has started on the nodes: make requests, some that reach an LLM",
       "automated": false
     },
     {
       "id": "06-verify",
       "kind": "verify",
       "tier": "baseline",
-      "summary": "Wait for GenAI spans in Bronto",
+      "summary": "Wait for the workloads' spans in Bronto, and GenAI spans from chat-api",
       "command": "bronto setup verify --service chat-api --expect genai",
       "automated": true
     }
@@ -157,6 +157,9 @@
   "verify": {
     "command": "bronto setup verify --service chat-api --expect genai",
     "services": [
+      "chat-api"
+    ],
+    "genai_services": [
       "chat-api"
     ],
     "expect": [

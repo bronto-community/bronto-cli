@@ -171,13 +171,14 @@ func (d setupDemo) appFlow() {
 	w := noteWriter(d.app)
 	ui.Waiting(w, "Waiting for the smoke run's GenAI calls (up to 2m)...", []string{"support-agent"})
 	d.sleep(3 * time.Second)
-	ui.Arrival(w, instrument.Arrival{Service: "support-agent", Model: "claude-sonnet", InputTokens: 712, OutputTokens: 100, Duration: 1210 * time.Millisecond, TraceID: "demo"}, len("support-agent"), demoTrace)
+	ui.Arrival(w, instrument.Arrival{Service: "support-agent", Operation: "chat", Model: "claude-sonnet", InputTokens: 712, OutputTokens: 100, Duration: 1210 * time.Millisecond, TraceID: "demo"}, len("support-agent"), demoTrace)
 	ui.Stop()
 	_, _ = fmt.Fprintln(d.app.Stdout, ui.Style("\nhealthy: service support-agent, since the smoke run\n✓ genai:invoke_agent: 1 span match\n✓ genai:chat: 2 span matches (claude-sonnet)\n✓ genai:execute_tool: 1 span match"))
 	ui.Finish(d.app.Stdout, "Open in Bronto: "+demoLink, demoLink, "bronto traces show 4bf92f3577b34da6a3ce929d0e0e4736")
 }
 
-// composeFlow is setup compose on a made-up stack: an agent, an API, redis.
+// composeFlow is setup compose on a made-up stack: an agent, an API, a web
+// front end.
 func (d setupDemo) composeFlow() {
 	ui := d.ui
 	ui.Intro(instrument.Target{Kind: instrument.KindCompose, Location: "~/code/shop/compose.yaml"})
@@ -189,12 +190,12 @@ func (d setupDemo) composeFlow() {
 		Detection: instrument.Detection{Services: []instrument.Service{
 			{Name: "support-agent", Components: []instrument.Component{{Name: "anthropic", Category: "llm-client"}}},
 			{Name: "api", Components: []instrument.Component{{Name: "openai", Category: "llm-client"}}},
-			{Name: "redis"}}},
-		Verify: instrument.VerifyExpectations{Services: []string{"support-agent", "api"}},
+			{Name: "web"}}},
+		Verify: instrument.VerifyExpectations{Services: []string{"support-agent", "api", "web"}, GenAIServices: []string{"api", "support-agent"}},
 	}
 	ui.Detected(p)
-	_, _ = fmt.Fprintln(d.app.Stdout, ui.Style(`Plan: OBI sidecar for support-agent, api + collector → Bronto (eu)
-  modify  compose.yaml           add bronto-obi-support-agent, bronto-obi-api and bronto-collector
+	_, _ = fmt.Fprintln(d.app.Stdout, ui.Style(`Plan: OBI sidecar for support-agent, api, web + collector → Bronto (eu)
+  modify  compose.yaml           add bronto-obi-support-agent, bronto-obi-api, bronto-obi-web and bronto-collector
   create  bronto/obi.yaml        OBI configuration (GenAI capture on), shared by the sidecars
   create  bronto/collector.yaml  collector configuration (exports to Bronto)
   create  .env                   BRONTO_INGEST_KEY (the new ingestion key; the plan never shows it)
@@ -216,12 +217,14 @@ func (d setupDemo) composeFlow() {
 	d.app.Notef("✓ stack started (3s)\n")
 
 	w := d.app.Stdout
-	ui.Waiting(w, "Waiting for GenAI calls… use your app (Ctrl-C to stop; check later with `bronto setup verify`)", []string{"support-agent", "api"})
+	ui.Waiting(w, "Waiting for traces and GenAI calls… use your app (Ctrl-C to stop; check later with `bronto setup verify`)", []string{"support-agent", "api", "web"})
 	d.sleep(3 * time.Second)
 	width := len("support-agent")
-	ui.Arrival(w, instrument.Arrival{Service: "support-agent", Model: "claude-sonnet", InputTokens: 712, OutputTokens: 100, Duration: 1210 * time.Millisecond, TraceID: "demo"}, width, demoTrace)
+	ui.Arrival(w, instrument.Arrival{Service: "web", Span: "GET /checkout", Duration: 35 * time.Millisecond}, width, nil)
+	d.sleep(time.Second)
+	ui.Arrival(w, instrument.Arrival{Service: "support-agent", Operation: "chat", Model: "claude-sonnet", InputTokens: 712, OutputTokens: 100, Duration: 1210 * time.Millisecond, TraceID: "demo"}, width, demoTrace)
 	d.sleep(2 * time.Second)
-	ui.Arrival(w, instrument.Arrival{Service: "api", Model: "gpt-5-mini", InputTokens: 340, OutputTokens: 58, Duration: 640 * time.Millisecond}, width, nil)
+	ui.Arrival(w, instrument.Arrival{Service: "api", Operation: "chat", Model: "gpt-5-mini", InputTokens: 340, OutputTokens: 58, Duration: 640 * time.Millisecond}, width, nil)
 	ui.Stop()
 	ui.Finish(w, "Data is in Bronto → "+demoLink, demoLink, "bronto traces show 4bf92f3577b34da6a3ce929d0e0e4736")
 }

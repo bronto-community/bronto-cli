@@ -1,15 +1,16 @@
 == exit: 0
 == stdout:
-Plan: OBI sidecar for agent, api + collector → Bronto (eu)
-  modify  <TMP>/docker-compose.yml  add bronto-obi-agent, bronto-obi-api (privileged, in their service's PID and network namespace, no Docker socket) and bronto-collector
+Plan: OBI sidecar for agent, api, redis + collector → Bronto (eu)
+  modify  <TMP>/docker-compose.yml  add bronto-obi-agent, bronto-obi-api, bronto-obi-redis (privileged, in their service's PID and network namespace, no Docker socket) and bronto-collector
   create  <TMP>/bronto/obi.yaml  OBI configuration (GenAI capture on), shared by the sidecars
   create  <TMP>/bronto/collector.yaml  collector configuration (exports to Bronto)
   create  <TMP>/.env  BRONTO_INGEST_KEY (the new ingestion key; the plan never shows it)
   key     create ingestion-only key bronto-ingest-compose-<PROJECT> (no expiry), stored in .env
   Message content off · baseline tier · the full plan: --dry-run --json
-Waiting for GenAI calls… use your app (Ctrl-C to stop; check later with `bronto setup verify`)
+Waiting for traces and GenAI calls… use your app (Ctrl-C to stop; check later with `bronto setup verify`)
   ✓ agent  chat claude-sonnet-5-5      812 tokens  1.2 s
   ✓ api    chat gpt-5-mini             812 tokens  1.2 s
+  ✓ redis  span SET   2 ms
 Data is in Bronto → <LINK>
 
 == stderr:

@@ -97,15 +97,15 @@ The URL must be `https`, or `http` for `localhost`, with no query string. Projec
 
 ## Instrument an application, a compose stack or a cluster
 
-`bronto setup <agent>` connects a coding agent. To make your own AI application, compose stack or Kubernetes cluster send its LLM, tool and agent calls to Bronto, use `bronto setup app`, `bronto setup compose` or `bronto setup cluster` (preview), then `bronto setup verify`:
+`bronto setup <agent>` connects a coding agent. To make your own application, compose stack or Kubernetes cluster send its traces, metrics and logs to Bronto (LLM, tool and agent calls included), use `bronto setup app`, `bronto setup compose` or `bronto setup cluster` (preview), then `bronto setup verify`:
 
 ```sh
 bronto setup compose --dry-run     # show the plan, change nothing
-bronto setup compose               # add OBI and a collector, start the stack, wait for the first GenAI call
+bronto setup compose               # add OBI and a collector, start the stack, wait for the first data
 bronto setup verify                # check what the last setup instrumented
 ```
 
-[Instrument AI workloads](/cli/guides/instrument-ai-workloads) covers the tiers, the ingestion key, telemetry that is already there (`--existing`), `--undo`, pull requests for clusters (`--pr`) and troubleshooting.
+[Instrument applications](/cli/guides/instrument-ai-workloads) covers the tiers, choosing namespaces in a cluster, AI workloads, the ingestion key, telemetry that is already there (`--existing`), `--undo`, pull requests for clusters (`--pr`) and troubleshooting.
 
 ## Troubleshooting
 

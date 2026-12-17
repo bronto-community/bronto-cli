@@ -64,12 +64,12 @@ export PATH="$work/kbin:$PATH" BRONTO_REGION="${BRONTO_IT_REGION:-eu}" BRONTO_CO
 unset BRONTO_API_KEY BRONTO_INSTRUMENT_RUN_ID
 
 echo "== plan"
-"$bin" setup cluster "$kctx" --pr="$target" --dry-run || { fail "plan"; exit 1; }
+"$bin" setup cluster "$kctx" -n shop --pr="$target" --dry-run || { fail "plan"; exit 1; }
 
 for i in 1 2; do
   echo "== setup cluster --pr, run $i"
   # The fixture runs a collector of its own: amend keeps it (and gives it a step).
-  "$bin" setup cluster "$kctx" --pr="$target" --yes --no-wait --existing amend 2>&1 | tee "$work/run$i.log"
+  "$bin" setup cluster "$kctx" -n shop --pr="$target" --yes --no-wait --existing amend 2>&1 | tee "$work/run$i.log"
   [[ ${PIPESTATUS[0]} == 0 ]] || { fail "run $i"; exit 1; }
 done
 grep -q "opened pull request" "$work/run1.log" || fail "run 1 must open a pull request"

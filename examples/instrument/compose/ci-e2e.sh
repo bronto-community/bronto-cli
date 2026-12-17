@@ -5,14 +5,16 @@
 #
 # Builds the CLI and the sample images, copies the example to a scratch dir, and runs
 # `bronto setup compose --yes` the way a user does: it patches the file, starts the stack
-# (mock LLM, three uninstrumented agent apps, a traffic loop that uses them, OBI sidecars,
-# collector) and waits for each app's first GenAI call. Two oracles:
+# (mock LLM, three uninstrumented agent apps, a traffic loop that uses them, an OBI sidecar
+# for each, collector) and waits for each service's first spans, a GenAI call from each app.
+# Two oracles:
 #   (a) local, no credentials: the collector also writes traces to a file (the CI override,
-#       docker-compose.override.yml, which plain `docker compose up` merges); every service
+#       docker-compose.override.yml, which plain `docker compose up` merges); every app
 #       must have gen_ai chat spans tagged with the run id (OBI, one sidecar per service, is
-#       the only instrumentation). Failure fails the run.
-#   (b) Bronto: `setup compose --wait 3m` itself, which exits 0 only when every service's
-#       first chat span arrived in the test org. Needs BRONTO_IT_MGMT_KEY and
+#       the only instrumentation). Nothing is required of the mock LLM or the traffic loop. Failure fails the run.
+#   (b) Bronto: `setup compose --wait 3m` itself, which exits 0 only when each app's first
+#       chat span arrived in the test org (the mock LLM and the traffic loop are watched too,
+#       but their silence wouldn't fail the wait). Needs BRONTO_IT_MGMT_KEY and
 #       BRONTO_IT_INGEST_KEY; without them setup runs with --no-wait and (b) is skipped.
 # The run id (the hidden --run-id, CI only) keeps this run's spans apart from other runs'.
 # setup runs with --key-from-env: it uses the existing CI ingestion key and never creates one.
@@ -51,7 +53,7 @@ dump_logs() {
     group "bronto-obi-$s logs"; "${compose[@]}" logs --no-color --tail 200 "bronto-obi-$s"; endgroup
   done
   group "bronto-collector logs"; "${compose[@]}" logs --no-color --tail 200 bronto-collector; endgroup
-  group "app logs"; "${compose[@]}" logs --no-color --tail 40 "${services[@]}" mock-llm; endgroup
+  group "app logs"; "${compose[@]}" logs --no-color --tail 40 "${services[@]}" cli-test-instrument-mock-llm; endgroup
   if [[ "${MOCK_TLS:-}" == 1 ]]; then
     group "OBI TLS lines"; "${compose[@]}" logs --no-color bronto-obi-cli-test-instrument-pydantic-ai bronto-obi-cli-test-instrument-langgraph bronto-obi-cli-test-instrument-vercel-ai-sdk 2>&1 | grep -i "ssl\|tls\|openssl" | head -40; endgroup
   fi
@@ -141,7 +143,7 @@ if [[ $have_bronto == 1 ]]; then
   endgroup
   case $code in
     0) echo "oracle (b): PASS" ;;
-    6 | 7) fail "oracle (b): not every service's GenAI calls arrived (exit $code)" ;;
+    6 | 7) fail "oracle (b): not every app's GenAI calls arrived (exit $code)" ;;
     *) fail "setup compose exited $code"; dump_logs; exit 1 ;;
   esac
 else
@@ -197,7 +199,7 @@ for _ in $(seq "${E2E_LOCAL_TRIES:-24}"); do
   sleep 5
 done
 check_local
-if [[ $ok == 1 ]]; then echo "oracle (a): PASS"; else fail "oracle (a): no gen_ai chat spans from OBI for every service"; fi
+if [[ $ok == 1 ]]; then echo "oracle (a): PASS"; else fail "oracle (a): no gen_ai chat spans from OBI for every app"; fi
 endgroup
 
 if [[ $rc != 0 ]]; then dump_logs; fi

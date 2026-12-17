@@ -8,7 +8,8 @@
 ✓ <TMP>/bronto/collector.yaml created
 Starting the stack (docker compose up -d)...
 ✓ stack started (0s)
-Waiting for GenAI calls… use your app (Ctrl-C to stop; check later with `bronto setup verify`)
+Waiting for traces and GenAI calls… use your app (Ctrl-C to stop; check later with `bronto setup verify`)
   ✓ api    chat m                      812 tokens  1.2 s
   ✓ agent  chat m                      812 tokens  1.2 s
+  ✓ redis  span SET   2 ms
 Data is in Bronto → <LINK>

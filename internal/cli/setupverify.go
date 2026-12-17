@@ -56,20 +56,33 @@ func newSetupVerifyCmd() *cobra.Command {
 			"it landed in. It doesn't run the agent, so also check bronto setup status for settings\n" +
 			"elsewhere that may take precedence.\n\n" +
 			"With no agent and no flags: checks the services the last bronto setup app, compose or\n" +
-			"cluster instrumented, for the telemetry they sent since then (GenAI spans included).\n" +
-			"With --service (repeatable, or comma-separated) or --run: checks those services' telemetry\n" +
-			"instead; --run matches the resource attribute bronto.instrument.run_id. --expect genai\n" +
-			"also checks for GenAI spans (invoke_agent, chat, execute_tool) and gen_ai.request.model\n" +
-			"and gen_ai.usage.*; --expect no-content checks that no message content arrived. Prints a\n" +
-			"report with a fix hint for each failed check and exits 0 when healthy, 7 when something\n" +
-			"needs attention and 6 when no data has arrived yet (--wait polls until it does).",
+			"cluster instrumented, for the spans they sent since then, and GenAI spans from those\n" +
+			"where it found an agent framework or LLM client. With --service (repeatable, or\n" +
+			"comma-separated) or --run: checks those services' spans instead; --run matches the\n" +
+			"resource attribute bronto.instrument.run_id. --expect genai also checks for GenAI spans\n" +
+			"(invoke_agent, chat, execute_tool) and gen_ai.request.model and gen_ai.usage.*, from\n" +
+			"every service, or only from the --genai-service ones (which implies --expect genai);\n" +
+			"--expect no-content checks that no message content arrived. Prints a report with a fix\n" +
+			"hint for each failed check and exits 0 when healthy, 7 when something needs attention\n" +
+			"and 6 when no data has arrived yet (--wait polls until it does).",
 		Example: "  bronto setup verify\n  bronto setup verify claude-code\n  bronto setup verify codex --wait 5m\n" +
 			"  bronto setup verify --service support-agent,research-agent --expect genai\n" +
+			"  bronto setup verify --service web,api,support-agent --genai-service support-agent\n" +
 			"  bronto setup verify --service support-agent --since 1h -o json",
 		Args:      cobra.MaximumNArgs(1),
 		ValidArgs: []string{"claude-code", "codex"},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			checkMode := len(check.services) > 0 || check.runID != ""
+			if len(check.genaiServices) > 0 {
+				for _, s := range check.genaiServices {
+					if !contains(check.services, s) {
+						return clierr.New("usage_invalid_flags", "--genai-service "+s+" isn't one of the --service services")
+					}
+				}
+				if !contains(check.expect, "genai") {
+					check.expect = append(check.expect, "genai")
+				}
+			}
 			if !checkMode && len(args) == 0 {
 				// The last setup's services, since it ran.
 				rec, err := readLastSetup()
@@ -83,6 +96,7 @@ func newSetupVerifyCmd() *cobra.Command {
 				}
 				checkMode = true
 				check.services, check.runID, check.target = rec.Services, rec.RunID, rec.label()
+				check.genaiServices = rec.GenAIServices
 				check.code = rec.Kind == instrument.KindApp
 				if !cmd.Flags().Changed("since") {
 					// Since the setup, but no more than a day back.
@@ -91,7 +105,9 @@ func newSetupVerifyCmd() *cobra.Command {
 						check.from = day
 					}
 				}
-				if len(check.expect) == 0 {
+				// Spans from every service; GenAI spans from those the
+				// setup found an agent framework or LLM client in.
+				if len(check.expect) == 0 && len(rec.GenAIServices) > 0 {
 					check.expect = []string{"genai"}
 				}
 			}
@@ -134,6 +150,7 @@ func newSetupVerifyCmd() *cobra.Command {
 	cmd.Flags().StringSliceVar(&check.services, "service", nil, "check the telemetry of this service.name; repeatable")
 	cmd.Flags().StringVar(&check.runID, "run", "", "check the telemetry tagged with this "+instrument.RunIDAttribute)
 	cmd.Flags().StringSliceVar(&check.expect, "expect", nil, "also check for: genai (GenAI spans and attributes), no-content (no message content); repeatable")
+	cmd.Flags().StringSliceVar(&check.genaiServices, "genai-service", nil, "with --service: expect GenAI spans from this one only (implies --expect genai); repeatable")
 	cmd.Flags().StringVar(&check.since, "since", "1h", "without an agent: how far back to look (default for the last setup: since it ran, at most a day)")
 	_ = cmd.RegisterFlagCompletionFunc("expect", cobra.FixedCompletions([]string{"genai", "no-content"}, cobra.ShellCompDirectiveNoFileComp))
 	return cmd

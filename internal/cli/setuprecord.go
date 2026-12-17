@@ -26,11 +26,14 @@ type lastSetup struct {
 	Kind instrument.TargetKind `json:"kind"`
 	// Target is the absolute path of the directory or compose file, or the
 	// kube context ("" is the context that was current).
-	Target    string    `json:"target"`
-	Services  []string  `json:"services"`
-	AppliedAt time.Time `json:"applied_at"`
-	Profile   string    `json:"profile,omitempty"`
-	Region    string    `json:"region,omitempty"`
+	Target   string   `json:"target"`
+	Services []string `json:"services"`
+	// GenAIServices are those of Services expected to send GenAI spans:
+	// an agent framework or LLM client was found in them.
+	GenAIServices []string  `json:"genai_services,omitempty"`
+	AppliedAt     time.Time `json:"applied_at"`
+	Profile       string    `json:"profile,omitempty"`
+	Region        string    `json:"region,omitempty"`
 	// Collection is the service.namespace the plan set (the log
 	// collection), when it set one.
 	Collection string `json:"collection,omitempty"`
@@ -109,7 +112,8 @@ func readLastSetup() (*lastSetup, error) {
 func saveSetupRecord(app *App, p instrument.Plan, appliedAt time.Time) lastSetup {
 	r := lastSetup{
 		Kind: p.Target.Kind, Target: p.Target.Location, Services: append([]string{}, p.Verify.Services...),
-		AppliedAt: appliedAt.UTC().Truncate(time.Second), Region: regionOf(app),
+		GenAIServices: append([]string(nil), p.Verify.GenAIServices...),
+		AppliedAt:     appliedAt.UTC().Truncate(time.Second), Region: regionOf(app),
 		Collection: p.Export.ServiceNamespace, RunID: p.RunID,
 	}
 	if r.Services == nil {

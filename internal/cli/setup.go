@@ -136,7 +136,10 @@ func runSetup(cmd *cobra.Command, agent, name string, yes bool, opts telemetryOp
 			if _, err := fmt.Fprint(app.Stderr, contentQuestion); err != nil {
 				return false, err
 			}
-			line, err := readLine(cmd.InOrStdin())
+			line, err := readLineContext(cmd.Context(), cmd.InOrStdin())
+			if cmd.Context() != nil && cmd.Context().Err() != nil {
+				return false, cmd.Context().Err() // Ctrl-C: exit 130
+			}
 			return err == nil && strings.EqualFold(strings.TrimSpace(line), "y"), nil
 		})
 		if err != nil {
@@ -299,7 +302,7 @@ func confirmReplace(cmd *cobra.Command, app *App, agent, replaces string, yes, f
 	if _, err := fmt.Fprintf(app.Stderr, "%s sends telemetry to %s now. Replace it with Bronto? [y/N]: ", agent, replaces); err != nil {
 		return false, err
 	}
-	line, err := readLine(cmd.InOrStdin())
+	line, err := readLineContext(cmd.Context(), cmd.InOrStdin())
 	if err != nil && !errors.Is(err, io.EOF) {
 		return false, err
 	}

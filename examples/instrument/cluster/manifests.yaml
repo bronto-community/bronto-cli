@@ -1,9 +1,11 @@
 # The cluster version of ../compose: a mock LLM and three uninstrumented agent
 # apps in namespace cli-test-instrument, and a traffic loop that uses them from
-# namespace cli-test-instrument-traffic. `bronto setup cluster` finds the apps
-# by their LLM environment variables and scopes OBI to their namespace, so the
-# traffic loop is not instrumented. OBI names each app's telemetry after its
-# Deployment, hence the cli-test-instrument- prefix (test-org rule).
+# namespace cli-test-instrument-traffic. `bronto setup cluster -n
+# cli-test-instrument` instruments every workload in the apps' namespace (it
+# finds the apps by their LLM environment variables and expects GenAI spans from
+# them), so the traffic loop is not instrumented. OBI names each workload's
+# telemetry after its Deployment, hence the cli-test-instrument- prefix
+# (test-org rule).
 #
 # Images are built from ../compose/*.Dockerfile and loaded into the cluster
 # (ci-e2e.sh does both).
@@ -21,14 +23,14 @@ metadata:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: mock-llm
+  name: cli-test-instrument-mock-llm
   namespace: cli-test-instrument
 spec:
   selector:
-    matchLabels: {app: mock-llm}
+    matchLabels: {app: cli-test-instrument-mock-llm}
   template:
     metadata:
-      labels: {app: mock-llm}
+      labels: {app: cli-test-instrument-mock-llm}
     spec:
       containers:
         - name: mock-llm
@@ -40,10 +42,10 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: mock-llm
+  name: cli-test-instrument-mock-llm
   namespace: cli-test-instrument
 spec:
-  selector: {app: mock-llm}
+  selector: {app: cli-test-instrument-mock-llm}
   ports: [{port: 8080}]
 ---
 # Pydantic AI, Anthropic client (streams over SSE).
@@ -64,7 +66,7 @@ spec:
           image: cli-test-instrument/pydantic-ai:ci
           ports: [{containerPort: 8000}]
           env:
-            - {name: ANTHROPIC_BASE_URL, value: "http://mock-llm:8080"}
+            - {name: ANTHROPIC_BASE_URL, value: "http://cli-test-instrument-mock-llm:8080"}
             - {name: ANTHROPIC_API_KEY, value: mock-key}
           readinessProbe:
             httpGet: {path: /, port: 8000}
@@ -96,7 +98,7 @@ spec:
           image: cli-test-instrument/langgraph:ci
           ports: [{containerPort: 8000}]
           env:
-            - {name: OPENAI_BASE_URL, value: "http://mock-llm:8080/v1"}
+            - {name: OPENAI_BASE_URL, value: "http://cli-test-instrument-mock-llm:8080/v1"}
             - {name: OPENAI_API_KEY, value: mock-key}
           readinessProbe:
             httpGet: {path: /, port: 8000}
@@ -128,7 +130,7 @@ spec:
           image: cli-test-instrument/vercel-ai-sdk:ci
           ports: [{containerPort: 8000}]
           env:
-            - {name: OPENAI_BASE_URL, value: "http://mock-llm:8080/v1"}
+            - {name: OPENAI_BASE_URL, value: "http://cli-test-instrument-mock-llm:8080/v1"}
             - {name: OPENAI_API_KEY, value: mock-key}
           readinessProbe:
             httpGet: {path: /, port: 8000}

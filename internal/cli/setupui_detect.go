@@ -46,8 +46,14 @@ func detectRows(p instrument.Plan) []detectRow {
 			r.tier = "full tier · code"
 		case contains(p.Verify.Services, s.Name):
 			r.tier = "OBI · no code changes"
+		case !s.Instrumentable():
+			r.tier, r.on = "telemetry pipeline · skipped", false
+		case s.OneShot:
+			r.tier, r.on = "one-shot job · skipped", false
+		case p.Target.Kind == instrument.KindCluster:
+			r.tier, r.on = "namespace not chosen", false
 		default:
-			r.tier, r.on = "no LLM calls seen", false
+			r.tier, r.on = "not instrumented", false
 		}
 		rows = append(rows, r)
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -31,6 +32,28 @@ func genAISpans(full bool) []SpanExpectation {
 		{Operation: "chat", Min: 1, Required: true, Attributes: []string{"gen_ai.request.model", "gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens"}},
 		{Operation: "execute_tool", Min: 1, Required: false, Attributes: []string{"gen_ai.tool.name"}},
 	}
+}
+
+// ErrNoNamespace: a cluster plan needs the Kubernetes namespaces to
+// instrument (Options.Namespaces), or Options.AllNamespaces.
+var ErrNoNamespace = errors.New("no Kubernetes namespace chosen: pass namespaces, or all namespaces")
+
+// ErrNoWorkloads is a cluster plan for all namespaces when the scan found
+// no workload to instrument outside the system namespaces.
+var ErrNoWorkloads = errors.New("no workloads to instrument: the scan found no Deployment, StatefulSet or DaemonSet outside the system namespaces")
+
+// expectations is what verify checks for services: spans from each, and
+// GenAI spans from genai, those with an agent framework or LLM client.
+// full: the agent loop is instrumented in code, so invoke_agent spans are
+// required too.
+func expectations(services, genai []string, runID string, full bool) VerifyExpectations {
+	v := VerifyExpectations{Services: services, RunID: runID, Expect: []string{"traces"}}
+	if len(genai) > 0 {
+		v.GenAIServices = genai
+		v.Expect = append(v.Expect, "genai")
+		v.Spans = genAISpans(full)
+	}
+	return v
 }
 
 func (DefaultPlanner) Plan(_ context.Context, d Detection, o Options) (Plan, error) {
@@ -82,8 +105,17 @@ func verifyCommand(v VerifyExpectations) string {
 	case len(v.Services) > 0:
 		cmd += " --service " + strings.Join(v.Services, ",")
 	}
+	// GenAI checks for some of the services only: --genai-service names
+	// them (and implies --expect genai).
+	subset := false
+	for _, svc := range v.Services {
+		subset = subset || len(v.GenAIServices) > 0 && !contains(v.GenAIServices, svc)
+	}
+	if subset {
+		cmd += " --genai-service " + strings.Join(v.GenAIServices, ",")
+	}
 	for _, e := range v.Expect {
-		if e != "traces" {
+		if e != "traces" && (!subset || e != "genai") {
 			cmd += " --expect " + e
 		}
 	}
@@ -147,7 +179,8 @@ func planApp(p *Plan, d Detection, o Options) error {
 			Kind: StepSetEnv, Tier: TierFull, Service: service, Env: p.Export.Env,
 			Summary: "Export OTLP/HTTP to Bronto where the service runs; the key comes from " + IngestKeyEnv,
 		})
-		p.Verify = VerifyExpectations{Service: service, Services: []string{service}, RunID: o.RunID, Expect: []string{"traces", "genai"}, Spans: genAISpans(true)}
+		p.Verify = expectations([]string{service}, aiOnly(service, agentCode), o.RunID, true)
+		p.Verify.Service = service
 	case TierBaseline:
 		related := []string{}
 		for _, r := range d.Related {
@@ -167,7 +200,8 @@ func planApp(p *Plan, d Detection, o Options) error {
 			Kind: StepSetEnv, Tier: TierBaseline, Service: service, Env: p.Export.Env,
 			Summary: "If the service already emits OpenTelemetry, point it at Bronto with these variables",
 		})
-		p.Verify = VerifyExpectations{Service: service, Services: []string{service}, RunID: o.RunID, Expect: []string{"traces", "genai"}, Spans: genAISpans(false)}
+		p.Verify = expectations([]string{service}, aiOnly(service, agentCode), o.RunID, false)
+		p.Verify.Service = service
 	}
 	if o.RunID != "" {
 		p.Steps = append(p.Steps, Step{
@@ -175,10 +209,26 @@ func planApp(p *Plan, d Detection, o Options) error {
 			Summary: "Run the service once (a smoke run) with the run id as a resource attribute, so verify finds this run",
 		})
 	} else {
-		p.Steps = append(p.Steps, Step{Kind: StepRun, Tier: tier, Service: service, Summary: "Run the service and use it: make a request that reaches an LLM"})
+		use := "Run the service and use it"
+		if agentCode {
+			use += ": make a request that reaches an LLM"
+		}
+		p.Steps = append(p.Steps, Step{Kind: StepRun, Tier: tier, Service: service, Summary: use})
 	}
 	p.Verify.Command = verifyCommand(p.Verify)
-	p.Steps = append(p.Steps, Step{Kind: StepVerify, Tier: tier, Command: p.Verify.Command, Automated: true, Summary: "Wait for the service's GenAI spans in Bronto"})
+	wait := "Wait for the service's spans in Bronto"
+	if agentCode {
+		wait = "Wait for the service's spans in Bronto, GenAI spans included"
+	}
+	p.Steps = append(p.Steps, Step{Kind: StepVerify, Tier: tier, Command: p.Verify.Command, Automated: true, Summary: wait})
+	return nil
+}
+
+// aiOnly is []string{service} when ai, else nil.
+func aiOnly(service string, ai bool) []string {
+	if ai {
+		return []string{service}
+	}
 	return nil
 }
 
@@ -199,9 +249,9 @@ func recipeFor(cat *canitrace.Catalog, c Component) (*canitrace.Ref, error) {
 	return nil, nil
 }
 
-// instrumentable reports whether OBI should instrument a service: not
+// Instrumentable reports whether OBI should instrument a service: not
 // telemetry infrastructure.
-func (s Service) instrumentable() bool {
+func (s Service) Instrumentable() bool {
 	return !s.hasCategory("otel-collector") && !s.hasCategory("obi") && !IsOBIService(s.Name) && s.Name != CollectorName
 }
 
@@ -212,28 +262,31 @@ func (s Service) aiService() bool {
 }
 
 // composeSidecars are the per-service OBI sidecars: one per instrumentable
-// AI service, minus those skip names (full tier). When detection found no
-// AI service, every instrumentable service gets one (all reports so).
-func composeSidecars(d Detection, skip map[string]bool) (out []OBISidecar, all bool) {
-	pick := func(ai bool) {
-		for _, s := range d.Services {
-			if s.instrumentable() && !skip[s.Name] && (!ai || s.aiService()) {
-				out = append(out, OBISidecar{Service: s.Name, Ports: s.Ports})
-			}
+// service, minus those skip names (full tier). Whether a service uses an
+// LLM decides only what verify expects of it, not whether it is
+// instrumented. A one-shot job gets none: it exits before OBI has much to
+// see, and the wait would never hear from it.
+func composeSidecars(d Detection, skip map[string]bool) []OBISidecar {
+	var out []OBISidecar
+	for _, s := range d.Services {
+		if s.Instrumentable() && !s.OneShot && !skip[s.Name] {
+			out = append(out, OBISidecar{Service: s.Name, Ports: s.Ports})
 		}
 	}
-	pick(true)
-	if len(out) == 0 {
-		hasAI := false
-		for _, s := range d.Services {
-			hasAI = hasAI || s.instrumentable() && s.aiService()
-		}
-		if !hasAI {
-			pick(false)
-			all = len(out) > 0
+	return out
+}
+
+// genAIServices are the services among names that detection found an
+// agent framework or LLM client in.
+func genAIServices(d Detection, names []string) []string {
+	var out []string
+	for _, s := range d.Services {
+		if s.aiService() && contains(names, s.Name) && !contains(out, s.Name) {
+			out = append(out, s.Name)
 		}
 	}
-	return out, all
+	sort.Strings(out)
+	return out
 }
 
 // composeContainers are OBI's container_name selectors for the compose
@@ -241,7 +294,7 @@ func composeSidecars(d Detection, skip map[string]bool) (out []OBISidecar, all b
 func composeContainers(d Detection) []string {
 	var out []string
 	for _, s := range d.Services {
-		if !s.instrumentable() {
+		if !s.Instrumentable() {
 			continue
 		}
 		if s.ContainerName != "" {
@@ -256,7 +309,7 @@ func composeContainers(d Detection) []string {
 func serviceNames(d Detection) []string {
 	var out []string
 	for _, s := range d.Services {
-		if s.instrumentable() {
+		if s.Instrumentable() {
 			out = append(out, s.Name)
 		}
 	}
@@ -341,10 +394,10 @@ func planCompose(p *Plan, d Detection, o Options) error {
 		}
 	}
 	var obiSummary, cfgSummary string
-	// The services the CLI waits for after applying: those OBI covers
-	// with GenAI capture (a sidecar each, or the shared OBI).
-	// With --tier full, also the services the code changes cover.
-	picked, _ := composeSidecars(d, skip)
+	// The services the CLI waits for after applying: those OBI covers (a
+	// sidecar each, or the shared OBI). With --tier full, also the services
+	// the code changes cover.
+	picked := composeSidecars(d, skip)
 	watched := make([]string, 0, len(picked))
 	for _, sc := range picked {
 		watched = append(watched, sc.Service)
@@ -370,7 +423,7 @@ func planCompose(p *Plan, d Detection, o Options) error {
 		cfgSummary = "OBI configuration (GenAI capture on): the containers of " + strings.Join(serviceNames(d), ", ")
 		p.Warnings = append(p.Warnings, "--shared-obi: "+OBIName+" mounts the Docker socket (/var/run/docker.sock), which gives it full control of Docker on this host, and runs privileged in the host's PID namespace. Without --shared-obi each service gets its own OBI sidecar that needs neither.")
 	default:
-		sidecars, all := composeSidecars(d, skip)
+		sidecars := picked
 		b.Sidecars = sidecars
 		names := make([]string, 0, len(sidecars))
 		for _, sc := range sidecars {
@@ -382,9 +435,6 @@ func planCompose(p *Plan, d Detection, o Options) error {
 			obiSummary = "add " + strings.Join(names, ", ") + " (privileged, in their service's PID and network namespace, no Docker socket) and " + CollectorName
 		}
 		cfgSummary = "OBI configuration (GenAI capture on), shared by the sidecars"
-		if all {
-			p.Warnings = append(p.Warnings, "No agent framework or LLM client found in any service: every service gets an OBI sidecar. Remove the sidecars of services that never call an LLM.")
-		}
 		for _, sc := range sidecars {
 			for _, s := range d.Services {
 				if s.Name != sc.Service {
@@ -458,10 +508,15 @@ func planCompose(p *Plan, d Detection, o Options) error {
 	} else {
 		p.Steps = append(p.Steps, Step{Kind: StepRun, Tier: TierBaseline, Command: up, Automated: true, Summary: "Start the stack (bronto setup compose offers to, unless --no-up)"})
 	}
-	p.Steps = append(p.Steps, Step{Kind: StepRun, Tier: TierBaseline, Summary: "Use the app: make requests that reach an LLM"})
-	p.Verify = VerifyExpectations{Services: watched, RunID: o.RunID, Expect: []string{"traces", "genai"}, Spans: genAISpans(tier == TierFull)}
+	p.Verify = expectations(watched, genAIServices(d, watched), o.RunID, tier == TierFull)
+	use, wait := "Use the app: make some requests", "Wait for each service's first spans in Bronto"
+	if len(p.Verify.GenAIServices) > 0 {
+		use = "Use the app: make requests, some that reach an LLM"
+		wait += ", and GenAI spans from " + strings.Join(p.Verify.GenAIServices, ", ")
+	}
+	p.Steps = append(p.Steps, Step{Kind: StepRun, Tier: TierBaseline, Summary: use})
 	p.Verify.Command = verifyCommand(p.Verify)
-	p.Steps = append(p.Steps, Step{Kind: StepVerify, Tier: tier, Command: p.Verify.Command, Automated: true, Summary: "Wait for each service's first GenAI spans in Bronto"})
+	p.Steps = append(p.Steps, Step{Kind: StepVerify, Tier: tier, Command: p.Verify.Command, Automated: true, Summary: wait})
 	if o.RunID != "" {
 		p.Steps = append(p.Steps, Step{Kind: StepRun, Tier: TierBaseline, Command: up, Summary: "Recreate the collector without " + RunIDEnv + ", so later telemetry isn't tagged with the run id"})
 	}
@@ -497,24 +552,41 @@ func planCluster(p *Plan, d Detection, o Options) error {
 	if o.Tier == TierFull {
 		p.Warnings = append(p.Warnings, "The full tier changes code, which a cluster doesn't hold: run bronto setup app on each agent service's repository. Planning the baseline here.")
 	}
+	if !o.AllNamespaces && len(o.Namespaces) == 0 {
+		return ErrNoNamespace
+	}
 	p.Export = NewExport(o.Endpoint, "", o.ServiceNamespace, o.RunID, o.CaptureContent)
 	b := NewBaseline(p.Export, nil, HelmCollectorEndpoint())
 	b.OBI.Kube = true
-	var watched []string
-	for _, s := range d.Services {
-		if s.instrumentable() && s.aiService() {
-			watched = append(watched, s.Name)
-			if !contains(b.OBI.KubeNamespaces, s.Namespace) {
-				b.OBI.KubeNamespaces = append(b.OBI.KubeNamespaces, s.Namespace)
+	if !o.AllNamespaces {
+		for _, ns := range o.Namespaces {
+			if !contains(b.OBI.KubeNamespaces, ns) {
+				b.OBI.KubeNamespaces = append(b.OBI.KubeNamespaces, ns)
 			}
 		}
+		sort.Strings(b.OBI.KubeNamespaces)
 	}
-	sort.Strings(b.OBI.KubeNamespaces)
-	switch {
-	case o.AllNamespaces:
-		b.OBI.KubeNamespaces = nil
-	case len(b.OBI.KubeNamespaces) == 0:
-		p.Warnings = append(p.Warnings, "No workload with an LLM client was found, so OBI instruments every namespace except the system ones. Rerun once the AI workloads are deployed to scope it to their namespaces.")
+	// Every workload in the chosen namespaces is instrumented and watched
+	// (detection already left out the system namespaces).
+	var watched, seen []string
+	for _, s := range d.Services {
+		if s.Instrumentable() && (o.AllNamespaces || contains(b.OBI.KubeNamespaces, s.Namespace)) && !contains(watched, s.Name) {
+			watched = append(watched, s.Name)
+		}
+		if s.Instrumentable() {
+			seen = append(seen, s.Namespace)
+		}
+	}
+	if o.AllNamespaces && len(watched) == 0 {
+		return ErrNoWorkloads
+	}
+	// A namespace the scan found nothing in may still be right: one a
+	// GitOps pull request deploys to, or workloads of a kind the scan
+	// doesn't read (it reads Deployments, StatefulSets and DaemonSets).
+	for _, ns := range b.OBI.KubeNamespaces {
+		if !contains(seen, ns) {
+			p.Warnings = append(p.Warnings, "The scan found no workloads in namespace "+ns+" (it reads Deployments, StatefulSets and DaemonSets). OBI instruments what runs there once it's deployed, but setup won't wait for its data: check it with bronto setup verify --service <name>.")
+		}
 	}
 	files, err := b.RenderHelm()
 	if err != nil {
@@ -564,14 +636,51 @@ func planCluster(p *Plan, d Detection, o Options) error {
 		p.Steps = append(p.Steps, Step{Kind: StepRun, Tier: TierBaseline, Command: ShellJoin(SetRunIDArgs(kctx, o.RunID)), Automated: o.Install,
 			Summary: "Tag telemetry with the run id for the verify run"})
 	}
-	p.Steps = append(p.Steps, Step{Kind: StepRun, Tier: TierBaseline, Summary: "Use the apps: make requests that reach an LLM, after OBI has started on the node"})
-	p.Verify = VerifyExpectations{Services: watched, RunID: o.RunID, Expect: []string{"traces", "genai"}, Spans: genAISpans(false)}
+	p.Verify = expectations(watched, genAIServices(d, watched), o.RunID, false)
+	use, wait := "Use the apps after OBI has started on the nodes", "Wait for the workloads' spans in Bronto"
+	if len(p.Verify.GenAIServices) > 0 {
+		use += ": make requests, some that reach an LLM"
+		wait += ", and GenAI spans from " + strings.Join(p.Verify.GenAIServices, ", ")
+	}
+	p.Steps = append(p.Steps, Step{Kind: StepRun, Tier: TierBaseline, Summary: use})
 	p.Verify.Command = verifyCommand(p.Verify)
-	p.Steps = append(p.Steps, Step{Kind: StepVerify, Tier: TierBaseline, Command: p.Verify.Command, Automated: true, Summary: "Wait for GenAI spans in Bronto"})
+	p.Steps = append(p.Steps, Step{Kind: StepVerify, Tier: TierBaseline, Command: p.Verify.Command, Automated: true, Summary: wait})
 	if o.RunID != "" {
 		p.Steps = append(p.Steps, Step{Kind: StepRun, Tier: TierBaseline, Command: ShellJoin(SetRunIDArgs(kctx, "")), Summary: "Stop tagging telemetry with the run id"})
 	}
 	return nil
+}
+
+// ClusterNamespace is a Kubernetes namespace with workloads setup cluster
+// can instrument.
+type ClusterNamespace struct {
+	Name      string `json:"name"`
+	Workloads int    `json:"workloads"`
+	// AI: detection found an LLM client in one of its workloads.
+	AI bool `json:"ai,omitempty"`
+}
+
+// ClusterNamespaces are the namespaces of a cluster detection's
+// instrumentable workloads, by name. The system namespaces aren't among
+// them: detection leaves them out.
+func ClusterNamespaces(d Detection) []ClusterNamespace {
+	index := map[string]int{}
+	var out []ClusterNamespace
+	for _, s := range d.Services {
+		if !s.Instrumentable() || s.Namespace == "" {
+			continue
+		}
+		i, ok := index[s.Namespace]
+		if !ok {
+			i = len(out)
+			index[s.Namespace] = i
+			out = append(out, ClusterNamespace{Name: s.Namespace})
+		}
+		out[i].Workloads++
+		out[i].AI = out[i].AI || s.aiService()
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
 }
 
 // pathInRepo is a plan file's path in the pull request's repository.

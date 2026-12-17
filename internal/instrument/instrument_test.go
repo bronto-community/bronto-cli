@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -142,8 +143,8 @@ func TestRenderHelmGolden(t *testing.T) {
 		}
 		golden(t, "helm/"+f.Path, f.Content)
 	}
-	// --all-namespaces, or no AI workload found: every namespace but the
-	// system ones and bronto's own.
+	// --all-namespaces: every namespace but the system ones and bronto's
+	// own.
 	b.OBI.KubeNamespaces = nil
 	files, err = b.RenderHelm()
 	if err != nil {
@@ -512,30 +513,38 @@ func TestPlanApp(t *testing.T) {
 
 func TestPlanCompose(t *testing.T) {
 	d, _ := ComposeDetector{}.Detect(context.Background(), Target{Kind: KindCompose, Location: "testdata/compose/docker-compose.yml"})
-	// Auto is the baseline: a sidecar for agent and api, none for redis
-	// (no LLM).
+	// Auto is the baseline: a sidecar for every service, redis included;
+	// GenAI spans are expected only from agent and api (redis has no LLM
+	// client).
 	a := planGolden(t, "compose-auto", d, Options{Tier: TierAuto})
-	if a.Tier != TierBaseline || !reflect.DeepEqual(a.Verify.Services, []string{"agent", "api"}) || !strings.Contains(a.Files[0].Content, "bronto-obi-agent:") {
+	if a.Tier != TierBaseline || !reflect.DeepEqual(a.Verify.Services, []string{"agent", "api", "redis"}) ||
+		!strings.Contains(a.Files[0].Content, "bronto-obi-agent:") || !strings.Contains(a.Files[0].Content, "bronto-obi-redis:") {
 		t.Errorf("auto: tier %s, services %v", a.Tier, a.Verify.Services)
+	}
+	if !reflect.DeepEqual(a.Verify.GenAIServices, []string{"agent", "api"}) || !reflect.DeepEqual(a.Verify.Expect, []string{"traces", "genai"}) {
+		t.Errorf("auto: genai services %v, expect %v", a.Verify.GenAIServices, a.Verify.Expect)
+	}
+	if a.Verify.Command != "bronto setup verify --service agent,api,redis --genai-service agent,api" {
+		t.Errorf("auto: verify command %q", a.Verify.Command)
 	}
 	p := planGolden(t, "compose-full", d, Options{Tier: TierFull})
 	if p.Tier != TierFull || len(p.Files) != 3 {
 		t.Fatalf("tier %s, %d files", p.Tier, len(p.Files))
 	}
-	// Full: agent moves to code changes (no sidecar), api gets one, redis
-	// none; setup waits for both.
+	// Full: agent moves to code changes (no sidecar), api and redis get
+	// one; setup waits for all three.
 	if c := p.Files[0].Content; p.Files[0].Action != FileModify || !strings.Contains(c, "bronto-obi-api: # added by bronto setup compose") ||
-		strings.Contains(c, "bronto-obi-agent") || strings.Contains(c, "bronto-obi-redis") || strings.Contains(c, "docker.sock") || strings.Contains(c, "\n  bronto-obi:") {
+		strings.Contains(c, "bronto-obi-agent") || !strings.Contains(c, "bronto-obi-redis:") || strings.Contains(c, "docker.sock") || strings.Contains(c, "\n  bronto-obi:") {
 		t.Errorf("compose file change = %+v", p.Files[0])
 	}
-	if !reflect.DeepEqual(p.Verify.Services, []string{"api", "agent"}) {
-		t.Errorf("full: services %v", p.Verify.Services)
+	if !reflect.DeepEqual(p.Verify.Services, []string{"api", "redis", "agent"}) || !reflect.DeepEqual(p.Verify.GenAIServices, []string{"agent", "api"}) {
+		t.Errorf("full: services %v, genai %v", p.Verify.Services, p.Verify.GenAIServices)
 	}
 	if strings.Contains(p.Files[1].Content, "discovery") {
 		t.Errorf("sidecars discover by their own environment, not the shared file:\n%s", p.Files[1].Content)
 	}
 	b := planGolden(t, "compose-baseline-content", d, Options{Tier: TierBaseline, CaptureContent: true})
-	if c := b.Files[0].Content; !strings.Contains(c, "bronto-obi-agent:") || !strings.Contains(c, "bronto-obi-api:") || strings.Contains(c, "bronto-obi-redis") {
+	if c := b.Files[0].Content; !strings.Contains(c, "bronto-obi-agent:") || !strings.Contains(c, "bronto-obi-api:") || !strings.Contains(c, "bronto-obi-redis:") {
 		t.Errorf("baseline sidecars:\n%s", c)
 	}
 	for _, s := range b.Steps {
@@ -564,7 +573,8 @@ func TestPlanComposeSharedOBI(t *testing.T) {
 
 // Services that share a build context get only what their Dockerfile
 // copies: the example's apps each see their own sample, and the mock LLM
-// (no AI SDK) sees nothing and gets no OBI.
+// (no AI SDK) sees nothing: it gets OBI like every service, but no GenAI
+// checks.
 func TestComposeDetectionFollowsDockerfile(t *testing.T) {
 	d, err := ComposeDetector{}.Detect(context.Background(), Target{Kind: KindCompose, Location: "../../examples/instrument/compose/docker-compose.yml"})
 	if err != nil {
@@ -578,8 +588,8 @@ func TestComposeDetectionFollowsDockerfile(t *testing.T) {
 		}
 	}
 	want := map[string][]string{
-		"mock-llm":                          {},
-		"traffic":                           {},
+		"cli-test-instrument-mock-llm":      {},
+		"cli-test-instrument-traffic":       {},
 		"cli-test-instrument-langgraph":     {"langchain", "langgraph", "openai"},
 		"cli-test-instrument-pydantic-ai":   {"pydantic-ai", "anthropic"},
 		"cli-test-instrument-vercel-ai-sdk": {"vercel-ai-sdk"},
@@ -587,14 +597,16 @@ func TestComposeDetectionFollowsDockerfile(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("components = %v\nwant %v", got, want)
 	}
-	sidecars, all := composeSidecars(d, nil)
-	if len(sidecars) != 3 || all {
-		t.Errorf("sidecars = %+v (all %v)", sidecars, all)
-	}
+	sidecars := composeSidecars(d, nil)
+	var names []string
 	for _, sc := range sidecars {
-		if sc.Service == "mock-llm" {
-			t.Error("mock-llm has no AI SDK and must not get OBI")
-		}
+		names = append(names, sc.Service)
+	}
+	if len(sidecars) != 5 || !contains(names, "cli-test-instrument-mock-llm") {
+		t.Errorf("sidecars = %v", names)
+	}
+	if got := genAIServices(d, names); !reflect.DeepEqual(got, []string{"cli-test-instrument-langgraph", "cli-test-instrument-pydantic-ai", "cli-test-instrument-vercel-ai-sdk"}) {
+		t.Errorf("genai services = %v", got)
 	}
 }
 
@@ -633,7 +645,7 @@ func TestDockerfileSources(t *testing.T) {
 
 func TestPlanCluster(t *testing.T) {
 	d, _ := ClusterDetector{Kubectl: fakeKubectl(t)}.Detect(context.Background(), Target{Kind: KindCluster, Location: "kind-dev"})
-	p := planGolden(t, "cluster", d, Options{Tier: TierFull})
+	p := planGolden(t, "cluster", d, Options{Tier: TierFull, Namespaces: []string{"shop"}})
 	if p.Tier != TierBaseline || len(p.Files) != 2 {
 		t.Errorf("tier %s, files %d", p.Tier, len(p.Files))
 	}
@@ -652,7 +664,7 @@ func TestPlanCluster(t *testing.T) {
 			t.Errorf("no run-id step without a run id: %+v", s)
 		}
 	}
-	o := Options{Tier: TierBaseline, Endpoint: testEndpoint, RunID: "run-ci"}
+	o := Options{Tier: TierBaseline, Endpoint: testEndpoint, RunID: "run-ci", Namespaces: []string{"shop"}}
 	if r, _ := (DefaultPlanner{}).Plan(context.Background(), d, o); r.Steps[len(r.Steps)-1].Command != "kubectl --context kind-dev -n bronto set env deployment/bronto-collector BRONTO_INSTRUMENT_RUN_ID-" {
 		t.Errorf("with a run id the last step stops the tagging: %+v", r.Steps[len(r.Steps)-1])
 	}
@@ -669,35 +681,168 @@ func TestPlanCluster(t *testing.T) {
 	}
 }
 
-// OBI covers only the namespaces with AI workloads, unless --all-namespaces.
+// OBI covers the namespaces the user chose (-n), every workload in them,
+// or with --all-namespaces every namespace but the system ones. GenAI
+// spans are expected only from the workloads with an LLM client.
 func TestPlanClusterScopesOBI(t *testing.T) {
-	d, _ := ClusterDetector{Kubectl: fakeKubectl(t)}.Detect(context.Background(), Target{Kind: KindCluster, Location: "kind-dev"})
-	obi := func(o Options) string {
+	ai := []Component{{Name: "openai", Category: "llm-client", Evidence: "env OPENAI_API_KEY"}}
+	d := Detection{Target: Target{Kind: KindCluster, Location: "kind-dev"}, Services: []Service{
+		{Name: "research", Namespace: "agents", Kind: "Deployment", Components: ai},
+		{Name: "worker", Namespace: "batch", Kind: "Deployment"},
+		{Name: "otel", Namespace: "observability", Kind: "Deployment", Components: []Component{{Name: "opentelemetry-collector", Category: "otel-collector"}}},
+		{Name: "chat-api", Namespace: "shop", Kind: "Deployment", Components: ai},
+		{Name: "web", Namespace: "shop", Kind: "Deployment"},
+	}}
+	plan := func(o Options) Plan {
+		t.Helper()
 		o.Endpoint = testEndpoint
 		p, err := DefaultPlanner{}.Plan(context.Background(), d, o)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return p.Files[0].Content
+		return p
 	}
-	scoped := obi(Options{})
-	if !strings.Contains(scoped, "- k8s_namespace: shop\n") || strings.Contains(scoped, "observability") || strings.Contains(scoped, "k8s_namespace: '*'") {
-		t.Errorf("OBI must be scoped to shop:\n%s", scoped)
+	if _, err := (DefaultPlanner{}).Plan(context.Background(), d, Options{Endpoint: testEndpoint}); !errors.Is(err, ErrNoNamespace) {
+		t.Errorf("no namespace chosen: err = %v", err)
 	}
-	if all := obi(Options{AllNamespaces: true}); !strings.Contains(all, "k8s_namespace: '*'") || !strings.Contains(all, "kube-system") {
-		t.Errorf("--all-namespaces:\n%s", all)
+	shop := plan(Options{Namespaces: []string{"shop"}})
+	if c := shop.Files[0].Content; !strings.Contains(c, "- k8s_namespace: shop\n") || strings.Contains(c, "agents") || strings.Contains(c, "k8s_namespace: '*'") {
+		t.Errorf("OBI must be scoped to shop:\n%s", c)
 	}
-	none := d
-	none.Services = []Service{{Name: "web", Namespace: "shop", Kind: "Deployment"}}
-	p, _ := DefaultPlanner{}.Plan(context.Background(), none, Options{Endpoint: testEndpoint})
-	if !strings.Contains(p.Files[0].Content, "k8s_namespace: '*'") || !strings.Contains(strings.Join(p.Warnings, " "), "every namespace") {
-		t.Errorf("without AI workloads OBI covers every namespace, with a warning: %v", p.Warnings)
+	if !reflect.DeepEqual(shop.Verify.Services, []string{"chat-api", "web"}) || !reflect.DeepEqual(shop.Verify.GenAIServices, []string{"chat-api"}) {
+		t.Errorf("-n shop: services %v, genai %v", shop.Verify.Services, shop.Verify.GenAIServices)
+	}
+	if shop.Verify.Command != "bronto setup verify --service chat-api,web --genai-service chat-api" || strings.Contains(strings.Join(shop.Warnings, " "), "namespace") {
+		t.Errorf("-n shop: command %q, warnings %v", shop.Verify.Command, shop.Warnings)
+	}
+	two := plan(Options{Namespaces: []string{"shop", "batch", "shop"}})
+	if c := two.Files[0].Content; !strings.Contains(c, "- k8s_namespace: batch\n") || !strings.Contains(c, "- k8s_namespace: shop\n") || strings.Count(c, "k8s_namespace: shop") != 1 {
+		t.Errorf("-n shop -n batch:\n%s", c)
+	}
+	if !reflect.DeepEqual(two.Verify.Services, []string{"worker", "chat-api", "web"}) {
+		t.Errorf("-n shop -n batch: services %v", two.Verify.Services)
+	}
+	// No LLM client in the chosen namespace: traces only.
+	batch := plan(Options{Namespaces: []string{"batch"}})
+	if !reflect.DeepEqual(batch.Verify.Expect, []string{"traces"}) || len(batch.Verify.GenAIServices) != 0 || len(batch.Verify.Spans) != 0 ||
+		batch.Verify.Command != "bronto setup verify --service worker" {
+		t.Errorf("-n batch: verify %+v", batch.Verify)
+	}
+	all := plan(Options{AllNamespaces: true})
+	if c := all.Files[0].Content; !strings.Contains(c, "k8s_namespace: '*'") || !strings.Contains(c, "kube-system") {
+		t.Errorf("--all-namespaces:\n%s", c)
+	}
+	if !reflect.DeepEqual(all.Verify.Services, []string{"research", "worker", "chat-api", "web"}) || !reflect.DeepEqual(all.Verify.GenAIServices, []string{"chat-api", "research"}) {
+		t.Errorf("--all-namespaces: services %v, genai %v", all.Verify.Services, all.Verify.GenAIServices)
+	}
+	// A namespace the scan found nothing in (a GitOps pull request may
+	// deploy there) is planned with a warning, and nothing waits for it.
+	later := plan(Options{Namespaces: []string{"shop", "staging"}})
+	if c := later.Files[0].Content; !strings.Contains(c, "- k8s_namespace: staging\n") ||
+		!reflect.DeepEqual(later.Verify.Services, []string{"chat-api", "web"}) ||
+		!slices.ContainsFunc(later.Warnings, func(w string) bool { return strings.Contains(w, "no workloads in namespace staging") }) {
+		t.Errorf("-n shop,staging: services %v, warnings %q", later.Verify.Services, later.Warnings)
+	}
+	// All namespaces, but nothing to instrument in any: an error, never a
+	// wait for any span in the org.
+	empty := Detection{Target: d.Target, Services: d.Services[2:3]}
+	if _, err := (DefaultPlanner{}).Plan(context.Background(), empty, Options{Endpoint: testEndpoint, AllNamespaces: true}); !errors.Is(err, ErrNoWorkloads) {
+		t.Errorf("--all-namespaces without workloads: err = %v", err)
+	}
+	want := []ClusterNamespace{{Name: "agents", Workloads: 1, AI: true}, {Name: "batch", Workloads: 1}, {Name: "shop", Workloads: 2, AI: true}}
+	if got := ClusterNamespaces(d); !reflect.DeepEqual(got, want) {
+		t.Errorf("namespaces = %+v, want %+v (observability holds only a collector)", got, want)
+	}
+}
+
+// A stack without an LLM client is instrumented all the same: a sidecar
+// per service, verify expects traces only, and no advice to remove any.
+func TestPlanComposeWithoutAI(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "compose.yaml")
+	if err := os.WriteFile(file, []byte("services:\n  web:\n    image: nginx:1\n    ports:\n      - \"8080:80\"\n  db:\n    image: postgres:17\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d, err := ComposeDetector{}.Detect(context.Background(), Target{Kind: KindCompose, Location: file})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := DefaultPlanner{}.Plan(context.Background(), d, Options{Endpoint: testEndpoint})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := p.Files[0].Content; !strings.Contains(c, "bronto-obi-web:") || !strings.Contains(c, "bronto-obi-db:") {
+		t.Errorf("every service gets a sidecar:\n%s", c)
+	}
+	v := p.Verify
+	if !reflect.DeepEqual(v.Services, []string{"db", "web"}) || !reflect.DeepEqual(v.Expect, []string{"traces"}) || len(v.GenAIServices) != 0 || len(v.Spans) != 0 {
+		t.Errorf("verify = %+v", v)
+	}
+	if v.Command != "bronto setup verify --service db,web" {
+		t.Errorf("verify command = %q", v.Command)
+	}
+	for _, w := range p.Warnings {
+		if strings.Contains(w, "sidecar") || strings.Contains(w, "LLM") {
+			t.Errorf("no warning about LLMs or sidecars: %q", w)
+		}
+	}
+	for _, s := range p.Steps {
+		if strings.Contains(s.Summary, "LLM") || strings.Contains(s.Summary, "GenAI spans") {
+			t.Errorf("no GenAI wording without an LLM client: %+v", s)
+		}
+	}
+}
+
+// A service another one waits for to complete (a migration, a seed job)
+// runs once: no sidecar, and nothing waits for it. Waiting for it only to
+// start doesn't count.
+func TestPlanComposeOneShot(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "compose.yaml")
+	src := `services:
+  migrate:
+    image: flyway/flyway:10
+  seed:
+    image: busybox:1
+  web:
+    image: nginx:1
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      seed:
+        condition: service_started
+  worker:
+    image: busybox:1
+    depends_on: [seed]
+`
+	if err := os.WriteFile(file, []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d, err := ComposeDetector{}.Detect(context.Background(), Target{Kind: KindCompose, Location: file})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range d.Services {
+		if s.OneShot != (s.Name == "migrate") {
+			t.Errorf("%s: one_shot = %v", s.Name, s.OneShot)
+		}
+	}
+	if !slices.ContainsFunc(d.Notes, func(n string) bool { return strings.Contains(n, "migrate runs once") }) {
+		t.Errorf("notes = %q", d.Notes)
+	}
+	p, err := DefaultPlanner{}.Plan(context.Background(), d, Options{Endpoint: testEndpoint})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := p.Files[0].Content; strings.Contains(c, "bronto-obi-migrate") || !strings.Contains(c, "bronto-obi-seed:") {
+		t.Errorf("sidecars:\n%s", c)
+	}
+	if !reflect.DeepEqual(p.Verify.Services, []string{"seed", "web", "worker"}) {
+		t.Errorf("verify services = %v", p.Verify.Services)
 	}
 }
 
 func TestPlanClusterPR(t *testing.T) {
 	d, _ := ClusterDetector{Kubectl: fakeKubectl(t)}.Detect(context.Background(), Target{Kind: KindCluster, Location: "kind-dev"})
-	p := planGolden(t, "cluster-pr", d, Options{PR: true, PRRepo: "acme/gitops", PRPrefix: "clusters/dev"})
+	p := planGolden(t, "cluster-pr", d, Options{PR: true, PRRepo: "acme/gitops", PRPrefix: "clusters/dev", Namespaces: []string{"shop"}})
 	pr := p.PullRequest
 	if pr == nil || pr.Repo != "acme/gitops" || pr.Branch != "bronto/instrument-cluster-kind-dev" || pr.Title != PRTitle {
 		t.Fatalf("pull request = %+v", pr)
@@ -736,7 +881,7 @@ func TestPlanClusterExisting(t *testing.T) {
 		Components: []Component{{Name: "obi", Category: "obi", Evidence: "image grafana/beyla:2"}}})
 	found := FindExisting(d)
 	plan := func(mode ExistingMode) Plan {
-		p, err := DefaultPlanner{}.Plan(context.Background(), d, Options{Tier: TierBaseline, Endpoint: testEndpoint, Install: true, Existing: found, ExistingMode: mode})
+		p, err := DefaultPlanner{}.Plan(context.Background(), d, Options{Tier: TierBaseline, Endpoint: testEndpoint, Install: true, Existing: found, ExistingMode: mode, Namespaces: []string{"shop"}})
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -5,7 +5,7 @@
 # to everything that mounts the volume.
 set -eu
 dir="${1:-/certs}"
-names="${MOCK_TLS_NAMES:-mock-llm,localhost}"
+names="${MOCK_TLS_NAMES:-mock-llm,cli-test-instrument-mock-llm,localhost}"
 cd "$dir"
 san=""
 for n in $(echo "$names" | tr ',' ' '); do san="${san:+$san,}DNS:$n"; done

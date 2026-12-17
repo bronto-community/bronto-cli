@@ -141,15 +141,15 @@
       "id": "04-run",
       "kind": "run",
       "tier": "baseline",
-      "summary": "Use the app: make requests that reach an LLM",
+      "summary": "Use the app: make requests, some that reach an LLM",
       "automated": false
     },
     {
       "id": "05-verify",
       "kind": "verify",
       "tier": "baseline",
-      "summary": "Wait for each service's first GenAI spans in Bronto",
-      "command": "bronto setup verify --service agent,api --expect genai",
+      "summary": "Wait for each service's first spans in Bronto, and GenAI spans from agent, api",
+      "command": "bronto setup verify --service agent,api,redis --genai-service agent,api",
       "automated": true
     }
   ],
@@ -174,8 +174,13 @@
     }
   ],
   "verify": {
-    "command": "bronto setup verify --service agent,api --expect genai",
+    "command": "bronto setup verify --service agent,api,redis --genai-service agent,api",
     "services": [
+      "agent",
+      "api",
+      "redis"
+    ],
+    "genai_services": [
       "agent",
       "api"
     ],

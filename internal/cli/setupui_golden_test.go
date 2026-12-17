@@ -143,7 +143,7 @@ func goldenComposeInteractive(t *testing.T) (string, string, error) {
 	fakeDocker(t)
 	t.Setenv(instrument.IngestKeyEnv, "")
 	var wheres []string
-	rows := []map[string]any{chatSpan("agent", "claude-sonnet-5-5"), chatSpan("api", "gpt-5-mini")}
+	rows := []map[string]any{chatSpan("agent", "claude-sonnet-5-5"), chatSpan("api", "gpt-5-mini"), traceSpan("redis", "SET")}
 	srv := newFakeKeys(t, spanSearchHandler(t, &rows, nil, &wheres)).server(t)
 	return setupRun(t, srv.URL, "y\n\n", true, "setup", "compose", composeCopy(t), "--tier", "baseline")
 }
@@ -151,7 +151,7 @@ func goldenComposeInteractive(t *testing.T) (string, string, error) {
 func goldenComposeYesJSON(t *testing.T) (string, string, error) {
 	fakeDocker(t)
 	t.Setenv(instrument.IngestKeyEnv, "k")
-	srv, _ := fakeSpanSearch(t, []map[string]any{chatSpan("api", "m"), chatSpan("agent", "m")}, nil)
+	srv, _ := fakeSpanSearch(t, []map[string]any{chatSpan("api", "m"), chatSpan("agent", "m"), traceSpan("redis", "SET")}, nil)
 	return setupRun(t, srv.URL, "", false, "setup", "compose", composeCopy(t), "--yes", "--tier", "baseline", "--key-from-env", "-o", "json", "--jq", ".tier", "--wait", "1m")
 }
 
@@ -175,7 +175,7 @@ func goldenClusterApply(t *testing.T) (string, string, error) {
 		return nil, nil
 	}
 	t.Setenv(instrument.IngestKeyEnv, "k")
-	return setupRun(t, "http://127.0.0.1:1", "", false, "setup", "cluster", "kind-dev", "--out", t.TempDir(), "--apply", "--yes", "--key-from-env", "--existing", "add", "-o", "table", "--no-wait")
+	return setupRun(t, "http://127.0.0.1:1", "", false, "setup", "cluster", "kind-dev", "-n", "shop", "--out", t.TempDir(), "--apply", "--yes", "--key-from-env", "--existing", "add", "-o", "table", "--no-wait")
 }
 
 // appCopy copies the pydantic-ai sample app into a directory named

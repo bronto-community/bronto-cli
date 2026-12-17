@@ -50,7 +50,7 @@ func askYesDefault(cmd *cobra.Command, app *App, question string) bool {
 	if _, err := fmt.Fprint(app.Stderr, question); err != nil {
 		return false
 	}
-	line, err := readLine(cmd.InOrStdin())
+	line, err := readLineContext(cmd.Context(), cmd.InOrStdin())
 	if err != nil {
 		return false
 	}

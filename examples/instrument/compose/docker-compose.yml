@@ -5,14 +5,15 @@
 #
 #   bronto setup compose
 #
-# The compose service names double as service.name in Bronto, hence the
-# cli-test-instrument- prefix (test-org rule).
+# The compose service names double as service.name in Bronto (setup gives
+# every service an OBI sidecar, the mock and the traffic loop too), hence
+# the cli-test-instrument- prefix on all of them (test-org rule).
 
 name: cli-test-instrument
 
 services:
   # Fake Anthropic + OpenAI API: canned replies, tool calls, usage. No tokens spent.
-  mock-llm:
+  cli-test-instrument-mock-llm:
     build:
       context: ..
       dockerfile: compose/mock-llm.Dockerfile
@@ -27,11 +28,11 @@ services:
       args:
         SAMPLE: py-pydantic-ai
     environment:
-      ANTHROPIC_BASE_URL: http://mock-llm:8080 # plain HTTP to the mock
+      ANTHROPIC_BASE_URL: http://cli-test-instrument-mock-llm:8080 # plain HTTP to the mock
       ANTHROPIC_API_KEY: mock-key
     ports:
       - "18001:8000"
-    depends_on: [mock-llm]
+    depends_on: [cli-test-instrument-mock-llm]
 
   # LangGraph, OpenAI client.
   cli-test-instrument-langgraph:
@@ -41,11 +42,11 @@ services:
       args:
         SAMPLE: py-langgraph
     environment:
-      - OPENAI_BASE_URL=http://mock-llm:8080/v1
+      - OPENAI_BASE_URL=http://cli-test-instrument-mock-llm:8080/v1
       - OPENAI_API_KEY=mock-key
     ports:
       - "18002:8000"
-    depends_on: [mock-llm]
+    depends_on: [cli-test-instrument-mock-llm]
 
   # Vercel AI SDK (TypeScript), OpenAI provider.
   cli-test-instrument-vercel-ai-sdk:
@@ -55,12 +56,12 @@ services:
     env_file: vercel.env
     ports:
       - "18003:8000"
-    depends_on: [mock-llm]
+    depends_on: [cli-test-instrument-mock-llm]
 
   # Uses the apps like a person would: one conversation with each, every
-  # TRAFFIC_INTERVAL seconds (default 10). Plain curl, no AI SDK, so it
-  # gets no OBI.
-  traffic:
+  # TRAFFIC_INTERVAL seconds (default 10). Plain curl, no AI SDK: it gets
+  # OBI like every service, but setup expects no GenAI spans from it.
+  cli-test-instrument-traffic:
     image: curlimages/curl:8.11.1
     entrypoint: ["/bin/sh", "-c"]
     command:

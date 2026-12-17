@@ -84,6 +84,10 @@ type CheckRequest struct {
 	Services []string
 	RunID    string
 	Expect   []string // genai
+	// GenAIServices, with Expect genai, are the services the GenAI checks
+	// are for: those with an agent framework or LLM client. The other
+	// services only need spans. Empty: every service.
+	GenAIServices []string
 	// NoFields must be absent (content capture off), e.g. gen_ai.input.messages.
 	NoFields []string
 	// Code is set when the services were instrumented in code (setup app),
@@ -112,10 +116,13 @@ type Report struct {
 	Service string `json:"service,omitempty"` // with exactly one service
 	// ExpectedServices: with more than one service, those checked.
 	ExpectedServices []string `json:"expected_services,omitempty"`
-	RunID            string   `json:"run_id,omitempty"`
-	Since            string   `json:"since"`
-	Services         []string `json:"services"`
-	Checks           []Check  `json:"checks"`
+	// GenAIServices: when the GenAI checks are for some services only,
+	// those.
+	GenAIServices []string `json:"genai_services,omitempty"`
+	RunID         string   `json:"run_id,omitempty"`
+	Since         string   `json:"since"`
+	Services      []string `json:"services"`
+	Checks        []Check  `json:"checks"`
 }
 
 func quote(v string) string { return "'" + strings.ReplaceAll(v, "'", "''") + "'" }
@@ -184,6 +191,9 @@ func RunChecks(ctx context.Context, q Querier, r CheckRequest, since string) (Re
 		rep.Service = r.Services[0]
 	} else if len(r.Services) > 1 {
 		rep.ExpectedServices = append([]string{}, r.Services...)
+	}
+	if wantsGenAI(r) && len(r.GenAIServices) > 0 {
+		rep.GenAIServices = append([]string{}, r.GenAIServices...)
 	}
 	base := BaseWhere(r.Services, r.RunID)
 	fields := make([]string, 0, 7+len(r.NoFields))
@@ -266,7 +276,14 @@ func RunChecks(ctx context.Context, q Querier, r CheckRequest, since string) (Re
 	}
 	for _, e := range r.Expect {
 		if e == "genai" {
-			rep.Checks = append(rep.Checks, genAIChecks(genai, base)...)
+			// Only the services that call an LLM are expected to send
+			// GenAI spans.
+			gbase, grows := base, genai
+			if len(r.GenAIServices) > 0 {
+				gbase = BaseWhere(r.GenAIServices, r.RunID)
+				grows = filterRows(genai, func(row map[string]any) bool { return contains(r.GenAIServices, value(row, fieldService)) })
+			}
+			rep.Checks = append(rep.Checks, genAIChecks(grows, gbase)...)
 		}
 	}
 	for _, f := range r.NoFields {
@@ -292,12 +309,15 @@ func RunChecks(ctx context.Context, q Querier, r CheckRequest, since string) (Re
 }
 
 // serviceChecks are the per-service checks when several services are
-// expected: each must have sent spans (with --expect genai, a chat span).
+// expected. Those the GenAI checks are for (genAIService) must have sent a
+// chat span: required checks. For the others the check is information: a
+// one-shot job or a cache may send nothing while the app works, so the
+// spans check (at least one span from any of them) is what's required.
 // When the span read was capped, a service missing from it is counted.
 func serviceChecks(ctx context.Context, q Querier, r CheckRequest, rows []map[string]any, capped bool) ([]Check, error) {
-	genai := wantsGenAI(r)
 	out := make([]Check, 0, len(r.Services))
 	for _, svc := range r.Services {
+		genai := genAIService(r, svc)
 		mine := func(row map[string]any) bool { return value(row, fieldService) == svc }
 		where := BaseWhere([]string{svc}, r.RunID)
 		n := countRows(rows, mine)
@@ -308,11 +328,14 @@ func serviceChecks(ctx context.Context, q Querier, r CheckRequest, rows []map[st
 				return nil, err
 			}
 		}
-		c := Check{Check: "service:" + svc, Required: true, Count: &n, Query: where}
+		c := Check{Check: "service:" + svc, Required: genai, Count: &n, Query: where}
 		switch {
 		case n == 0:
 			c.Detail = "no spans yet"
-			c.Fix = "Use this service so it calls an LLM, then rerun. If it did, check that its instrumentation is running (for OBI: docker compose ps, or the bronto-obi pods)."
+			c.Fix = "Use this service, then rerun. If it did, check that its instrumentation is running (for OBI: docker compose ps, or the bronto-obi pods)."
+			if genai {
+				c.Fix = "Use this service so it calls an LLM, then rerun. If it did, check that its instrumentation is running (for OBI: docker compose ps, or the bronto-obi pods)."
+			}
 		case genai && chat == 0 && !capped:
 			c.Detail = plural(n, "span") + ", no chat span yet"
 			c.Fix = "Make a request that reaches an LLM through this service, then rerun."
@@ -326,6 +349,24 @@ func serviceChecks(ctx context.Context, q Querier, r CheckRequest, rows []map[st
 		out = append(out, c)
 	}
 	return out, nil
+}
+
+// genAIService reports whether the GenAI checks are for svc.
+func genAIService(r CheckRequest, svc string) bool {
+	if !wantsGenAI(r) {
+		return false
+	}
+	return len(r.GenAIServices) == 0 || contains(r.GenAIServices, svc)
+}
+
+func filterRows(rows []map[string]any, match func(map[string]any) bool) []map[string]any {
+	var out []map[string]any
+	for _, row := range rows {
+		if match(row) {
+			out = append(out, row)
+		}
+	}
+	return out
 }
 
 func wantsGenAI(r CheckRequest) bool {

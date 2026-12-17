@@ -110,11 +110,11 @@ func decideExisting(cmd *cobra.Command, app *App, f instrumentFlags, found []ins
 		return "", false, clierr.New("usage_existing_setup", "telemetry is already set up here, so nothing was changed:\n"+strings.TrimRight(existingText(found), "\n")).
 			WithHint(existingHint)
 	}
-	app.Notef("%s", existingText(found))
-	if _, err := fmt.Fprint(app.Stderr, "Proceed how? [a]mend, [r]eplace, a[d]d, or Enter to stop: "); err != nil {
+	// What was found is part of the question: it shows even with --quiet.
+	if _, err := fmt.Fprint(app.Stderr, existingText(found)+"Proceed how? [a]mend, [r]eplace, a[d]d, or Enter to stop: "); err != nil {
 		return "", false, err
 	}
-	line, err := readLine(cmd.InOrStdin())
+	line, err := readLineContext(cmd.Context(), cmd.InOrStdin())
 	if err != nil && !errors.Is(err, io.EOF) {
 		return "", false, err
 	}

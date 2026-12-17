@@ -22,7 +22,7 @@ services:
       dockerfile: compose/tls-certs.Dockerfile
     volumes: [certs:/certs]
 
-  mock-llm:
+  cli-test-instrument-mock-llm:
     command: ["python", "/mock_llm.py", "--host", "0.0.0.0", "--port", "8080",
               "--tls-cert", "/certs/server.pem", "--tls-key", "/certs/server.key"]
     volumes: [certs:/certs:ro]
@@ -33,7 +33,7 @@ services:
     ports: !reset []
     environment:
       <<: *ca
-      ANTHROPIC_BASE_URL: https://mock-llm:8080
+      ANTHROPIC_BASE_URL: https://cli-test-instrument-mock-llm:8080
     volumes: [certs:/certs:ro]
     depends_on:
       tls-certs: {condition: service_completed_successfully}
@@ -42,7 +42,7 @@ services:
     ports: !reset []
     environment:
       <<: *ca
-      OPENAI_BASE_URL: https://mock-llm:8080/v1
+      OPENAI_BASE_URL: https://cli-test-instrument-mock-llm:8080/v1
     volumes: [certs:/certs:ro]
     depends_on:
       tls-certs: {condition: service_completed_successfully}
@@ -51,7 +51,7 @@ services:
     ports: !reset []
     environment:
       <<: *ca
-      OPENAI_BASE_URL: https://mock-llm:8080/v1
+      OPENAI_BASE_URL: https://cli-test-instrument-mock-llm:8080/v1
     volumes: [certs:/certs:ro]
     depends_on:
       tls-certs: {condition: service_completed_successfully}

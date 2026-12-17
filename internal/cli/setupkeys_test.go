@@ -343,7 +343,7 @@ func TestSetupClusterKeyAndUndo(t *testing.T) {
 	keys := newFakeKeys(t, nil)
 	srv := keys.server(t)
 	out := t.TempDir()
-	args := []string{"setup", "cluster", "kind-dev", "--out", out, "--apply", "--yes", "--existing", "add", "--no-wait"}
+	args := []string{"setup", "cluster", "kind-dev", "-n", "shop", "--out", out, "--apply", "--yes", "--existing", "add", "--no-wait"}
 	if _, notes, err := setupRun(t, srv.URL, "", false, args...); err != nil {
 		t.Fatalf("%v\n%s", err, notes)
 	}
@@ -387,7 +387,7 @@ func TestSetupClusterKeyAndUndo(t *testing.T) {
 		}
 	}
 	// Without --apply nothing is created: the key is the user's step.
-	o, _, err := setupRun(t, srv.URL, "", false, "setup", "cluster", "kind-dev", "--dry-run", "--existing", "add", "-o", "json", "--jq", ".key.source")
+	o, _, err := setupRun(t, srv.URL, "", false, "setup", "cluster", "kind-dev", "-n", "shop", "--dry-run", "--existing", "add", "-o", "json", "--jq", ".key.source")
 	if err != nil || strings.TrimSpace(o) != `"manual"` {
 		t.Errorf("%v %q", err, o)
 	}

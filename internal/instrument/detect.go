@@ -452,6 +452,7 @@ type composeFile struct {
 		ContainerName string    `yaml:"container_name"`
 		NetworkMode   string    `yaml:"network_mode"`
 		Networks      yaml.Node `yaml:"networks"`
+		DependsOn     yaml.Node `yaml:"depends_on"`
 	} `yaml:"services"`
 }
 
@@ -475,6 +476,13 @@ func (ComposeDetector) Detect(ctx context.Context, t Target) (Detection, error) 
 		names = append(names, n)
 	}
 	sort.Strings(names)
+	// A service another waits for to complete runs once and exits.
+	oneShot := map[string]bool{}
+	for _, n := range names {
+		for _, dep := range completedDeps(cf.Services[n].DependsOn) {
+			oneShot[dep] = true
+		}
+	}
 	langs := map[string]bool{}
 	for _, n := range names {
 		s := cf.Services[n]
@@ -483,7 +491,10 @@ func (ComposeDetector) Detect(ctx context.Context, t Target) (Detection, error) 
 			continue
 		}
 		svc := Service{Name: n, Image: s.Image, Build: buildContext(s.Build), ContainerName: s.ContainerName,
-			NetworkMode: s.NetworkMode, Networks: networkNames(s.Networks)}
+			NetworkMode: s.NetworkMode, Networks: networkNames(s.Networks), OneShot: oneShot[n]}
+		if svc.OneShot {
+			d.Notes = append(d.Notes, "Service "+n+" runs once (another service waits for it to complete): setup doesn't instrument it or wait for its data.")
+		}
 		for _, p := range append(append([]any{}, s.Ports...), s.Expose...) {
 			if port := containerPort(p); port > 0 {
 				svc.Ports = append(svc.Ports, port)
@@ -533,6 +544,22 @@ func appendUnique(cs []Component, c Component) []Component {
 		}
 	}
 	return append(cs, c)
+}
+
+// completedDeps are the services a depends_on mapping waits for to
+// complete (condition: service_completed_successfully). The short list
+// form only waits for them to start.
+func completedDeps(n yaml.Node) []string {
+	var out []string
+	if n.Kind != yaml.MappingNode {
+		return nil
+	}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		if c := buildField(*n.Content[i+1], "condition"); c != nil && c.Value == "service_completed_successfully" {
+			out = append(out, n.Content[i].Value)
+		}
+	}
+	return out
 }
 
 // networkNames reads a compose service's networks: a list of names or a

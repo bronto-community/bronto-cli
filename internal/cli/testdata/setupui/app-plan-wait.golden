@@ -13,7 +13,7 @@ Plan: instrument app-pydantic in code (pydantic-ai, anthropic) → Bronto (eu)
        OTEL_SERVICE_NAME=app-pydantic
        OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=false
   Message content off · full tier · the full plan: --dry-run --json
-Waiting for GenAI calls… use your app (Ctrl-C to stop; check later with `bronto setup verify`)
+Waiting for traces and GenAI calls… use your app (Ctrl-C to stop; check later with `bronto setup verify`)
   ✓ app-pydantic  chat claude-sonnet-5-5      812 tokens  1.2 s
 Data is in Bronto → <LINK>
 

@@ -180,7 +180,7 @@ func TestAnimUIAgentRun(t *testing.T) {
 		t.Errorf("waiting frame:\n%s", s)
 	}
 	fetches := 0
-	u.Arrival(term, instrument.Arrival{Service: "support-agent", Model: "claude-sonnet", InputTokens: 712, OutputTokens: 100, Duration: 1200 * time.Millisecond, TraceID: "t1"},
+	u.Arrival(term, instrument.Arrival{Service: "support-agent", Operation: "chat", Model: "claude-sonnet", InputTokens: 712, OutputTokens: 100, Duration: 1200 * time.Millisecond, TraceID: "t1"},
 		13, func(id string) (*genaiTrace, error) { fetches++; return demoTrace(id) })
 	u.Stop()
 	u.Finish(term, "plain", "https://bronto.example/x", "bronto traces show t1")
@@ -485,7 +485,7 @@ func TestSetupComposeAnimated(t *testing.T) {
 	agentRow["Span:trace_id"], agentRow["Span:span_id"] = "trace-agent", "s1"
 	apiRow["Span:trace_id"], apiRow["Span:span_id"] = "trace-api", "s2"
 	var wheres []string
-	rows := []map[string]any{agentRow, apiRow}
+	rows := []map[string]any{agentRow, apiRow, traceSpan("redis", "SET")}
 	srv := newFakeKeys(t, spanSearchHandler(t, &rows, nil, &wheres)).server(t)
 	out, notes, err := setupRun(t, srv.URL, "y\n\n", true, "setup", "compose", composeCopy(t), "--tier", "baseline", "--key-from-env")
 	if err != nil {
@@ -493,7 +493,7 @@ func TestSetupComposeAnimated(t *testing.T) {
 	}
 	o, _ := screen(out)
 	n, _ := screen(notes)
-	for _, want := range []string{"Plan: OBI sidecar for agent, api + collector → Bronto (eu)", "  ✔ agent\n      chat claude-sonnet-5-5",
+	for _, want := range []string{"Plan: OBI sidecar for agent, api, redis + collector → Bronto (eu)", "  ✔ agent\n      chat claude-sonnet-5-5",
 		"      chat claude-sonnet-5-5", "< Data is in Bronto! >", "✔ Data is in Bronto → Open in Bronto ↗", "Next: bronto traces show trace-agent"} {
 		if !strings.Contains(o, want) {
 			t.Errorf("stdout lacks %q:\n%s", want, o)
@@ -510,8 +510,8 @@ func TestSetupComposeAnimated(t *testing.T) {
 			traceSearches++
 		}
 	}
-	if traceSearches != 2 || len(wheres) != 3 {
-		t.Errorf("searches = %q: want one watch poll and one trace per service", wheres)
+	if traceSearches != 2 || len(wheres) != 4 {
+		t.Errorf("searches = %q: want one watch poll per kind and one trace per GenAI service", wheres)
 	}
 	if all := out + notes; strings.Count(all, ansiHideCursor) != strings.Count(all, ansiShowCursor) || strings.Count(all, ansiHideCursor) == 0 {
 		t.Error("the cursor isn't restored after every live region")
@@ -562,7 +562,7 @@ func TestSetupAppAgentAnimated(t *testing.T) {
 
 func TestArrivalHeaderReplacesRowAndRetriesMissingRoot(t *testing.T) {
 	u, term, _ := testAnimUI(100)
-	a := instrument.Arrival{Service: "support-agent", Model: "claude-sonnet", InputTokens: 712, OutputTokens: 100, Duration: 1200 * time.Millisecond, TraceID: "t1"}
+	a := instrument.Arrival{Service: "support-agent", Operation: "chat", Model: "claude-sonnet", InputTokens: 712, OutputTokens: 100, Duration: 1200 * time.Millisecond, TraceID: "t1"}
 	span := func(id, parent, op string) map[string]any {
 		return map[string]any{"Span:span_id": id, "Span:parent_span_id": parent, "Span:name": op, "Span:gen_ai.operation.name": op}
 	}
@@ -756,9 +756,13 @@ func TestSetupDemoBadFlowIsUsageError(t *testing.T) {
 }
 
 func TestArrivalLineSanitisesLabels(t *testing.T) {
-	got := arrivalLine(instrument.Arrival{Service: "svc\x1b[2J", Model: "m\x07"}, 3)
+	got := arrivalLine(instrument.Arrival{Service: "svc\x1b[2J", Operation: "chat", Model: "m\x07"}, 3)
 	if strings.ContainsAny(got, "\x1b\x07") {
 		t.Errorf("control characters survive: %q", got)
+	}
+	// A span that isn't a GenAI call: its name, sanitised too.
+	if got := arrivalLine(instrument.Arrival{Service: "web", Span: "GET /\x1b[2J", Duration: 35 * time.Millisecond}, 3); got != `  ✓ web  span GET /\x1b[2J   35 ms` {
+		t.Errorf("span line = %q", got)
 	}
 }
 

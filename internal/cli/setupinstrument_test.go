@@ -51,7 +51,7 @@ func TestSetupComposePlanJSON(t *testing.T) {
 	if p.Export.Endpoint != "https://ingestion.eu.bronto.io" {
 		t.Errorf("endpoint = %s", p.Export.Endpoint)
 	}
-	if p.Verify.Command != "bronto setup verify --run run-t --service agent,api --expect genai" {
+	if p.Verify.Command != "bronto setup verify --run run-t --service agent,api,redis --genai-service agent,api" {
 		t.Errorf("verify = %q", p.Verify.Command)
 	}
 	// Without the hidden --run-id, nothing in the plan mentions run ids.
@@ -62,7 +62,7 @@ func TestSetupComposePlanJSON(t *testing.T) {
 	if strings.Contains(out, "run_id") || strings.Contains(out, "RUN_ID") || strings.Contains(out, "--run") {
 		t.Errorf("run-id plumbing in a plan without --run-id:\n%s", out)
 	}
-	if err := json.Unmarshal([]byte(out), &p); err != nil || p.Verify.Command != "bronto setup verify --service agent,api --expect genai" {
+	if err := json.Unmarshal([]byte(out), &p); err != nil || p.Verify.Command != "bronto setup verify --service agent,api,redis --genai-service agent,api" {
 		t.Errorf("verify = %q (%v)", p.Verify.Command, err)
 	}
 }
@@ -108,7 +108,7 @@ func TestSetupClusterUsesKubectlReadOnly(t *testing.T) {
 		calls = append(calls, args)
 		return os.ReadFile(instrumentFixtures + "/cluster.json")
 	}
-	out, err := runInstrumentCmd(t, "http://127.0.0.1:1", "setup", "cluster", "kind-dev", "--dry-run", "-o", "json", "--jq", ".files[].path")
+	out, err := runInstrumentCmd(t, "http://127.0.0.1:1", "setup", "cluster", "kind-dev", "-n", "shop", "--dry-run", "-o", "json", "--jq", ".files[].path")
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
@@ -190,14 +190,14 @@ func TestSetupClusterApply(t *testing.T) {
 	out := t.TempDir()
 	t.Setenv(instrument.IngestKeyEnv, "")
 	// The fixture runs a collector already: --yes alone stops.
-	if _, err := runInstrumentCmd(t, "http://127.0.0.1:1", "setup", "cluster", "kind-dev", "--out", out, "--apply", "--yes", "--key-from-env"); codeOf(err) != "usage_existing_setup" {
+	if _, err := runInstrumentCmd(t, "http://127.0.0.1:1", "setup", "cluster", "kind-dev", "-n", "shop", "--out", out, "--apply", "--yes", "--key-from-env"); codeOf(err) != "usage_existing_setup" {
 		t.Fatalf("err = %v", err)
 	}
-	if _, err := runInstrumentCmd(t, "http://127.0.0.1:1", "setup", "cluster", "kind-dev", "--out", out, "--apply", "--yes", "--key-from-env", "--existing", "add"); codeOf(err) != "usage_missing_ingest_key" {
+	if _, err := runInstrumentCmd(t, "http://127.0.0.1:1", "setup", "cluster", "kind-dev", "-n", "shop", "--out", out, "--apply", "--yes", "--key-from-env", "--existing", "add"); codeOf(err) != "usage_missing_ingest_key" {
 		t.Fatalf("err = %v", err)
 	}
 	t.Setenv(instrument.IngestKeyEnv, "k")
-	if o, err := runInstrumentCmd(t, "http://127.0.0.1:1", "setup", "cluster", "kind-dev", "--out", out, "--apply", "--yes", "--run-id", "run-t", "--key-from-env", "--existing", "add"); err != nil {
+	if o, err := runInstrumentCmd(t, "http://127.0.0.1:1", "setup", "cluster", "kind-dev", "-n", "shop", "--out", out, "--apply", "--yes", "--run-id", "run-t", "--key-from-env", "--existing", "add"); err != nil {
 		t.Fatalf("%v\n%s", err, o)
 	}
 	if _, err := os.Stat(filepath.Join(out, instrument.HelmOBIValues)); err != nil {
@@ -475,7 +475,7 @@ func TestSetupClusterPR(t *testing.T) {
 	t.Setenv("GITHUB_TOKEN", "")
 
 	// The plan names the repository, branch, files and title.
-	text, err := runInstrumentCmd(t, "http://127.0.0.1:1", "setup", "cluster", "kind-dev", "--out", out, "--pr", "--dry-run", "-o", "json", "--jq", ".pull_request")
+	text, err := runInstrumentCmd(t, "http://127.0.0.1:1", "setup", "cluster", "kind-dev", "-n", "shop", "--out", out, "--pr", "--dry-run", "-o", "json", "--jq", ".pull_request")
 	if err != nil {
 		t.Fatalf("%v\n%s", err, text)
 	}
@@ -485,14 +485,14 @@ func TestSetupClusterPR(t *testing.T) {
 		t.Fatalf("pull_request = %s (%v)", text, err)
 	}
 
-	text, err = runInstrumentCmd(t, "http://127.0.0.1:1", "setup", "cluster", "kind-dev", "--out", out, "--pr", "--dry-run", "-o", "table")
+	text, err = runInstrumentCmd(t, "http://127.0.0.1:1", "setup", "cluster", "kind-dev", "-n", "shop", "--out", out, "--pr", "--dry-run", "-o", "table")
 	if err != nil || !strings.Contains(text, `Pull request on acme/gitops, branch bronto/instrument-cluster-kind-dev → the default branch: "Send cluster telemetry`) ||
 		!strings.Contains(text, "clusters/dev/bronto/obi-values.yaml") || !strings.Contains(text, "OBI DaemonSet (namespace shop)") {
 		t.Errorf("plan text: %v\n%s", err, text)
 	}
 
 	// No token anywhere: a usage error before anything changes.
-	if _, err := runInstrumentCmd(t, "http://127.0.0.1:1", "setup", "cluster", "kind-dev", "--out", out, "--pr", "--yes", "--no-wait", "--existing", "amend"); codeOf(err) != "usage_missing_github_token" {
+	if _, err := runInstrumentCmd(t, "http://127.0.0.1:1", "setup", "cluster", "kind-dev", "-n", "shop", "--out", out, "--pr", "--yes", "--no-wait", "--existing", "amend"); codeOf(err) != "usage_missing_github_token" {
 		t.Fatalf("err = %v", err)
 	}
 	if ghCalls == 0 || len(fake.Calls) != 0 {
@@ -501,7 +501,7 @@ func TestSetupClusterPR(t *testing.T) {
 
 	t.Setenv("GH_TOKEN", fake.Token)
 	for i := 0; i < 2; i++ {
-		if o, err := runInstrumentCmd(t, "http://127.0.0.1:1", "setup", "cluster", "kind-dev", "--out", out, "--pr", "--yes", "--no-wait", "--existing", "amend"); err != nil {
+		if o, err := runInstrumentCmd(t, "http://127.0.0.1:1", "setup", "cluster", "kind-dev", "-n", "shop", "--out", out, "--pr", "--yes", "--no-wait", "--existing", "amend"); err != nil {
 			t.Fatalf("run %d: %v\n%s", i, err, o)
 		}
 	}
@@ -519,11 +519,11 @@ func TestSetupClusterPR(t *testing.T) {
 	if _, err := runInstrumentCmd(t, "http://127.0.0.1:1", "setup", "cluster", "--pr", "acme/gitops", "--dry-run"); codeOf(err) != "usage_invalid_args" {
 		t.Errorf("--pr owner/repo: %v", err)
 	}
-	text, err = runInstrumentCmd(t, "http://127.0.0.1:1", "setup", "cluster", "kind-dev", "--out", t.TempDir(), "--pr=acme/other", "--dry-run", "-o", "json", "--jq", ".pull_request.files[0]")
+	text, err = runInstrumentCmd(t, "http://127.0.0.1:1", "setup", "cluster", "kind-dev", "-n", "shop", "--out", t.TempDir(), "--pr=acme/other", "--dry-run", "-o", "json", "--jq", ".pull_request.files[0]")
 	if err != nil || text != "\"bronto/obi-values.yaml\"\n" {
 		t.Errorf("--pr=owner/repo outside a clone: %q %v", text, err)
 	}
-	if _, err := runInstrumentCmd(t, "http://127.0.0.1:1", "setup", "cluster", "kind-dev", "--out", t.TempDir(), "--pr", "--dry-run"); codeOf(err) != "usage_invalid_flags" {
+	if _, err := runInstrumentCmd(t, "http://127.0.0.1:1", "setup", "cluster", "kind-dev", "-n", "shop", "--out", t.TempDir(), "--pr", "--dry-run"); codeOf(err) != "usage_invalid_flags" {
 		t.Errorf("--pr outside a clone: %v", err)
 	}
 }

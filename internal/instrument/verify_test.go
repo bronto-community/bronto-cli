@@ -284,8 +284,9 @@ func TestHealthExitCodes(t *testing.T) {
 	}
 }
 
-// Several services: one search for all of them, and a required check per
-// service, so one silent service makes the report need attention.
+// Several services: one search for all of them, and a check per service.
+// With --expect genai for all of them, each check is required, so one
+// silent service makes the report need attention.
 func TestRunChecksSeveralServices(t *testing.T) {
 	q := &fakeQuerier{rows: []map[string]any{
 		chatRow("a", "m", 1, 1, 1),
@@ -307,6 +308,32 @@ func TestRunChecksSeveralServices(t *testing.T) {
 	}
 	if q.spans != 1 || !strings.HasPrefix(q.wheres[0], "(Resource:service.name = 'a' OR ") {
 		t.Errorf("wheres = %q", q.wheres)
+	}
+}
+
+// A service that isn't expected to call an LLM and sent nothing is
+// information, not a failure: the report passes on the GenAI service's
+// chat span. A silent GenAI service fails it.
+func TestRunChecksQuietServiceIsInformation(t *testing.T) {
+	check := func(rows []map[string]any) Report {
+		t.Helper()
+		r, err := RunChecks(context.Background(), &fakeQuerier{rows: rows}, CheckRequest{Services: []string{"agent", "web", "migrate"}, GenAIServices: []string{"agent"}, Expect: []string{"traces", "genai"}}, "since 10:00")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	r := check([]map[string]any{chatRow("agent", "m", 1, 1, 1)})
+	for _, c := range r.Checks {
+		if c.Check == "service:web" && (c.OK || c.Required || c.Detail != "no spans yet") {
+			t.Errorf("web: %+v", c)
+		}
+	}
+	if r.Status != Healthy {
+		t.Errorf("agent's chat span passes: %+v", r)
+	}
+	if r := check([]map[string]any{{"Resource:service.name": "web", "Span:name": "GET /"}}); r.Status != NeedsAttention {
+		t.Errorf("no chat span from agent: %+v", r)
 	}
 }
 

@@ -141,7 +141,7 @@
       "id": "04-verify",
       "kind": "verify",
       "tier": "full",
-      "summary": "Wait for the service's GenAI spans in Bronto",
+      "summary": "Wait for the service's spans in Bronto, GenAI spans included",
       "command": "bronto setup verify --service app-pydantic --expect genai",
       "automated": true
     }
@@ -151,6 +151,9 @@
     "command": "bronto setup verify --service app-pydantic --expect genai",
     "service": "app-pydantic",
     "services": [
+      "app-pydantic"
+    ],
+    "genai_services": [
       "app-pydantic"
     ],
     "expect": [
