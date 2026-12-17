@@ -123,6 +123,13 @@
             ]
           },
           {
+            "name": "example-otel-util-genai",
+            "version": "1.3b0",
+            "role": "layer",
+            "pre_release": true,
+            "transitive": true
+          },
+          {
             "name": "widgetchain-fake-provider",
             "version": "2.0.0",
             "role": "app",

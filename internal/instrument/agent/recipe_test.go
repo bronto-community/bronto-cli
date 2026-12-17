@@ -133,6 +133,7 @@ func TestPromptRecipeWithoutSetupFile(t *testing.T) {
 	for _, want := range []string{
 		"Layer L3 (Contrib layer (synthetic)), runs in the process, 100%",
 		"- `example-otel-instrumentation-widgetchain[genai]==0.1b2` (pre-release)\n",
+		"- `example-otel-util-genai==1.3b0` (pre-release) (a dependency of the others; pin it anyway, the measurement used this version)\n",
 		"The measured application also had `widgetchain-fake-provider==2.0.0`",
 		"- `WIDGET_OTEL_CONTENT=none`: Content switch",
 		"No set-up file: The launcher sets everything up",

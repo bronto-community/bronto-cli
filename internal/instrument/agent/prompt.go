@@ -199,6 +199,9 @@ func writeRecipe(b *strings.Builder, sr stepRecipe, capture bool) {
 		if p.PreRelease {
 			pin += " (pre-release)"
 		}
+		if p.Transitive {
+			pin += " (a dependency of the others; pin it anyway, the measurement used this version)"
+		}
 		if p.Role == canitrace.PackageApp {
 			app = append(app, pin)
 		} else {

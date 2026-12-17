@@ -166,6 +166,10 @@ type InstallPackage struct {
 	Role       string   `json:"role"`
 	PreRelease bool     `json:"pre_release"`
 	Extras     []string `json:"extras"`
+	// Transitive marks a package the measured lock held but the recipe
+	// didn't declare (role layer). It's pinned like any other, so an
+	// unpinned resolve can't pick a version that wasn't measured.
+	Transitive bool `json:"transitive"`
 }
 
 // Pin is the package as a requirement in its ecosystem: name==version
