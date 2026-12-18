@@ -569,6 +569,15 @@ bronto metrics query --select duration_ms --agg max -d prod/checkout-service
 bronto metrics query --input queries.json --since 7d
 ```
 
+All three query commands (`metrics query`, `metrics definitions query`, `widgets query`)
+take `--per-bucket`. It prints one row per time bucket (series, group, timestamp, value)
+instead of one per series, in every format, so you can chart or diff the buckets:
+
+```sh
+bronto metrics query --select 'count(*)' -d .traces/checkout-service --since 7d --slices 7 \
+  --per-bucket -o csv
+```
+
 From definition to dashboard:
 
 ```sh
