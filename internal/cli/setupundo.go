@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/bronto-community/bronto-cli/internal/clierr"
@@ -31,9 +32,11 @@ type undoStep struct {
 	// --force (or a yes on a terminal).
 	Changed bool   `json:"changed,omitempty"`
 	Note    string `json:"note,omitempty"`
-	// run does it; done updates the manifest after it worked.
-	run  func(ctx context.Context) error
-	done func(m *setupManifest)
+	// run does it; done updates the manifest after it worked, failed
+	// after it didn't (what a rerun needs to retry it).
+	run    func(ctx context.Context) error
+	done   func(m *setupManifest)
+	failed func(m *setupManifest)
 }
 
 // undoPlan is what --undo shows (JSON with -o json).
@@ -109,6 +112,9 @@ func runUndo(cmd *cobra.Command, f instrumentFlags, t instrument.Target) error {
 		if err := s.run(ctx); err != nil {
 			failed = append(failed, s.What+": "+err.Error())
 			app.Notef("✗ %s %s: %v\n", s.Action, s.What, err)
+			if s.failed != nil {
+				s.failed(&left)
+			}
 			continue
 		}
 		app.Notef("✓ %s %s\n", s.Action, s.What)
@@ -130,7 +136,7 @@ func runUndo(cmd *cobra.Command, f instrumentFlags, t instrument.Target) error {
 // finishUndo writes back what is left of the manifest (nothing: the entry
 // goes), and forgets the target as the last setup.
 func finishUndo(kind instrument.TargetKind, target string, left *setupManifest) error {
-	empty := left == nil || len(left.Files) == 0 && len(left.Resources) == 0 && len(left.Keys) == 0 && left.Branch == nil
+	empty := left == nil || len(left.Files) == 0 && len(left.Resources) == 0 && len(left.Keys) == 0 && left.Branch == nil && len(left.Stop) == 0
 	if err := updateManifest(kind, target, func(m *setupManifest) bool {
 		if !empty {
 			*m = *left
@@ -206,30 +212,85 @@ func undoSteps(ctx context.Context, cmd *cobra.Command, m setupManifest) []undoS
 }
 
 // composeStopStep stops and removes the containers of the services setup
-// added, while the compose file still lists them.
+// added: with docker compose while the compose file still lists them, else
+// (compose can't read the file, or an earlier --undo restored it before it
+// could stop them) by the labels compose put on them. When both fail, the
+// record keeps the services, so a rerun of --undo retries.
 func composeStopStep(m setupManifest) []undoStep {
-	src, err := os.ReadFile(m.Target) // #nosec G304 -- the recorded compose file
-	if err != nil {
-		return nil
+	src, _ := os.ReadFile(m.Target) // #nosec G304 -- the recorded compose file
+	listed := instrument.ComposeMarkedServices(src)
+	svcs := append([]string{}, listed...)
+	for _, s := range m.Stop {
+		if !slices.Contains(svcs, s) {
+			svcs = append(svcs, s)
+		}
 	}
-	svcs := instrument.ComposeMarkedServices(src)
 	if len(svcs) == 0 {
 		return nil
 	}
 	dir := filepath.Dir(m.Target)
-	argv := append(append(composeArgs(m.Target), "rm", "-s", "-f"), svcs...)
+	project := composeProjectLabel(m.Target, src)
 	return []undoStep{{Action: "stop", What: "containers " + strings.Join(svcs, ", "), Note: "if they run",
 		run: func(ctx context.Context) error {
-			// The compose file needs the key to parse; any value does for rm.
-			var env []string
-			if !ingestKeyAvailable(dir) {
-				env = []string{instrument.IngestKeyEnv + "=unused"}
+			rest := svcs
+			var composeErr error
+			if len(listed) > 0 {
+				argv := append(append(composeArgs(m.Target), "rm", "-s", "-f"), listed...)
+				// The compose file needs the key to parse; any value does for rm.
+				var env []string
+				if !ingestKeyAvailable(dir) {
+					env = []string{instrument.IngestKeyEnv + "=unused"}
+				}
+				out, err := instrumentExec(ctx, instrument.Cmd{Argv: argv, Env: env, Dir: dir})
+				if err == nil {
+					rest = slices.DeleteFunc(slices.Clone(svcs), func(s string) bool { return slices.Contains(listed, s) })
+				} else {
+					composeErr = errors.New(lastLines(err.Error(), out))
+				}
 			}
-			if out, err := instrumentExec(ctx, instrument.Cmd{Argv: argv, Env: env, Dir: dir}); err != nil {
-				return errors.New(lastLines(err.Error(), out))
+			if len(rest) == 0 {
+				return nil
+			}
+			if err := removeComposeContainers(ctx, project, rest); err != nil {
+				if composeErr != nil {
+					return fmt.Errorf("%w; by label: %w", composeErr, err)
+				}
+				return err
 			}
 			return nil
-		}}}
+		},
+		done:   func(sm *setupManifest) { sm.Stop = nil },
+		failed: func(sm *setupManifest) { sm.Stop = svcs },
+	}}
+}
+
+// removeComposeContainers removes the containers of the compose project's
+// services svcs, found by the labels docker compose sets, without reading
+// the compose file. None is fine: nothing to stop.
+func removeComposeContainers(ctx context.Context, project string, svcs []string) error {
+	if project == "" {
+		return errors.New("no compose project name to find the containers by")
+	}
+	argv := []string{"docker", "ps", "-a", "--filter", "label=com.docker.compose.project=" + project,
+		"--format", `{{.ID}} {{.Label "com.docker.compose.service"}}`}
+	out, err := instrumentExec(ctx, instrument.Cmd{Argv: argv})
+	if err != nil {
+		return errors.New(lastLines(err.Error(), out))
+	}
+	var ids []string
+	for _, line := range strings.Split(string(out), "\n") {
+		id, svc, ok := strings.Cut(strings.TrimSpace(line), " ")
+		if ok && slices.Contains(svcs, svc) {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	if out, err := instrumentExec(ctx, instrument.Cmd{Argv: append([]string{"docker", "rm", "-f"}, ids...)}); err != nil {
+		return errors.New(lastLines(err.Error(), out))
+	}
+	return nil
 }
 
 // composeArgs is "docker compose" for a compose file, as setup ran it.

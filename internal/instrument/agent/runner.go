@@ -355,16 +355,18 @@ func toolDetail(raw json.RawMessage) string {
 
 // AgentEnv is the agent's environment: no Bronto credentials, and no
 // OpenTelemetry settings, so the agent's own smoke runs export nowhere.
+// Python doesn't write bytecode: the pinned smoke script reaches the app's
+// code through symlinks, so a __pycache__ would land in the user's tree.
 func AgentEnv(environ []string) []string {
-	out := make([]string, 0, len(environ))
+	out := make([]string, 0, len(environ)+1)
 	for _, kv := range environ {
 		name, _, _ := strings.Cut(kv, "=")
-		if strings.HasPrefix(name, "BRONTO_") || strings.HasPrefix(name, "OTEL_") {
+		if strings.HasPrefix(name, "BRONTO_") || strings.HasPrefix(name, "OTEL_") || name == "PYTHONDONTWRITEBYTECODE" {
 			continue
 		}
 		out = append(out, kv)
 	}
-	return out
+	return append(out, "PYTHONDONTWRITEBYTECODE=1")
 }
 
 // claudeWaitDelay is how long RunClaude waits for output to close after
@@ -462,6 +464,52 @@ func Snapshot(dir string) (map[string]string, error) {
 		return nil
 	})
 	return snap, err
+}
+
+// PyCacheDirs are the __pycache__ directories under dir (outside VCS,
+// virtualenv and dependency directories), relative and slash-separated.
+func PyCacheDirs(dir string) (map[string]bool, error) {
+	found := map[string]bool{}
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() {
+			return nil
+		}
+		switch d.Name() {
+		case ".git", ".venv", "venv", "node_modules":
+			return filepath.SkipDir
+		case "__pycache__":
+			rel, _ := filepath.Rel(dir, path)
+			found[filepath.ToSlash(rel)] = true
+			return filepath.SkipDir
+		}
+		return nil
+	})
+	return found, err
+}
+
+// RemoveNewPyCacheDirs removes the __pycache__ directories under dir that
+// weren't there before (a PyCacheDirs result), so bytecode a run wrote
+// into the user's tree doesn't stay behind. It returns the ones removed.
+func RemoveNewPyCacheDirs(dir string, before map[string]bool) ([]string, error) {
+	now, err := PyCacheDirs(dir)
+	if err != nil {
+		return nil, err
+	}
+	var removed []string
+	for rel := range now {
+		if before[rel] {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(dir, filepath.FromSlash(rel))); err != nil {
+			return removed, err
+		}
+		removed = append(removed, rel)
+	}
+	sort.Strings(removed)
+	return removed, nil
 }
 
 // Names are a snapshot's files, sorted.

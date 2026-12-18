@@ -112,7 +112,7 @@ bronto setup compose --undo
 bronto setup cluster kind-dev --undo --dry-run
 ```
 
-`--undo` removes exactly what setup added to that target, as this machine recorded it in `last-setup.json`: it stops the containers or uninstalls the Helm releases, deletes the files it created, restores the files it changed (`replace` included), takes out the lines it added to `.env` and `.gitignore`, deletes its branch, secret and namespace, and revokes only the keys it created. It shows the steps and asks first (`--yes` in scripts). When something changed since setup, it stops unless you pass `--force`.
+`--undo` removes exactly what setup added to that target, as this machine recorded it in `last-setup.json`: it stops the containers or uninstalls the Helm releases, deletes the files it created, restores the files it changed (`replace` included), takes out the lines it added to `.env` and `.gitignore`, deletes its branch, secret and namespace, and revokes only the keys it created. It shows the steps and asks first (`--yes` in scripts). When something changed since setup, it stops unless you pass `--force`. When a step fails (Docker isn't running, say), the rest still runs and the record keeps what is left, so running `--undo` again retries only that.
 
 ## Open a pull request (cluster)
 

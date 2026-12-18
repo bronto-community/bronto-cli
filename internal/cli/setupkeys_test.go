@@ -257,6 +257,100 @@ func TestSetupComposeUndoChangedFile(t *testing.T) {
 	}
 }
 
+// --undo after an apply that left a compose file docker compose can't read:
+// the stop step finds setup's containers by their compose labels instead.
+// When docker can't do that either, the files are still restored, the
+// record keeps the services to stop, and a rerun of --undo stops them,
+// though the restored file no longer lists them.
+func TestSetupComposeUndoStopRetries(t *testing.T) {
+	gitExec(t)
+	t.Setenv(instrument.IngestKeyEnv, "k")
+	t.Setenv("BRONTO_CONFIG_DIR", t.TempDir())
+	compose := composeCopy(t)
+	orig := readFile(t, compose)
+	project := composeProjectLabel(compose, []byte(orig))
+	apply := func() {
+		t.Helper()
+		if _, notes, err := setupRun(t, "http://127.0.0.1:1", "", false, "setup", "compose", compose, "--yes", "--tier", "baseline", "--no-up", "--key-from-env"); err != nil {
+			t.Fatalf("%v\n%s", err, notes)
+		}
+	}
+	// docker: compose always fails (the file is invalid); plain docker
+	// fails while daemonDown, else lists ps.
+	daemonDown, ps := false, ""
+	var runs []string
+	old := instrumentExec
+	t.Cleanup(func() { instrumentExec = old })
+	instrumentExec = func(ctx context.Context, c instrument.Cmd) ([]byte, error) {
+		if c.Argv[0] == "git" {
+			return runCmd(ctx, c)
+		}
+		line := strings.Join(c.Argv, " ")
+		runs = append(runs, line)
+		switch {
+		case len(c.Argv) > 1 && c.Argv[1] == "compose":
+			return []byte("service bronto-obi-seed depends on undefined service seed"), errors.New("exit status 15")
+		case daemonDown:
+			return []byte("Cannot connect to the Docker daemon"), errors.New("exit status 1")
+		case c.Argv[1] == "ps":
+			return []byte(ps), nil
+		}
+		return nil, nil
+	}
+	undo := func() error {
+		t.Helper()
+		_, _, err := setupRun(t, "http://127.0.0.1:1", "", false, "setup", "compose", compose, "--undo", "--yes")
+		return err
+	}
+
+	// Compose can't read the file and no container of setup's exists
+	// (its up failed): undone in one go.
+	apply()
+	if err := undo(); err != nil {
+		t.Fatalf("undo: %v\nruns %v", err, runs)
+	}
+	wantPS := "docker ps -a --filter label=com.docker.compose.project=" + project
+	if len(runs) != 2 || !strings.Contains(runs[0], "docker compose") || !strings.HasPrefix(runs[1], wantPS) {
+		t.Errorf("runs = %v", runs)
+	}
+	if readFile(t, compose) != orig {
+		t.Error("compose file not restored")
+	}
+	if man, _ := readManifest(instrument.KindCompose, compose); man != nil {
+		t.Errorf("record left: %+v", man)
+	}
+
+	// Docker is down too: files restored, exit instrument_undo_failed, the
+	// record keeps the services; the rerun stops them by label.
+	apply()
+	daemonDown, runs = true, nil
+	if err := undo(); codeOf(err) != "instrument_undo_failed" {
+		t.Fatalf("undo: %v", err)
+	}
+	if readFile(t, compose) != orig {
+		t.Error("compose file not restored")
+	}
+	man, _ := readManifest(instrument.KindCompose, compose)
+	if man == nil || !slices.Equal(man.Stop, []string{"bronto-collector", "bronto-obi-agent", "bronto-obi-api", "bronto-obi-redis"}) || len(man.Files) != 0 {
+		t.Fatalf("record = %+v", man)
+	}
+	out, _, err := setupRun(t, "http://127.0.0.1:1", "", false, "setup", "compose", compose, "--undo", "--dry-run")
+	if err != nil || !strings.Contains(out, "stop") || !strings.Contains(out, "bronto-collector") {
+		t.Fatalf("rerun dry run: %v\n%s", err, out)
+	}
+	daemonDown, runs = false, nil
+	ps = "c1 bronto-collector\nc2 api\nc3 bronto-obi-api\n"
+	if err := undo(); err != nil {
+		t.Fatalf("rerun: %v\nruns %v", err, runs)
+	}
+	if len(runs) != 2 || !strings.HasPrefix(runs[0], wantPS) || runs[1] != "docker rm -f c1 c3" {
+		t.Errorf("runs = %v", runs)
+	}
+	if man, _ := readManifest(instrument.KindCompose, compose); man != nil {
+		t.Errorf("record left: %+v", man)
+	}
+}
+
 // Something already there: a foreign OBI stops --yes; amend keeps it (no
 // OBI of Bronto's next to it); replace takes it out, and --undo brings it
 // back.
@@ -538,5 +632,24 @@ func TestManifestPathSeparators(t *testing.T) {
 	m.putFile(manifestFile{Path: p, Action: "created"})
 	if len(m.Files) != 1 {
 		t.Errorf("duplicate entries: %+v", m.Files)
+	}
+}
+
+// The compose project label is the name as docker compose normalizes it,
+// not as a key name: unsafe characters go rather than turn into "-".
+func TestComposeProjectLabel(t *testing.T) {
+	t.Setenv("COMPOSE_PROJECT_NAME", "")
+	for _, c := range []struct{ file, src, want string }{
+		{"/x/My App/compose.yaml", "services: {}\n", "myapp"},
+		{"/x/voting-app/compose.yaml", "services: {}\n", "voting-app"},
+		{"/x/y/compose.yaml", "name: _Shop.Front\nservices: {}\n", "shopfront"},
+	} {
+		if got := composeProjectLabel(c.file, []byte(c.src)); got != c.want {
+			t.Errorf("composeProjectLabel(%q) = %q, want %q", c.file, got, c.want)
+		}
+	}
+	t.Setenv("COMPOSE_PROJECT_NAME", "Stack_1")
+	if got := composeProjectLabel("/x/y/compose.yaml", nil); got != "stack_1" {
+		t.Errorf("with COMPOSE_PROJECT_NAME: %q", got)
 	}
 }

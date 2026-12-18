@@ -276,6 +276,10 @@ func runAppAgent(cmd *cobra.Command, app *App, ui setupUI, f instrumentFlags, p 
 	if err != nil {
 		return err
 	}
+	pyCache, err := agent.PyCacheDirs(dir)
+	if err != nil {
+		return err
+	}
 	ui.AgentStart(dir, fmt.Sprintf("\nRunning Claude Code (model %s, at most %d turns, $%.2f)...\n", af.model, af.maxTurns, af.maxBudgetUSD))
 	progress := app.Stderr
 	if ui.Animated() { // the live view shows the agent's calls and edits instead
@@ -286,6 +290,12 @@ func runAppAgent(cmd *cobra.Command, app *App, ui setupUI, f instrumentFlags, p 
 		Bare: bare, OnEvent: ui.AgentEvent, Commands: in.Commands, WebDomains: in.WebDomains, WebFetchGuard: guard,
 	}, prompt, progress, ui.Output())
 	unpin() // only the agent runs the pinned copy
+	// The agent's environment keeps Python from writing bytecode, but a
+	// smoke script may turn that back on; what it wrote reaching the app
+	// through the pinned copy's symlinks doesn't stay in the tree.
+	if _, err := agent.RemoveNewPyCacheDirs(dir, pyCache); err != nil {
+		app.Notef("! couldn't remove the Python bytecode the agent's runs left: %v\n", err)
+	}
 	sum.Agent = res
 	if err != nil {
 		ui.Fail("Claude Code failed")

@@ -22,7 +22,7 @@ Why (canitrace `pydantic-ai-python`, researched 2026-12-08): the framework instr
    opentelemetry-exporter-otlp-proto-http==1.45.3
    ```
    Keep the app's own `pydantic-ai` pin.
-2. Add `telemetry.py` (see the reference): `Resource.create()`, `TracerProvider` + `BatchSpanProcessor(OTLPSpanExporter())`, `LoggerProvider` + `BatchLogRecordProcessor(OTLPLogExporter())` + `LoggingHandler` (from `opentelemetry.sdk._logs` in SDK 1.45) on the root logger, then
+2. Add `telemetry.py` (see the reference): `Resource.create()`, `TracerProvider` + `BatchSpanProcessor(OTLPSpanExporter())`, `LoggerProvider` + `BatchLogRecordProcessor(OTLPLogExporter())` + `LoggingHandler` (from `opentelemetry.sdk._logs` in SDK 1.45; if the project already pins SDK 1.46 or later, take it from `opentelemetry-instrumentation-logging` as the export rules say) on the root logger, then
    `Agent.instrument_all(InstrumentationSettings(tracer_provider=tracer_provider, include_content=False))`. Return a `shutdown()` that shuts both providers down.
 3. Entry point: `telemetry.setup()` before running any agent, `shutdown()` at exit.
 4. Document env vars in `.env.example`.

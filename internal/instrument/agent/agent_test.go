@@ -226,9 +226,46 @@ not json
 }
 
 func TestAgentEnv(t *testing.T) {
-	got := AgentEnv([]string{"PATH=/bin", "BRONTO_API_KEY=k", "BRONTO_INGEST_KEY=i", "BRONTO_IT_MGMT_KEY=m", "OTEL_EXPORTER_OTLP_ENDPOINT=x", "ANTHROPIC_API_KEY=a", "HOME=/h"})
-	if want := []string{"PATH=/bin", "ANTHROPIC_API_KEY=a", "HOME=/h"}; !slices.Equal(got, want) {
+	got := AgentEnv([]string{"PATH=/bin", "BRONTO_API_KEY=k", "BRONTO_INGEST_KEY=i", "BRONTO_IT_MGMT_KEY=m", "OTEL_EXPORTER_OTLP_ENDPOINT=x", "ANTHROPIC_API_KEY=a", "HOME=/h", "PYTHONDONTWRITEBYTECODE="})
+	if want := []string{"PATH=/bin", "ANTHROPIC_API_KEY=a", "HOME=/h", "PYTHONDONTWRITEBYTECODE=1"}; !slices.Equal(got, want) {
 		t.Errorf("AgentEnv = %v, want %v", got, want)
+	}
+}
+
+// Bytecode a run wrote into the tree goes; a __pycache__ that was there
+// before stays, and so do the ones in a virtualenv.
+func TestRemoveNewPyCacheDirs(t *testing.T) {
+	dir := t.TempDir()
+	write := func(rel string) {
+		t.Helper()
+		p := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("old/__pycache__/a.cpython-313.pyc")
+	before, err := PyCacheDirs(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write("app/__pycache__/telemetry.cpython-313.pyc")
+	write("__pycache__/main.cpython-313.pyc")
+	write(".venv/lib/__pycache__/x.pyc")
+	write("old/__pycache__/b.cpython-313.pyc")
+	removed, err := RemoveNewPyCacheDirs(dir, before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"__pycache__", "app/__pycache__"}; !slices.Equal(removed, want) {
+		t.Errorf("removed %v, want %v", removed, want)
+	}
+	for rel, want := range map[string]bool{"app/__pycache__": false, "__pycache__": false, "old/__pycache__/b.cpython-313.pyc": true, ".venv/lib/__pycache__/x.pyc": true, "app": true} {
+		if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(rel))); (err == nil) != want {
+			t.Errorf("%s exists = %v, want %v", rel, err == nil, want)
+		}
 	}
 }
 

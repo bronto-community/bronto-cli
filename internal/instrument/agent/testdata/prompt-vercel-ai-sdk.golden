@@ -170,7 +170,9 @@ Put these in the app's existing configuration mechanism (`.env.example`, compose
 
 Bridge the language's standard logging into OTel logs so each log line carries the trace and span ids of the active span:
 
-- Python: a `LoggingHandler` on the root logger, with `LoggerProvider` + `OTLPLogExporter` + `BatchLogRecordProcessor`.
+- Python: a `LoggingHandler` on the root logger, with `LoggerProvider` + `OTLPLogExporter` + `BatchLogRecordProcessor`. Its import depends on the `opentelemetry-sdk` version the project pins (or you add):
+  - SDK 1.46 and later: `LoggingHandler` is no longer in the SDK (`from opentelemetry.sdk._logs import LoggingHandler` fails). Add `opentelemetry-instrumentation-logging` at the release that matches the SDK (it pins the same `opentelemetry-semantic-conventions`: SDK 1.46.1 with 0.67b1, 1.46.2 with 0.67b2) and use `from opentelemetry.instrumentation.logging.handler import LoggingHandler`. Import `LoggerProvider` from `opentelemetry.sdk.logs` and `BatchLogRecordProcessor` from `opentelemetry.sdk.logs.export` (the `_logs` modules are deprecated aliases).
+  - SDK 1.45 and earlier: `from opentelemetry.sdk._logs import LoggerProvider, LoggingHandler` and `from opentelemetry.sdk._logs.export import BatchLogRecordProcessor`.
 - Node: no console bridge exists. Emit through the OTel Logs API (`logs.getLogger(...).emit(...)` from `@opentelemetry/api`), or use a logger with an OTel transport (pino, winston) if the app already uses one.
 - Go: a contrib log bridge for the app's logger (`otelslog` for `log/slog`, `otelzap`, `otellogrus`) on a `LoggerProvider` with the `otlploghttp` exporter.
 - Java: the Java agent bridges Logback and Log4j itself; with the SDK, add the OpenTelemetry appender for the app's logging library.

@@ -35,6 +35,10 @@ type setupManifest struct {
 	Resources []manifestResource `json:"resources,omitempty"`
 	Keys      []manifestKey      `json:"keys,omitempty"`
 	Branch    *manifestBranch    `json:"branch,omitempty"`
+	// Stop are the compose services setup added whose containers an
+	// --undo couldn't stop: the next --undo stops them by their labels,
+	// since the restored compose file no longer lists them.
+	Stop []string `json:"stop,omitempty"`
 }
 
 // manifestFile is a file setup created or changed.

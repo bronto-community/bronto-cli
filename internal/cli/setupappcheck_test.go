@@ -96,6 +96,47 @@ func TestSetupAppAgentBaseGo(t *testing.T) {
 	}
 }
 
+// Bytecode the agent's runs wrote into the tree (the pinned smoke script
+// reaches the app through symlinks) is removed before the summary and the
+// commit; the agent runs with PYTHONDONTWRITEBYTECODE=1.
+func TestSetupAppAgentRemovesNewPyCache(t *testing.T) {
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("go isn't on PATH")
+	}
+	fakeDocker(t)
+	t.Setenv(instrument.IngestKeyEnv, "")
+	t.Setenv(animationOptOutEnv, "1")
+	dir := goApp(t)
+	kept := filepath.Join(dir, "tools", "__pycache__", "old.pyc")
+	if err := os.MkdirAll(filepath.Dir(kept), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(kept, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := runAgent
+	t.Cleanup(func() { runAgent = old })
+	runAgent = func(_ context.Context, o agent.ClaudeOptions, _ string, _, _ io.Writer) (agent.Result, error) {
+		if err := os.WriteFile(filepath.Join(o.Dir, "main.go"), []byte("package main\n\n// telemetry\nfunc main() {}\n"), 0o600); err != nil {
+			return agent.Result{}, err
+		}
+		pyc := filepath.Join(o.Dir, "app", "__pycache__", "telemetry.cpython-313.pyc")
+		if err := os.MkdirAll(filepath.Dir(pyc), 0o750); err != nil {
+			return agent.Result{}, err
+		}
+		return agent.Result{Subtype: "success", Turns: 1}, os.WriteFile(pyc, []byte("bytecode"), 0o600)
+	}
+	if out, notes, err := setupRun(t, "http://127.0.0.1:1", "", true, "setup", "app", dir, "--agent", "claude", "--yes"); err != nil {
+		t.Fatalf("%v\n%s\n%s", err, out, notes)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "app", "__pycache__")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the agent's __pycache__ is still in the tree (stat: %v)", err)
+	}
+	if _, err := os.Stat(kept); err != nil {
+		t.Errorf("a __pycache__ from before the agent went: %v", err)
+	}
+}
+
 // A build that fails after the agent's edits fails setup (exit 1,
 // check_failed); the JSON summary says which check.
 func TestSetupAppAgentBaseCheckFails(t *testing.T) {

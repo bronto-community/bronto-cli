@@ -202,7 +202,8 @@ machine's setup record lists for the target (see Last-setup record), after
 showing the steps (`-o json`: `kind`, `target`, `steps[]` with `action`,
 `what`, `changed`, `note`) and confirming (`--yes`, or a terminal; `--dry-run`
 only shows them). In order: compose stops and removes the containers of the
-services it added (`docker compose rm -s -f`); cluster runs `helm uninstall` for
+services it added (`docker compose rm -s -f`, or by their compose labels with
+`docker ps`/`docker rm -f` when compose can't read the file); cluster runs `helm uninstall` for
 the releases it installed; files it created are deleted, files it changed get their
 earlier content back (the compose file without setup's services, foreign OBI
 removed by `replace` included), lines it added to `.env` and `.gitignore` are
@@ -216,8 +217,9 @@ Something changed since setup (a file's hash, the `.env` value) stops it: a
 terminal asks, otherwise `config_changed` (exit 2); `--force` goes ahead (the
 compose file then keeps the user's changes and loses only setup's services).
 A branch with commits of the user's is never deleted. When a step fails, the
-rest still runs, the record keeps what is left, and the error is
-`instrument_undo_failed`; rerunning `--undo` retries the rest.
+rest still runs, the record keeps what is left (containers it couldn't stop
+included, though the restored compose file no longer lists them), and the error
+is `instrument_undo_failed`; rerunning `--undo` retries the rest.
 
 ### Waiting for the first data
 
@@ -260,8 +262,9 @@ content under `<config dir>/bronto/setup-backups/`, `deleted`, or `line` with
 `line` or `var` and `value_sha256`; `sha256` of the content after setup),
 `resources[]` (`kind`: `helm-release`, `secret`, `namespace`; `name`,
 `namespace`, `context`), `keys[]` (`id`, `name`, `created_at`, `expires_at`,
-`secret_sha256`, `stored`) and `branch` (`repo`, `name`, `commit`, `base`,
-`checked_out`). Never a secret.
+`secret_sha256`, `stored`), `branch` (`repo`, `name`, `commit`, `base`,
+`checked_out`) and `stop[]` (compose services whose containers an `--undo`
+couldn't stop, for the next one). Never a secret.
 
 ## canitrace recipes
 

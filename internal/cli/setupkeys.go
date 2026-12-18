@@ -70,22 +70,40 @@ func keyNamePart(s string) string {
 }
 
 // composeProject is the compose project's name, as docker compose picks
-// it: COMPOSE_PROJECT_NAME, the file's top-level name, or the directory.
+// it (COMPOSE_PROJECT_NAME, the file's top-level name, or the directory),
+// as part of a key name.
 func composeProject(file string, src []byte) string {
+	return keyNamePart(composeProjectRaw(file, src))
+}
+
+// composeProjectLabel is the compose project's name as docker compose
+// normalizes it, the value of its com.docker.compose.project label:
+// lowercase, only a-z, 0-9, "_" and "-", not starting with "_" or "-".
+func composeProjectLabel(file string, src []byte) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(composeProjectRaw(file, src)) {
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '_' || r == '-' {
+			b.WriteRune(r)
+		}
+	}
+	return strings.TrimLeft(b.String(), "_-")
+}
+
+func composeProjectRaw(file string, src []byte) string {
 	if v := os.Getenv("COMPOSE_PROJECT_NAME"); v != "" {
-		return keyNamePart(v)
+		return v
 	}
 	var top struct {
 		Name string `yaml:"name"`
 	}
 	if yaml.Unmarshal(src, &top) == nil && top.Name != "" && !strings.Contains(top.Name, "$") {
-		return keyNamePart(top.Name)
+		return top.Name
 	}
 	abs, err := filepath.Abs(file)
 	if err != nil {
 		abs = file
 	}
-	return keyNamePart(filepath.Base(filepath.Dir(abs)))
+	return filepath.Base(filepath.Dir(abs))
 }
 
 // clusterContext is the kube context a cluster target means: the one given,
