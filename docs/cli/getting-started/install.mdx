@@ -1,7 +1,7 @@
 ---
 title: "Install the bronto CLI"
 sidebarTitle: "Install"
-description: "Install the bronto CLI on macOS, Linux, or Windows with Homebrew, Scoop, aqua, mise, the install script, go install, Docker, or a release archive."
+description: "Install the bronto CLI on macOS, Linux, or Windows with Homebrew, Scoop, winget, aqua, mise, the install script, go install, Docker, or a release archive."
 icon: "download"
 ---
 
@@ -39,6 +39,21 @@ scoop install bronto-community/bronto
 
 The release workflow updates the bucket's manifest on every stable release, for both
 amd64 and arm64. Update with `scoop update bronto`.
+
+</Tab>
+<Tab title="winget">
+
+On Windows, install with the Windows Package Manager:
+
+```powershell
+winget install --id Bronto.CLI --exact
+```
+
+The release workflow opens a pull request to
+[microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs) on every stable release,
+for both amd64 and arm64. A version appears in winget once Microsoft has reviewed and
+merged that pull request, which can take a day or two; until then, use Scoop or a release
+archive. Update with `winget upgrade --id Bronto.CLI`.
 
 </Tab>
 <Tab title="aqua">
