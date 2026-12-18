@@ -17,7 +17,9 @@
 # DOCS_TARGET=live records against a real Bronto account instead — the CI
 # test environment (BRONTO_IT_MGMT_KEY, optional BRONTO_IT_INGEST_KEY,
 # BRONTO_IT_REGION, default eu). It writes videos and posters only; the
-# goldens stay mock-based. Live limitations:
+# goldens stay mock-based. It fails when a settled screen shows an
+# "Error: " line its mock golden doesn't have. DOCS_LIVE_TEXT_DIR, when
+# set, receives each tape's settled screens as text. Live limitations:
 #   - The account has none of the mock world's data, so record.sh first
 #     sends the fixture log events (re-timestamped to the last 30 minutes)
 #     into the same collection/dataset names (prod/checkout-service, ...).
@@ -43,7 +45,7 @@ args=()
 for a in "$@"; do
   case "$a" in
     --check) check=1 ;;
-    -h|--help) sed -n '2,32p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,34p' "$0"; exit 0 ;;
     *) args+=("$a") ;;
   esac
 done
@@ -176,7 +178,31 @@ for name in "${args[@]}"; do
   echo "record.sh: rendering $name ($target)" >&2
   (cd "$work/render" && vhs -q "$name.tape") || { echo "record.sh: vhs failed for $name" >&2; exit 1; }
   if [ -n "$sender_pid" ]; then kill "$sender_pid" 2>/dev/null || true; sender_pid=""; fi
-  "$work/bin/tapegolden" <"$work/render/$name.txt" >"$work/render/$name.golden.txt"
+  if ! "$work/bin/tapegolden" <"$work/render/$name.txt" >"$work/render/$name.golden.txt"; then
+    # Keep every frame so the run shows what the screen looked like.
+    if [ -n "${DOCS_LIVE_TEXT_DIR:-}" ]; then
+      mkdir -p "$DOCS_LIVE_TEXT_DIR"
+      cp "$work/render/$name.txt" "$DOCS_LIVE_TEXT_DIR/$name.frames.txt"
+    fi
+    exit 1
+  fi
+
+  if [ "$target" = live ]; then
+    if [ -n "${DOCS_LIVE_TEXT_DIR:-}" ]; then
+      mkdir -p "$DOCS_LIVE_TEXT_DIR"
+      cp "$work/render/$name.golden.txt" "$DOCS_LIVE_TEXT_DIR/$name.txt"
+    fi
+    # A live screen may differ from the mock golden, but an error the mock
+    # doesn't show (scripting's ambiguous-dataset error is on purpose) means
+    # the recording shows a failure.
+    unexpected=$(grep '^Error: ' "$work/render/$name.golden.txt" |
+      grep -Fxv -f <(grep '^Error: ' "$golden_dir/$name.txt" 2>/dev/null || true) || true)
+    if [ -n "$unexpected" ]; then
+      echo "record.sh: $name shows errors the mock golden doesn't:" >&2
+      printf '  %s\n' "$unexpected" >&2
+      fail=1
+    fi
+  fi
 
   if [ "$check" = 1 ]; then
     if [ ! -f "$golden_dir/$name.txt" ]; then

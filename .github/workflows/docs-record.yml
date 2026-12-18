@@ -105,7 +105,18 @@ jobs:
           # Ubuntu 24.04 blocks the unprivileged user namespaces Chrome's
           # sandbox needs; the headless browser only renders our own tapes.
           VHS_NO_SANDBOX: "true"
+          DOCS_LIVE_TEXT_DIR: ${{ runner.temp }}/tape-text
         run: make docs-tapes-live TAPES="$TAPES"
+
+      # The settled screens as text, to read what the videos show
+      # without watching them; uploaded on failure too.
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: docs-tapes-text
+          path: ${{ runner.temp }}/tape-text
+          if-no-files-found: warn
+          retention-days: 7
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
