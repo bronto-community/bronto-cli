@@ -16,7 +16,8 @@ repos:
   hooks:
   # api/openapi.yaml is vendored: fixers must not reformat it, or every
   # re-vendor churns whitespace and invalidates api/vendored.sha256.
+  # The setupui goldens pin the CLI's output byte for byte, trailing spaces included.
   - id: end-of-file-fixer
-    exclude: ^api/openapi\.yaml$
+    exclude: ^(api/openapi\.yaml|internal/cli/testdata/setupui/.*)$
   - id: trailing-whitespace
-    exclude: ^api/openapi\.yaml$
+    exclude: ^(api/openapi\.yaml|internal/cli/testdata/setupui/.*)$

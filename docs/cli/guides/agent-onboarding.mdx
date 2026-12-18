@@ -95,6 +95,18 @@ BRONTO_MCP_URL=http://localhost:8080/mcp bronto mcp add codex --name bronto-loca
 
 The URL must be `https`, or `http` for `localhost`, with no query string. Project config can't set it.
 
+## Instrument an application, a compose stack or a cluster
+
+`bronto setup <agent>` connects a coding agent. To make your own application, compose stack or Kubernetes cluster send its traces, metrics and logs to Bronto (LLM, tool and agent calls included), use `bronto setup app`, `bronto setup compose` or `bronto setup cluster` (preview), then `bronto setup verify`:
+
+```sh
+bronto setup compose --dry-run     # show the plan, change nothing
+bronto setup compose               # add OBI and a collector, start the stack, wait for the first data
+bronto setup verify                # check what the last setup instrumented
+```
+
+[Instrument applications](/cli/guides/instrument-applications) covers the tiers, choosing namespaces in a cluster, AI workloads, the ingestion key, telemetry that is already there (`--existing`), `--undo`, pull requests for clusters (`--pr`) and troubleshooting.
+
 ## Troubleshooting
 
 **Codex sends nothing from its conversations, even after a restart.** Codex 0.173 runs conversations in a background app-server daemon that keeps running when you close Codex, and the daemon reads its telemetry settings only when it starts. Typical signs:

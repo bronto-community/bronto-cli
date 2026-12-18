@@ -1,0 +1,167 @@
+name: Setup instrument e2e
+
+# End-to-end checks for `bronto setup compose` and `bronto setup cluster`: OBI (eBPF)
+# instruments the uninstrumented samples, and setup's --wait must see each one's first
+# GenAI spans in the test org. Jobs: e2e (compose, examples/instrument/compose/ci-e2e.sh),
+# cluster (kind, examples/instrument/cluster/ci-e2e.sh) and pr (`setup cluster --pr`
+# against a throwaway GitHub repository, examples/instrument/cluster/pr-e2e.sh; off until
+# the repository variable SETUP_E2E_PR_REPO names that repository as owner/repo), and
+# agent-replay (`bronto setup app --agent claude` with a real Claude Code CLI replaying a
+# recorded agent run from the mock LLM: zero model tokens, no Anthropic key;
+# examples/instrument/agent-replay/ci-replay.sh).
+on:
+  pull_request:
+    paths:
+      - 'internal/instrument/**'
+      - 'internal/cli/setup*.go'
+      - 'examples/instrument/**'
+      - '.github/workflows/setup-instrument-e2e.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+        # tls: the mock LLM serves HTTPS, so OBI reads the calls through the apps' TLS
+        # libraries (OpenSSL for Python, Node's TLS) as it must for the real providers.
+        tls: [false, true]
+    name: e2e (${{ matrix.os }}${{ matrix.tls && ', tls' || '' }})
+    runs-on: ${{ matrix.os }}
+    environment: bronto-it
+    timeout-minutes: 30
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      # The script prints kernel/BTF/Docker diagnostics first, checks the collector's
+      # local trace export (no credentials) and, when the secrets exist, has
+      # `bronto setup compose` wait for the GenAI spans in the test org. Secrets only
+      # reach this step.
+      - name: Run compose e2e
+        env:
+          BRONTO_IT_MGMT_KEY: ${{ secrets.BRONTO_IT_MGMT_KEY }}
+          BRONTO_IT_INGEST_KEY: ${{ secrets.BRONTO_IT_INGEST_KEY }}
+          BRONTO_IT_ORG_ID: ${{ vars.BRONTO_IT_ORG_ID }}
+          BRONTO_IT_REGION: ${{ vars.BRONTO_IT_REGION || 'eu' }}
+          MOCK_TLS: ${{ matrix.tls && '1' || '' }}
+        run: examples/instrument/compose/ci-e2e.sh
+
+  cluster:
+    runs-on: ubuntu-latest
+    environment: bronto-it
+    timeout-minutes: 30
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      # Creates a kind cluster with its own kubeconfig, deploys the samples, mock LLM and
+      # a traffic loop, runs `bronto setup cluster --apply --yes` (with --wait 3m when the
+      # secrets exist), checks the collector's own trace output, and deletes the cluster.
+      - name: Run cluster e2e
+        env:
+          BRONTO_IT_MGMT_KEY: ${{ secrets.BRONTO_IT_MGMT_KEY }}
+          BRONTO_IT_INGEST_KEY: ${{ secrets.BRONTO_IT_INGEST_KEY }}
+          BRONTO_IT_ORG_ID: ${{ vars.BRONTO_IT_ORG_ID }}
+          BRONTO_IT_REGION: ${{ vars.BRONTO_IT_REGION || 'eu' }}
+        run: examples/instrument/cluster/ci-e2e.sh
+
+  pr:
+    # Off until the repository variable SETUP_E2E_PR_REPO names a throwaway
+    # repository as owner/repo (e.g. bronto-community-bot/setup-e2e-target) and the
+    # secret SETUP_E2E_PR_TOKEN holds a fine-grained token for that repository only
+    # (Contents and Pull requests: read and write). Never point it at a real repository.
+    # Pull requests from forks get no secrets, so they skip it.
+    if: >-
+      vars.SETUP_E2E_PR_REPO != '' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      # Opens the pull request, reruns to check it is updated rather than duplicated,
+      # then closes it and deletes the branch.
+      - name: Run --pr e2e
+        env:
+          GH_TOKEN: ${{ secrets.SETUP_E2E_PR_TOKEN }}
+          PR_REPO: ${{ vars.SETUP_E2E_PR_REPO }}
+        run: examples/instrument/cluster/pr-e2e.sh "$PR_REPO"
+
+  agent-replay:
+    # Needs the test org's secrets, which pull requests from forks don't get.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # negative: an edit outside the target must be denied (instrument_agent_failed).
+          - {os: ubuntu-latest, sample: py-pydantic-ai, extra: negative}
+          - {os: ubuntu-latest, sample: py-langgraph, extra: ''}
+          - {os: ubuntu-latest, sample: ts-vercel-ai-sdk, extra: ''}
+          # On macOS /tmp is a symlink to /private/tmp: the agent's edit rules must still match.
+          - {os: macos-latest, sample: py-pydantic-ai, extra: ''}
+    name: agent-replay (${{ matrix.sample }}, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    environment: bronto-it
+    timeout-minutes: 20
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      # Pinned by examples/instrument/agent-replay/claude-code/package-lock.json: the replay scripts
+      # depend on Claude Code's tools and request shapes; bump it together with a replay run
+      # (and a new recording if its tools change).
+      - name: Install Claude Code and uv
+        run: |
+          npm ci --no-audit --no-fund --prefix examples/instrument/agent-replay/claude-code
+          echo "$PWD/examples/instrument/agent-replay/claude-code/node_modules/.bin" >> "$GITHUB_PATH"
+          pipx install uv==0.13.15
+          node --version
+      # Claude Code gets a dummy ANTHROPIC_API_KEY and talks only to the mock; the test org's
+      # keys reach only this step, and setup passes none of them to the agent.
+      - name: Run agent replay
+        env:
+          BRONTO_IT_MGMT_KEY: ${{ secrets.BRONTO_IT_MGMT_KEY }}
+          BRONTO_IT_INGEST_KEY: ${{ secrets.BRONTO_IT_INGEST_KEY }}
+          BRONTO_IT_ORG_ID: ${{ vars.BRONTO_IT_ORG_ID }}
+          BRONTO_IT_REGION: ${{ vars.BRONTO_IT_REGION || 'eu' }}
+          SAMPLE: ${{ matrix.sample }}
+          EXTRA: ${{ matrix.extra }}
+        run: |
+          args=("$SAMPLE")
+          [[ -z "$EXTRA" ]] || args+=("$EXTRA")
+          examples/instrument/agent-replay/ci-replay.sh "${args[@]}"

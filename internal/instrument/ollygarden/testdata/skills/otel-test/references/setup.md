@@ -1,0 +1,3 @@
+# Setup
+
+Synthetic reference text.

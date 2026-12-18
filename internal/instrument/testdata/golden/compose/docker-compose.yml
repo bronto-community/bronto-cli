@@ -1,0 +1,70 @@
+# A small stack: an agent built from local code, an API that calls OpenAI, and redis.
+services:
+  agent:
+    build:
+      context: ./agent
+    ports:
+      - "8000:8000"
+    environment:
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
+  api:
+    image: ghcr.io/example/api:1.4
+    ports:
+      - "127.0.0.1:8080:9000/tcp"
+    environment:
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - LOG_LEVEL=info
+  redis:
+    image: redis:7
+    expose:
+      - 6379
+
+  bronto-obi-agent: # added by bronto setup compose
+    image: otel/ebpf-instrument:v1.0.0
+    # Shares this service's PID and network namespaces: OBI sees only its processes,
+    # needs no Docker socket, and reaches bronto-collector over the service's network.
+    pid: service:agent
+    network_mode: service:agent
+    # eBPF needs privileges. Where the kernel allows it, privileged: false with
+    # cap_add: [SYS_ADMIN] (or OBI's finer-grained capabilities) works too.
+    privileged: true
+    volumes:
+      - ./bronto/obi.yaml:/etc/obi/obi.yaml:ro
+    environment:
+      OTEL_EBPF_CONFIG_PATH: /etc/obi/obi.yaml
+      OTEL_SERVICE_NAME: agent
+      OTEL_EBPF_OPEN_PORT: "8000"
+    depends_on:
+      - agent
+      - bronto-collector
+    restart: unless-stopped
+
+  bronto-obi-api: # added by bronto setup compose
+    image: otel/ebpf-instrument:v1.0.0
+    # Shares this service's PID and network namespaces: OBI sees only its processes,
+    # needs no Docker socket, and reaches bronto-collector over the service's network.
+    pid: service:api
+    network_mode: service:api
+    # eBPF needs privileges. Where the kernel allows it, privileged: false with
+    # cap_add: [SYS_ADMIN] (or OBI's finer-grained capabilities) works too.
+    privileged: true
+    volumes:
+      - ./bronto/obi.yaml:/etc/obi/obi.yaml:ro
+    environment:
+      OTEL_EBPF_CONFIG_PATH: /etc/obi/obi.yaml
+      OTEL_SERVICE_NAME: api
+      OTEL_EBPF_OPEN_PORT: "9000"
+    depends_on:
+      - api
+      - bronto-collector
+    restart: unless-stopped
+
+  bronto-collector: # added by bronto setup compose
+    image: otel/opentelemetry-collector-contrib:0.166.0
+    command:
+      - --config=/etc/otelcol-contrib/config.yaml
+    volumes:
+      - ./bronto/collector.yaml:/etc/otelcol-contrib/config.yaml:ro
+    environment:
+      BRONTO_INGEST_KEY: ${BRONTO_INGEST_KEY:?set BRONTO_INGEST_KEY (shell or .env) to a Bronto ingestion key}
+    restart: unless-stopped

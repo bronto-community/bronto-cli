@@ -2,12 +2,15 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/bronto-community/bronto-cli/internal/clierr"
+	"github.com/bronto-community/bronto-cli/internal/instrument/ollygarden"
 	"github.com/bronto-community/bronto-cli/internal/secrets"
 	"github.com/zalando/go-keyring"
 )
@@ -17,6 +20,12 @@ func TestMain(m *testing.M) {
 	// Individual tests that need a specific lookup stub it themselves
 	// (with save/restore), composing cleanly with this default.
 	secretLookup = func(string) (string, bool, error) { return "", false, secrets.ErrNotFound }
+	// setup app --agent downloads OpenTelemetry skills: never in tests.
+	fetchSkill = func(_ context.Context, name string) (ollygarden.Skill, error) {
+		dir := filepath.Join(string(filepath.Separator)+"skills", name)
+		entry := filepath.Join(dir, "SKILL.md")
+		return ollygarden.Skill{Name: name, Dir: dir, Entry: entry, Files: []string{entry}}, nil
+	}
 	// Commands that call the secrets package directly (auth logout, for
 	// one) bypass secretLookup, so the keyring itself is mocked too: run
 	// alone, a test of such a command would otherwise read and delete

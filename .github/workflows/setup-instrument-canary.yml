@@ -1,0 +1,40 @@
+name: Setup instrument canary (real provider)
+
+# MANUAL ONLY. Runs the compose e2e once with the LangGraph sample talking to the real OpenAI
+# API over HTTPS, to prove OBI recognises a real provider's calls (real TLS, real response
+# headers, real host name), which the mock-based setup-instrument-e2e.yml can't. It spends
+# real money: one run is about a dozen calls of a few hundred tokens on gpt-4.1-nano, well
+# under one cent. It never runs on a schedule or on pull requests, because the secret must not
+# reach untrusted code. Needs the OPENAI_API_KEY secret in the `bronto-it` environment; use a
+# key with a low spending limit.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  canary:
+    runs-on: ubuntu-latest
+    environment: bronto-it
+    timeout-minutes: 20
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Run compose e2e against OpenAI
+        env:
+          REAL_PROVIDER: openai
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          BRONTO_IT_MGMT_KEY: ${{ secrets.BRONTO_IT_MGMT_KEY }}
+          BRONTO_IT_INGEST_KEY: ${{ secrets.BRONTO_IT_INGEST_KEY }}
+          BRONTO_IT_ORG_ID: ${{ vars.BRONTO_IT_ORG_ID }}
+          BRONTO_IT_REGION: ${{ vars.BRONTO_IT_REGION || 'eu' }}
+        run: examples/instrument/compose/ci-e2e.sh
