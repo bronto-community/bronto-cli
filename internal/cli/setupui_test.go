@@ -673,11 +673,12 @@ func TestAnimUILiveRegionFitsTheScreen(t *testing.T) {
 func TestAnimUIPanicLeavesNoLockAndShowsCursor(t *testing.T) {
 	u, term, clk := testAnimUI(100)
 	clk.ticks = make(chan time.Time, 1)
+	// Set the live region up by hand: setLive would also start its own
+	// ticker goroutine, which could take the tick below and panic outside
+	// this test's recover.
 	u.mu.Lock()
-	u.setLive(term, func(time.Time, int) []string { return []string{"x"} })
-	u.mu.Unlock()
-	u.mu.Lock()
-	u.live = func(time.Time, int) []string { panic("boom") }
+	u.live, u.liveW = func(time.Time, int) []string { panic("boom") }, term
+	u.hidden = true
 	u.mu.Unlock()
 	quit := make(chan struct{})
 	clk.ticks <- clk.Now()
