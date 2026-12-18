@@ -1,4 +1,4 @@
-> bronto datasets list
+> bronto datasets list --collection prod,staging
 COLLECTION  DATASET           LAST_ACTIVITY  LOG_ID
 prod        checkout-service  2m ago         0b7c6f2e-1d4a-4c8e-9a51-3f2d8e6b7a10
 prod        payments-api      2m ago         5e2a9c41-7b3d-4f6a-8c20-9d1e4b5f6a21

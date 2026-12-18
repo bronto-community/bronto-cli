@@ -1198,3 +1198,35 @@ func TestResourcesDeleteCascadeQuiet(t *testing.T) {
 		t.Fatalf("--quiet delete wrote to stderr: %q", stderr)
 	}
 }
+
+func TestDatasetsListCollectionFilter(t *testing.T) {
+	const logs = `{"logs":[
+		{"log_id":"l1","collection":"prod","dataset":"api"},
+		{"log_id":"l2","collection":"staging","dataset":"api"},
+		{"log_id":"l3","collection":".traces","dataset":"api"}]}`
+	handler := func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(logs)) }
+	for _, tc := range []struct {
+		name string
+		args []string
+		want []string
+	}{
+		{"single", []string{"--collection", "prod"}, []string{"l1"}},
+		{"comma", []string{"--collection", "prod,.traces"}, []string{"l1", "l3"}},
+		{"repeated", []string{"--collection", "prod", "--collection", "staging"}, []string{"l1", "l2"}},
+		{"none match", []string{"--collection", "nope"}, nil},
+		{"no flag", nil, []string{"l1", "l2", "l3"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := append([]string{"datasets", "list", "-o", "json"}, tc.args...)
+			out, _, err := runResource(t, handler, "", args...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, id := range []string{"l1", "l2", "l3"} {
+				if got, want := strings.Contains(out, id), slices.Contains(tc.want, id); got != want {
+					t.Errorf("%s in output = %v, want %v\n%s", id, got, want, out)
+				}
+			}
+		})
+	}
+}

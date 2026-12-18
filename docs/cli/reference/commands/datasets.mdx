@@ -125,12 +125,19 @@ List datasets
 bronto datasets list [flags]
 ```
 
+#### Flags
+
+| Flag | Short | Type | Default | Description |
+| --- | --- | --- | --- | --- |
+| `--collection` |  | strings |  | only list items in this collection (comma-separated or repeated) |
+
 Also accepts the [global flags](/cli/reference/commands/global-flags).
 
 #### Examples
 
 ```sh
 bronto datasets list
+bronto datasets list --collection prod
 ```
 
 ## bronto datasets monitors

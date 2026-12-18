@@ -4,7 +4,7 @@ Output quickstart.txt
 Source settings.tape
 Require bronto
 
-Type "bronto datasets list"
+Type "bronto datasets list --collection prod,staging"
 Sleep 300ms
 Enter
 Wait
