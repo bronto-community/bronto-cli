@@ -27,7 +27,12 @@ func TestTelemetry_OTLPExportContinuesTraceparent(t *testing.T) {
 	r.ExtraEnv = []string{
 		"OTEL_EXPORTER_OTLP_ENDPOINT=https://ingestion." + r.Region + ".bronto.io",
 		"OTEL_EXPORTER_OTLP_HEADERS=x-bronto-api-key=" + ingestKey,
-		"OTEL_SERVICE_NAME=bronto-cli-it-" + runID(),
+		// One fixed service name: Bronto makes a .traces dataset per
+		// service, and a name per run left one dataset behind for every
+		// CI and nightly run (485 by 2026-12-18). The trace is found by its
+		// random trace id; the run id goes in a resource attribute.
+		"OTEL_SERVICE_NAME=bronto-cli-it",
+		"OTEL_RESOURCE_ATTRIBUTES=bronto_cli_it.run_id=" + runID(),
 		"OTEL_LOG_LEVEL=debug", // surface export failures on stderr
 		"TRACEPARENT=00-" + traceID + "-" + parentID + "-01",
 	}
