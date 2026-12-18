@@ -74,8 +74,7 @@
             "name": "openai",
             "category": "llm-client",
             "language": "python",
-            "evidence": "agent/requirements.txt",
-            "playbook": "openai-python"
+            "evidence": "agent/requirements.txt"
           }
         ]
       },

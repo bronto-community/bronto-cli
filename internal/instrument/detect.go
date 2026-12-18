@@ -18,6 +18,8 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/bronto-community/bronto-cli/internal/instrument/playbooks"
 )
 
 // knownPackage maps a dependency name, per ecosystem, to what it means.
@@ -31,20 +33,22 @@ type knownPackage struct {
 // playbook just leaves the field empty for the agent to handle.
 var (
 	pythonPackages = map[string]knownPackage{
-		"pydantic-ai":       {"pydantic-ai", "agent-framework", "pydantic-ai"},
-		"pydantic-ai-slim":  {"pydantic-ai", "agent-framework", "pydantic-ai"},
-		"langgraph":         {"langgraph", "agent-framework", "langgraph"},
-		"langchain":         {"langchain", "agent-framework", "langchain"},
-		"langchain-core":    {"langchain", "agent-framework", "langchain"},
-		"openai-agents":     {"openai-agents", "agent-framework", "openai-agents"},
-		"crewai":            {"crewai", "agent-framework", "crewai"},
-		"llama-index":       {"llama-index", "agent-framework", "llama-index"},
-		"llama-index-core":  {"llama-index", "agent-framework", "llama-index"},
-		"google-adk":        {"google-adk", "agent-framework", "google-adk"},
-		"strands-agents":    {"strands-agents", "agent-framework", "strands-agents"},
-		"openai":            {"openai", "llm-client", "openai-python"},
-		"anthropic":         {"anthropic", "llm-client", "anthropic-python"},
-		"google-genai":      {"google-genai", "llm-client", ""},
+		"pydantic-ai":      {"pydantic-ai", "agent-framework", "pydantic-ai"},
+		"pydantic-ai-slim": {"pydantic-ai", "agent-framework", "pydantic-ai"},
+		"langgraph":        {"langgraph", "agent-framework", "langgraph"},
+		"langchain":        {"langchain", "agent-framework", "langchain"},
+		"langchain-core":   {"langchain", "agent-framework", "langchain"},
+		"openai-agents":    {"openai-agents", "agent-framework", "openai-agents"},
+		"crewai":           {"crewai", "agent-framework", "crewai"},
+		"llama-index":      {"llama-index", "agent-framework", "llama-index"},
+		"llama-index-core": {"llama-index", "agent-framework", "llama-index"},
+		"google-adk":       {"google-adk", "agent-framework", "google-adk"},
+		"strands-agents":   {"strands-agents", "agent-framework", "strands-agents"},
+		"openai":           {"openai", "llm-client", "openai-python"},
+		"anthropic":        {"anthropic", "llm-client", "anthropic-python"},
+		"google-genai":     {"google-genai", "llm-client", ""},
+		// The AWS SDK: an LLM client only where the code calls Amazon
+		// Bedrock (see requireBedrockInCode); S3, SQS and the rest aren't.
 		"boto3":             {"boto3", "llm-client", ""},
 		"litellm":           {"litellm", "llm-client", ""},
 		"opentelemetry-sdk": {"opentelemetry-sdk", "otel", ""},
@@ -140,7 +144,7 @@ func detectApp(t Target, include []string) (Detection, error) {
 	// genai marks a manifest that names an agent framework or LLM client:
 	// that is the app's code even where the walk sees no source.
 	genai := func(m *langManifest, p knownPackage) {
-		if m != nil && (p.category == "agent-framework" || p.category == "llm-client") {
+		if m != nil && (p.category == "agent-framework" || p.category == "llm-client") && p.name != "boto3" {
 			m.genai = true
 		}
 	}
@@ -153,7 +157,12 @@ func detectApp(t Target, include []string) (Detection, error) {
 			return
 		}
 		seen[key] = len(d.Components)
-		d.Components = append(d.Components, Component{Name: p.name, Category: p.category, Language: lang, Evidence: evidence, Playbook: p.playbook, Packages: []string{dep}})
+		// Only playbooks that exist: the agent reads them by name.
+		pb := p.playbook
+		if pb != "" && !playbookExists(pb) {
+			pb = ""
+		}
+		d.Components = append(d.Components, Component{Name: p.name, Category: p.category, Language: lang, Evidence: evidence, Playbook: pb, Packages: []string{dep}})
 	}
 	walked := map[string]bool{}
 	visit := func(start string) error {
@@ -236,6 +245,7 @@ func detectApp(t Target, include []string) (Detection, error) {
 		}
 	}
 	d.Components, d.Notes = requireOTelInCode(root, sources, d.Components, d.Notes)
+	d.Components, d.Notes = requireBedrockInCode(root, sources, d.Components, d.Notes)
 	for _, l := range manifestLanguages(manifests, codeDirs) {
 		langs[l] = true
 	}
@@ -441,6 +451,37 @@ func requireOTelInCode(root string, sources []string, cs []Component, notes []st
 	return out, notes
 }
 
+// playbookExists: an embedded playbook has this name.
+func playbookExists(name string) bool {
+	_, err := playbooks.Get(name)
+	return err == nil
+}
+
+// bedrockCode is Python code that calls Amazon Bedrock through boto3: a
+// bedrock-runtime client or its model calls.
+var bedrockCode = regexp.MustCompile(`['"]bedrock(?:-agent)?-runtime['"]|\.(?:converse|converse_stream|invoke_model|invoke_model_with_response_stream)\(`)
+
+// requireBedrockInCode keeps boto3 as an LLM client only when Python code
+// calls Amazon Bedrock with it: most apps use the AWS SDK for S3, SQS or
+// DynamoDB, which is no GenAI.
+func requireBedrockInCode(root string, sources []string, cs []Component, notes []string) ([]Component, []string) {
+	i := slices.IndexFunc(cs, func(c Component) bool { return c.Name == "boto3" && c.Category == "llm-client" })
+	if i < 0 {
+		return cs, notes
+	}
+	for _, rel := range sources {
+		if codeLanguage(rel) != "python" {
+			continue
+		}
+		if b, err := readHead(filepath.Join(root, filepath.FromSlash(rel))); err == nil && bedrockCode.Match(b) {
+			cs[i].Evidence = rel
+			return cs, notes
+		}
+	}
+	notes = append(notes, "boto3 is a dependency in "+cs[i].Evidence+", but no code calls Amazon Bedrock with it; not treated as an LLM client.")
+	return slices.Delete(cs, i, i+1), notes
+}
+
 func langFamily(lang string) string {
 	if lang == "typescript" || lang == "javascript" {
 		return "node"
@@ -595,6 +636,7 @@ type composeFile struct {
 		NetworkMode   string    `yaml:"network_mode"`
 		Networks      yaml.Node `yaml:"networks"`
 		DependsOn     yaml.Node `yaml:"depends_on"`
+		Profiles      []string  `yaml:"profiles"`
 	} `yaml:"services"`
 }
 
@@ -633,7 +675,7 @@ func (ComposeDetector) Detect(ctx context.Context, t Target) (Detection, error) 
 			continue
 		}
 		svc := Service{Name: n, Image: s.Image, Build: buildContext(s.Build), ContainerName: s.ContainerName,
-			NetworkMode: s.NetworkMode, Networks: networkNames(s.Networks), OneShot: oneShot[n]}
+			NetworkMode: s.NetworkMode, Networks: networkNames(s.Networks), Profiles: s.Profiles, OneShot: oneShot[n]}
 		if svc.OneShot {
 			d.Notes = append(d.Notes, "Service "+n+" runs once (another service waits for it to complete): setup doesn't instrument it or wait for its data.")
 		}

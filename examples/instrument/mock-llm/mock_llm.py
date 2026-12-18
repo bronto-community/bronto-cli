@@ -144,7 +144,9 @@ PROVIDER_HEADERS = {
 # "expect_error": true, and one marked so must error. {{TARGET}} stands for the agent's
 # target directory, read from the request (the bronto prompt's "You are instrumenting the
 # application in <dir>", else Claude Code's "Working directory: <dir>"), so a script works
-# in any directory. Requests that aren't the agent conversation (no Read/Edit tools: titles,
+# in any directory. {{SMOKE}} stands for the pinned copy of the smoke command the agent may run
+# (the prompt's "`<command>` is the app's smoke command"), which lives in a new temporary
+# directory on every run. Requests that aren't the agent conversation (no Read/Edit tools: titles,
 # quota checks and other side calls; /v1/messages/count_tokens) get short canned answers and
 # never consume a step. A request that doesn't fit (no step left, missing or unexpected tool
 # results) gets a 400, which Claude Code doesn't retry, and is listed by GET /_replay/status
@@ -152,7 +154,8 @@ PROVIDER_HEADERS = {
 #
 # --record FILE forwards every request to --upstream (default https://api.anthropic.com) with
 # the caller's own headers and writes the agent conversation's responses to FILE in the
-# replay format (text and tool_use blocks only; the target path becomes {{TARGET}}). Request
+# replay format (text and tool_use blocks only; the target path becomes {{TARGET}}, the pinned
+# smoke command {{SMOKE}}). Request
 # headers, auth included, are never logged or stored.
 
 TARGET = "{{TARGET}}"
@@ -160,6 +163,8 @@ TARGET_PATTERNS = [
     re.compile(r"You are instrumenting the application in (\S+) \(your current directory\)"),
     re.compile(r"Working directory: (\S+)"),
 ]
+SMOKE = "{{SMOKE}}"
+SMOKE_PATTERN = re.compile(r"- `([^`]+)` is the app's smoke command `")
 AGENT_TOOLS = {"Read", "Edit"}  # the agent conversation declares these; side calls don't
 
 
@@ -184,6 +189,16 @@ def find_target(body):
             m = pat.search(t)
             if m:
                 return m.group(1).rstrip(".,")
+    return None
+
+
+def find_smoke(body):
+    texts = [text_of(m.get("content")) for m in body.get("messages", []) if m.get("role") == "user"]
+    texts.append(text_of(body.get("system")))
+    for t in texts:
+        m = SMOKE_PATTERN.search(t)
+        if m:
+            return m.group(1)
     return None
 
 
@@ -267,6 +282,10 @@ class Replay:
         target = find_target(body)
         if target is None:
             return None, self.fail("can't find the target directory in the request")
+        smoke = find_smoke(body)
+        if smoke is None and SMOKE in json.dumps(self.steps):
+            return None, self.fail("the script runs {{SMOKE}}, but the request offers no pinned smoke command")
+        fill = lambda obj: substitute(substitute(obj, TARGET, target), SMOKE, smoke or SMOKE)  # noqa: E731
         if step > 0:
             prev = [b for b in self.steps[step - 1]["content"] if b.get("type") == "tool_use"]
             want = {self.tool_id(step - 1, j): b for j, b in enumerate(prev)}
@@ -276,7 +295,7 @@ class Replay:
             results = {b.get("tool_use_id"): b for b in blocks(tail, "tool_result")}
             for tid, call in want.items():
                 r = results.get(tid)
-                what = f"step {step} {call['name']} {json.dumps(substitute(call.get('input'), TARGET, target))[:160]}"
+                what = f"step {step} {call['name']} {json.dumps(fill(call.get('input')))[:160]}"
                 if r is None:
                     return None, self.fail(f"{what}: no tool result")
                 is_err, expect = bool(r.get("is_error")), bool(call.get("expect_error"))
@@ -284,7 +303,7 @@ class Replay:
                     state = "failed" if is_err else "succeeded, but the script expects an error"
                     return None, self.fail(f"{what} {state}: {text_of(r.get('content'))[:400]}")
         content, j = [], 0
-        for b in substitute(self.steps[step]["content"], TARGET, target):
+        for b in fill(self.steps[step]["content"]):
             b = {k: v for k, v in b.items() if k != "expect_error"}
             if b.get("type") == "tool_use":
                 b["id"] = self.tool_id(step, j)
@@ -366,6 +385,9 @@ class Recorder:
                 content.append({"type": "text", "text": b["text"]})
             elif b.get("type") == "tool_use":
                 content.append({"type": "tool_use", "name": b["name"], "input": b.get("input", {})})
+        smoke = find_smoke(body)
+        if smoke:
+            content = substitute(content, smoke, SMOKE)
         content = substitute(content, target, TARGET)
         with self.lock:
             # This request carries the results of the previous step's tool calls: mark the

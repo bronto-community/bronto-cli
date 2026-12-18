@@ -59,6 +59,10 @@ type Baseline struct {
 	// Remove are compose services to take out of the file (a foreign OBI,
 	// with --existing replace).
 	Remove []string
+	// CollectorNetworks are the compose networks the collector joins, so
+	// every service that sends to it (and its OBI sidecar) can reach it by
+	// name. Empty: the default network only.
+	CollectorNetworks []string
 }
 
 // OBISidecar is one OBI container next to a compose service, sharing its
@@ -73,6 +77,9 @@ type OBISidecar struct {
 	// (OTEL_EBPF_OPEN_PORT). Without ports OBI instruments every process
 	// in the service's container.
 	Ports []int
+	// Profiles are the service's compose profiles: the sidecar gets the
+	// same ones, so it starts exactly when its service does.
+	Profiles []string
 }
 
 // OBISidecarName is the compose service name of service's OBI sidecar.
@@ -341,13 +348,17 @@ func (b Baseline) composeServices() []composeService {
 		// Set only for a verify run: tags telemetry with the run id.
 		env = append(env, kv{RunIDEnv, "${" + RunIDEnv + ":-}"})
 	}
-	return append(out, composeService{CollectorName, m{
+	col := m{
 		{"image", CollectorImage},
 		{"command", []string{"--config=" + collectorConfig}},
 		{"volumes", []string{"./" + ComposeCollectorCfg + ":" + collectorConfig + ":ro"}},
 		{"environment", env},
-		{"restart", "unless-stopped"},
-	}})
+	}
+	if len(b.CollectorNetworks) > 0 {
+		col = append(col, kv{"networks", note{"On every network a service that sends to it is on, so each OBI sidecar reaches it by name.", b.CollectorNetworks}})
+	}
+	col = append(col, kv{"restart", "unless-stopped"})
+	return append(out, composeService{CollectorName, col})
 }
 
 // sidecarBody is one OBI sidecar: in the service's PID and network
@@ -364,7 +375,7 @@ func (b Baseline) sidecarBody(sc OBISidecar) m {
 		// Every process in the service's container (OBI skips itself).
 		env = append(env, kv{"OTEL_EBPF_AUTO_TARGET_EXE", "*"})
 	}
-	return m{
+	body := m{
 		{"image", OBIImage},
 		{"pid", note{"Shares this service's PID and network namespaces: OBI sees only its processes,\nneeds no Docker socket, and reaches " + CollectorName + " over the service's network.", "service:" + sc.Service}},
 		{"network_mode", "service:" + sc.Service},
@@ -374,6 +385,10 @@ func (b Baseline) sidecarBody(sc OBISidecar) m {
 		{"depends_on", []string{sc.Service, CollectorName}},
 		{"restart", "unless-stopped"},
 	}
+	if len(sc.Profiles) > 0 {
+		body = append(body, kv{"profiles", note{"The profiles of " + sc.Service + ": the sidecar starts only with it.", sc.Profiles}})
+	}
+	return body
 }
 
 // RenderCompose renders the baseline for Docker Compose: composeFile (its

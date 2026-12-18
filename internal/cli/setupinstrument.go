@@ -225,6 +225,8 @@ func newSetupComposeCmd() *cobra.Command {
 			"setup finds an agent framework or LLM client are also checked for GenAI spans. The\n" +
 			"collector and OBI themselves get no sidecar, nor does a one-shot job another service\n" +
 			"waits for (depends_on condition service_completed_successfully, such as a migration).\n" +
+			"A service behind compose profiles gets a sidecar with the same profiles (setup doesn't\n" +
+			"wait for it), and the collector joins every network the instrumented services are on.\n" +
 			"Each sidecar shares its service's PID and\n" +
 			"network namespaces (pid and network_mode service:<name>), finds its process by port, and\n" +
 			"names it after the service; it runs privileged but needs neither the host's PID namespace\n" +

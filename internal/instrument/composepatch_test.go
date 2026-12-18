@@ -2,6 +2,9 @@ package instrument
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -169,5 +172,82 @@ func TestPatchComposeRemovesStaleServices(t *testing.T) {
 	}
 	if strings.Contains(one, "bronto-obi-worker") || !strings.Contains(one, "  worker:\n    image: worker\n") || strings.Count(one, "bronto-obi-app:") != 1 {
 		t.Errorf("a stale sidecar must go, the user's services stay:\n%s", one)
+	}
+}
+
+// A profile-gated service's sidecar carries the same profiles (compose
+// rejects a service that depends on one that isn't active), and setup
+// doesn't wait for it. A service only on custom networks reaches the
+// collector because the collector joins those networks too.
+func TestPlanComposeProfilesAndNetworks(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "compose.yaml")
+	src := `services:
+  vote:
+    image: vote
+    ports: ["80:80"]
+    networks: [front-tier, back-tier]
+  worker:
+    image: worker
+    networks:
+      back-tier: {}
+  seed:
+    image: seed
+    profiles: ["seed"]
+    networks: [front-tier]
+networks:
+  front-tier: {}
+  back-tier: {}
+`
+	if err := os.WriteFile(path, []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d, err := ComposeDetector{}.Detect(context.Background(), Target{Kind: KindCompose, Location: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := DefaultPlanner{}.Plan(context.Background(), d, Options{Endpoint: testEndpoint, Tier: TierBaseline})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cf struct {
+		Services map[string]struct {
+			Profiles []string `yaml:"profiles"`
+			Networks any      `yaml:"networks"`
+		} `yaml:"services"`
+	}
+	if err := yaml.Unmarshal([]byte(p.Files[0].Content), &cf); err != nil {
+		t.Fatal(err)
+	}
+	if got := cf.Services["bronto-obi-seed"].Profiles; !reflect.DeepEqual(got, []string{"seed"}) {
+		t.Errorf("seed's sidecar profiles = %v, want [seed]", got)
+	}
+	if got := cf.Services["bronto-obi-vote"].Profiles; len(got) != 0 {
+		t.Errorf("vote's sidecar has profiles %v", got)
+	}
+	if got := cf.Services[CollectorName].Networks; !reflect.DeepEqual(got, []any{"back-tier", "front-tier"}) {
+		t.Errorf("collector networks = %v, want [back-tier front-tier]", got)
+	}
+	if contains(p.Verify.Services, "seed") || !contains(p.Verify.Services, "vote") || !contains(p.Verify.Services, "worker") {
+		t.Errorf("verify services = %v: want vote and worker, not the profile-gated seed", p.Verify.Services)
+	}
+	for _, w := range p.Warnings {
+		if strings.Contains(w, "default compose network") {
+			t.Errorf("unexpected network warning: %s", w)
+		}
+	}
+
+	// A service on the default network keeps the collector there too.
+	src2 := strings.Replace(src, "  worker:\n    image: worker\n    networks:\n      back-tier: {}\n", "  worker:\n    image: worker\n", 1)
+	if err := os.WriteFile(path, []byte(src2), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d, _ = ComposeDetector{}.Detect(context.Background(), Target{Kind: KindCompose, Location: path})
+	p, _ = DefaultPlanner{}.Plan(context.Background(), d, Options{Endpoint: testEndpoint, Tier: TierBaseline})
+	if err := yaml.Unmarshal([]byte(p.Files[0].Content), &cf); err != nil {
+		t.Fatal(err)
+	}
+	if got := cf.Services[CollectorName].Networks; !reflect.DeepEqual(got, []any{"back-tier", "default", "front-tier"}) {
+		t.Errorf("collector networks = %v, want [back-tier default front-tier]", got)
 	}
 }

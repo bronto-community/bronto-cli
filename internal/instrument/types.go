@@ -96,6 +96,9 @@ type Service struct {
 	// networks (names), when set.
 	NetworkMode string   `json:"network_mode,omitempty"`
 	Networks    []string `json:"networks,omitempty"`
+	// Profiles are a compose service's profiles: it starts only when one
+	// of them is active.
+	Profiles []string `json:"profiles,omitempty"`
 	// OneShot: a compose service another one waits for to complete
 	// (depends_on condition service_completed_successfully): a migration
 	// or seed job, which setup doesn't instrument or wait for.

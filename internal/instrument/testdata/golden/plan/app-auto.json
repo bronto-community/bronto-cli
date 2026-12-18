@@ -67,8 +67,7 @@
         "name": "anthropic",
         "category": "llm-client",
         "language": "python",
-        "evidence": "pyproject.toml",
-        "playbook": "anthropic-python"
+        "evidence": "pyproject.toml"
       }
     ],
     "related": [

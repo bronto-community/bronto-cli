@@ -124,7 +124,11 @@ func verifyCommand(v VerifyExpectations) string {
 }
 
 func appServiceName(d Detection) string {
-	base := filepath.Base(filepath.Clean(d.Target.Location))
+	loc := filepath.Clean(d.Target.Location)
+	if abs, err := filepath.Abs(loc); err == nil && !d.Target.Remote {
+		loc = abs // "." and "" name the current directory
+	}
+	base := filepath.Base(loc)
 	if d.Target.Remote {
 		base = filepath.Base(d.Target.Location)
 	}
@@ -193,7 +197,9 @@ func planApp(p *Plan, d Detection, o Options) error {
 			Kind: StepSetEnv, Tier: TierFull, Service: service, Env: p.Export.Env,
 			Summary: "Export OTLP/HTTP to Bronto where the service runs; the key comes from " + IngestKeyEnv,
 		})
-		p.Verify = expectations([]string{service}, aiOnly(service, agentCode), o.RunID, true)
+		// invoke_agent spans are required only where an agent framework
+		// runs the loop: a plain LLM client's calls are chat spans.
+		p.Verify = expectations([]string{service}, aiOnly(service, agentCode), o.RunID, d.HasCategory("agent-framework"))
 		p.Verify.Service = service
 	case TierBaseline:
 		related := []string{}
@@ -311,7 +317,7 @@ func composeSidecars(d Detection, skip map[string]bool) []OBISidecar {
 	var out []OBISidecar
 	for _, s := range d.Services {
 		if s.Instrumentable() && !s.OneShot && !skip[s.Name] {
-			out = append(out, OBISidecar{Service: s.Name, Ports: s.Ports})
+			out = append(out, OBISidecar{Service: s.Name, Ports: s.Ports, Profiles: s.Profiles})
 		}
 	}
 	return out
@@ -344,6 +350,39 @@ func composeContainers(d Detection) []string {
 			out = append(out, ComposeContainerGlob(s.Name))
 		}
 	}
+	return out
+}
+
+// collectorNetworks are the compose networks the collector joins: every
+// network a sender is on, plus default when a sender (or the shared OBI)
+// is on the default network. Nil when that is the default network alone,
+// where a service without networks is anyway. A service with its own
+// network_mode is left out: it shares another network stack (the plan
+// warns about it).
+func collectorNetworks(d Detection, senders map[string]bool, shared bool) []string {
+	set := map[string]bool{}
+	if shared {
+		set["default"] = true
+	}
+	for _, s := range d.Services {
+		if !senders[s.Name] || s.NetworkMode != "" {
+			continue
+		}
+		if len(s.Networks) == 0 {
+			set["default"] = true
+		}
+		for _, n := range s.Networks {
+			set[n] = true
+		}
+	}
+	if len(set) == 0 || (len(set) == 1 && set["default"]) {
+		return nil
+	}
+	out := make([]string, 0, len(set))
+	for n := range set {
+		out = append(out, n)
+	}
+	sort.Strings(out)
 	return out
 }
 
@@ -438,15 +477,29 @@ func planCompose(p *Plan, d Detection, o Options) error {
 	// The services the CLI waits for after applying: those OBI covers (a
 	// sidecar each, or the shared OBI). With --tier full, also the services
 	// the code changes cover.
+	// A service behind a compose profile starts only when its profile is
+	// active, which a plain docker compose up doesn't do: it gets a
+	// sidecar with the same profiles, but setup doesn't wait for it.
 	picked := composeSidecars(d, skip)
+	profiled := map[string]bool{}
+	for _, s := range d.Services {
+		if len(s.Profiles) > 0 {
+			profiled[s.Name] = true
+		}
+	}
 	watched := make([]string, 0, len(picked))
 	for _, sc := range picked {
-		watched = append(watched, sc.Service)
+		if !profiled[sc.Service] {
+			watched = append(watched, sc.Service)
+		}
 	}
+	nPicked := len(watched)
 	for name := range skip {
-		watched = append(watched, name)
+		if !profiled[name] {
+			watched = append(watched, name)
+		}
 	}
-	sort.Strings(watched[len(picked):])
+	sort.Strings(watched[nPicked:])
 	// --existing amend keeps a foreign OBI (it gets a step to send to the
 	// collector) instead of adding a second one; replace takes it out.
 	foreignOBI := foreignServices(o.Existing, ExistingOBI)
@@ -478,16 +531,30 @@ func planCompose(p *Plan, d Detection, o Options) error {
 		cfgSummary = "OBI configuration (GenAI capture on), shared by the sidecars"
 		for _, sc := range sidecars {
 			for _, s := range d.Services {
-				if s.Name != sc.Service {
-					continue
-				}
-				if s.NetworkMode != "" {
+				if s.Name == sc.Service && s.NetworkMode != "" {
 					p.Warnings = append(p.Warnings, "Service "+s.Name+" uses network_mode "+s.NetworkMode+": its OBI sidecar shares that network and may not reach "+CollectorName+" by name. Use --shared-obi, or put "+s.Name+" on the compose network.")
-				} else if len(s.Networks) > 0 && !contains(s.Networks, "default") {
-					p.Warnings = append(p.Warnings, "Service "+s.Name+" isn't on the default compose network ("+strings.Join(s.Networks, ", ")+"): add those networks to "+CollectorName+", so the OBI sidecar reaches it.")
 				}
 			}
 		}
+	}
+	// Whatever sends to the collector must reach it by name: the sidecars
+	// (in their service's network namespace), the services instrumented in
+	// code, and a kept foreign OBI.
+	senders := map[string]bool{}
+	for _, sc := range b.Sidecars {
+		senders[sc.Service] = true
+	}
+	for name := range skip {
+		senders[name] = true
+	}
+	if o.ExistingMode == ExistingAmend {
+		for _, name := range foreignOBI {
+			senders[name] = true
+		}
+	}
+	b.CollectorNetworks = collectorNetworks(d, senders, b.Shared)
+	if len(b.CollectorNetworks) > 0 {
+		obiSummary += " (on networks " + strings.Join(b.CollectorNetworks, ", ") + ")"
 	}
 	if len(b.Remove) > 0 {
 		obiSummary += "; remove " + strings.Join(b.Remove, ", ") + " (--existing replace)"

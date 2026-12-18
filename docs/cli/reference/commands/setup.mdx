@@ -243,6 +243,8 @@ gRPC, SQL, Redis and Kafka calls, and LLM calls with GenAI capture on: services 
 setup finds an agent framework or LLM client are also checked for GenAI spans. The
 collector and OBI themselves get no sidecar, nor does a one-shot job another service
 waits for (depends\_on condition service\_completed\_successfully, such as a migration).
+A service behind compose profiles gets a sidecar with the same profiles (setup doesn't
+wait for it), and the collector joins every network the instrumented services are on.
 Each sidecar shares its service's PID and
 network namespaces (pid and network\_mode service:&lt;name&gt;), finds its process by port, and
 names it after the service; it runs privileged but needs neither the host's PID namespace

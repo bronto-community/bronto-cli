@@ -8,6 +8,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
+	"path/filepath"
+	"slices"
+	"sort"
 	"strings"
 
 	"github.com/bronto-community/bronto-cli/internal/instrument"
@@ -201,6 +205,29 @@ func writeRunRules(b *strings.Builder, in PromptInput, genai bool) {
 	default:
 		b.WriteString("- After you finish, bronto checks that the app still builds or starts where it can (installing the dependencies first, in a temporary copy), so pin versions that resolve together.\n")
 	}
+	if locks := lockfiles(in.Files); len(locks) > 0 {
+		fmt.Fprintf(b, "- Add dependencies to the manifest only, never by hand to %s: after you finish, bronto updates the lock file for the manifests you changed.\n", codeList(locks))
+	}
+}
+
+// LockFiles are the lock files bronto updates after the agent, by the
+// manifest they lock: the agent can't run the package manager that
+// writes them.
+var LockFiles = map[string]string{"package.json": "package-lock.json", "Gemfile": "Gemfile.lock"}
+
+// lockfiles are the lock files among files (base names, sorted, once).
+func lockfiles(files []string) []string {
+	var out []string
+	for _, f := range files {
+		base := path.Base(filepath.ToSlash(f))
+		for _, lock := range LockFiles {
+			if base == lock && !slices.Contains(out, lock) {
+				out = append(out, lock)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // writeToolsRule lists the agent's tools.

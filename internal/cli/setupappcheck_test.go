@@ -642,3 +642,90 @@ func TestSetupAppAgentPinnedSmoke(t *testing.T) {
 		t.Errorf("pinned copy left behind: %v", err)
 	}
 }
+
+// A smoke run that fails on the code from before the agent too says
+// nothing about the change: not_checked, exit 0, like the check run.
+func TestSetupAppAgentSmokeNotChecked(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses false")
+	}
+	fakeDocker(t)
+	t.Setenv(instrument.IngestKeyEnv, "k")
+	t.Setenv("ANTHROPIC_API_KEY", "")
+	t.Setenv(animationOptOutEnv, "1")
+	old := runAgent
+	t.Cleanup(func() { runAgent = old })
+	runAgent = func(_ context.Context, o agent.ClaudeOptions, _ string, _, _ io.Writer) (agent.Result, error) {
+		return agent.Result{Subtype: "success"}, os.WriteFile(filepath.Join(o.Dir, "telemetry.py"), []byte("setup()\n"), 0o600)
+	}
+	out, notes, err := setupRun(t, "http://127.0.0.1:1", "", false, "setup", "app", appCopy(t), "--agent", "claude", "--yes", "--smoke", "false", "-o", "json")
+	if err != nil {
+		t.Fatalf("err = %v, want none\n%s\n%s", err, out, notes)
+	}
+	var sum appAgentSummary
+	if err := json.Unmarshal([]byte(out), &sum); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if sum.SmokeError != "" || !strings.Contains(sum.SmokeNotChecked, "failed before instrumentation too") || sum.Verify != nil {
+		t.Errorf("summary: smoke_error %q, smoke_not_checked %q, verify %v", sum.SmokeError, sum.SmokeNotChecked, sum.Verify)
+	}
+}
+
+// --agent claude --dry-run with JSON output prints the plan on stdout.
+func TestSetupAppAgentDryRunJSON(t *testing.T) {
+	t.Setenv("ANTHROPIC_API_KEY", "")
+	out, notes, err := setupRun(t, "http://127.0.0.1:1", "", false, "setup", "app", appCopy(t), "--agent", "claude", "--dry-run", "--smoke", "true", "--json")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, notes)
+	}
+	var p instrument.Plan
+	if err := json.Unmarshal([]byte(out), &p); err != nil || p.SchemaVersion == "" || len(p.Steps) == 0 {
+		t.Errorf("stdout isn't the plan (%v):\n%s", err, out)
+	}
+	if !strings.Contains(notes, "Would run Claude Code") {
+		t.Errorf("stderr lacks the dry-run line:\n%s", notes)
+	}
+}
+
+// A Node app's packages, installed by the pinned smoke script into the
+// mirror, must resolve from the real app files: the tree gets a
+// node_modules symlink into the mirror while the copy is pinned.
+func TestPinSmokeNodeModulesBridge(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses symlinks")
+	}
+	dir, _ := filepath.EvalSymlinks(t.TempDir())
+	for name, content := range map[string]string{"package.json": "{}", "smoke.sh": "#!/bin/sh\nmkdir -p \"$(dirname \"$0\")/node_modules/x\"\n"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o700); err != nil { // #nosec G306 -- an executable test script
+			t.Fatal(err)
+		}
+	}
+	pinned, unpin, err := pinSmoke(t.Context(), dir, "./smoke.sh")
+	if err != nil || pinned == "" {
+		t.Fatalf("pinned %q, %v", pinned, err)
+	}
+	link := filepath.Join(dir, "node_modules")
+	target, err := os.Readlink(link)
+	if err != nil || !strings.HasPrefix(target, filepath.Dir(pinned)) {
+		t.Fatalf("node_modules link = %q, %v (pinned %s)", target, err, pinned)
+	}
+	if out, err := exec.Command("sh", "-c", pinned).CombinedOutput(); err != nil { // #nosec G204 -- the test's own script
+		t.Fatalf("pinned run: %s %v", out, err)
+	}
+	if info, err := os.Stat(filepath.Join(dir, "node_modules", "x")); err != nil || !info.IsDir() {
+		t.Errorf("the mirror's packages aren't visible from the tree: %v", err)
+	}
+	unpin()
+	if _, err := os.Lstat(link); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("node_modules link left behind: %v", err)
+	}
+	// A node_modules of the app's own is left alone.
+	if err := os.Mkdir(link, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	_, unpin, _ = pinSmoke(t.Context(), dir, "./smoke.sh")
+	unpin()
+	if info, err := os.Lstat(link); err != nil || !info.IsDir() {
+		t.Errorf("the app's node_modules: %v %v", info, err)
+	}
+}

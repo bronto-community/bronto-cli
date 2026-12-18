@@ -11,10 +11,13 @@
 # and verify against the test org, and the summary. It doesn't test what a real model would
 # write: that's the agent eval (real model, not in CI yet).
 #
-# Per sample: copy the uninstrumented sample (app/, manifest, smoke.sh; no reference/) to a
-# fresh git repository under /tmp (a symlink to /private/tmp on macOS, so the agent's resolved
-# working directory differs from the path given; the throwaway repository commits unsigned),
-# run setup with a dummy ANTHROPIC_API_KEY, then check: exit 0 and verify healthy, the mock
+# Per sample: a fresh git repository under /tmp (a symlink to /private/tmp on macOS, so the
+# agent's resolved working directory differs from the path given; the throwaway repository
+# commits unsigned) laid out like examples/instrument: the uninstrumented sample (app/, manifest,
+# smoke.sh; no reference/) as the target, with mock-llm/ next to it, which smoke.sh starts from
+# ../mock-llm (the smoke runs' temporary copies hold the whole repository). The scripts run the
+# smoke command as {{SMOKE}}: the pinned copy the agent may run, wherever setup put it. Then
+# setup runs with a dummy ANTHROPIC_API_KEY, and the test checks: exit 0 and verify healthy, the mock
 # served every step with no error, the changed files are exactly the script's edits, the
 # changes are committed on bronto/setup-instrumentation, no Bronto key in any file, $0 spent.
 # Then one negative case: negative-outside-target.jsonl edits outside the target, which must
@@ -119,18 +122,20 @@ for e in s["errors"]:
 sys.exit(1 if s["errors"] or served != steps else 0)'
 }
 
-# new_target <sample> <name>: a fresh, committed git repository with the uninstrumented sample.
+# new_target <sample> <name>: a fresh, committed git repository <name> holding the uninstrumented
+# sample and mock-llm/ next to it (smoke.sh starts the mock from ../mock-llm); prints the sample's
+# directory, the target.
 new_target() {
-  local src="$examples/$1" dir="$work/$2"
+  local src="$examples/$1" repo="$work/$2" dir="$work/$2/$1"
   mkdir -p "$dir"
   cp -R "$src/." "$dir/"
   rm -rf "$dir/reference" "$dir/.venv" "$dir/node_modules"
-  # smoke.sh starts the mock from ../mock-llm.
-  [[ -d "$work/mock-llm" ]] || cp -R "$examples/mock-llm" "$work/mock-llm"
-  git -C "$dir" init -q -b main
-  git -C "$dir" config user.name "cli-test" && git -C "$dir" config user.email "cli-test@example.invalid"
-  git -C "$dir" config commit.gpgsign false # a throwaway repository: unsigned commits
-  git -C "$dir" add -A && git -C "$dir" commit -q -m "uninstrumented sample" || return 1
+  cp -R "$examples/mock-llm" "$repo/mock-llm"
+  cp "$examples/.gitignore" "$repo/.gitignore"
+  git -C "$repo" init -q -b main
+  git -C "$repo" config user.name "cli-test" && git -C "$repo" config user.email "cli-test@example.invalid"
+  git -C "$repo" config commit.gpgsign false # a throwaway repository: unsigned commits
+  git -C "$repo" add -A && git -C "$repo" commit -q -m "uninstrumented sample" || return 1
   echo "$dir"
 }
 
@@ -198,7 +203,7 @@ PY
   # Committed on setup's branch: exactly the changed files (the smoke run's .venv or
   # node_modules may stay untracked).
   branch="$(git -C "$target" branch --show-current)"
-  committed="$(git -C "$target" diff --name-only main...HEAD | LC_ALL=C sort | tr '\n' ' ')"
+  committed="$(git -C "$target" diff --relative --name-only main...HEAD | LC_ALL=C sort | tr '\n' ' ')"
   changed="$(python3 -c 'import json,sys; print(" ".join(sorted(json.load(open(sys.argv[1]))["changed_files"])))' "$work/summary.json")"
   if [[ "$branch" != bronto/setup-instrumentation || "$committed" != "$changed " || -n "$(git -C "$target" status --porcelain --untracked-files=no)" ]]; then
     fail "$sample: on branch $branch, committed: $committed; changed: $changed"

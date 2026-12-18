@@ -231,7 +231,7 @@ func TestDetectApp(t *testing.T) {
 	for _, c := range d.Components {
 		names = append(names, c.Category+":"+c.Name+":"+c.Playbook)
 	}
-	want := []string{"agent-framework:pydantic-ai:pydantic-ai", "llm-client:anthropic:anthropic-python"}
+	want := []string{"agent-framework:pydantic-ai:pydantic-ai", "llm-client:anthropic:"} // no anthropic-python playbook (yet)
 	if !reflect.DeepEqual(names, want) {
 		t.Errorf("components = %v, want %v", names, want)
 	}
@@ -914,5 +914,67 @@ func TestPlanClusterExisting(t *testing.T) {
 	add := plan(ExistingAdd)
 	if s := text(add); len(PlanReleases(add)) != 2 || strings.Contains(s, "Remove the existing") || !strings.Contains(s, "doubles every span") {
 		t.Errorf("add:\n%s", s)
+	}
+}
+
+// boto3 is the AWS SDK: an LLM client only where the code calls Bedrock.
+// An app with only an LLM client (no agent framework) needs chat spans,
+// not invoke_agent ones.
+func TestDetectBoto3AndLLMClientOnlyPlan(t *testing.T) {
+	write := func(dir, name, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s3 := t.TempDir()
+	write(s3, "requirements.txt", "flask\nboto3\n")
+	write(s3, "app.py", "import boto3\nprint(boto3.client('s3').list_buckets())\n")
+	d, err := AppDetector{}.Detect(context.Background(), Target{Kind: KindApp, Location: s3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.HasCategory("llm-client") {
+		t.Errorf("boto3 for S3 detected as an LLM client: %+v", d.Components)
+	}
+	p, err := DefaultPlanner{}.Plan(context.Background(), d, Options{Endpoint: testEndpoint})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Verify.GenAIServices) > 0 {
+		t.Errorf("an S3 app expects GenAI spans: %+v", p.Verify)
+	}
+
+	br := t.TempDir()
+	write(br, "requirements.txt", "boto3\n")
+	write(br, "app.py", "import boto3\nc = boto3.client(\"bedrock-runtime\")\nc.converse(modelId='m', messages=[])\n")
+	d, err = AppDetector{}.Detect(context.Background(), Target{Kind: KindApp, Location: br})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !d.HasCategory("llm-client") {
+		t.Fatalf("boto3 calling Bedrock isn't an LLM client: %+v", d.Components)
+	}
+	p, err = DefaultPlanner{}.Plan(context.Background(), d, Options{Endpoint: testEndpoint})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range p.Verify.Spans {
+		if s.Operation == "invoke_agent" && s.Required {
+			t.Errorf("an LLM-client-only app requires invoke_agent spans: %+v", p.Verify.Spans)
+		}
+		if s.Operation == "chat" && !s.Required {
+			t.Errorf("chat spans must stay required: %+v", p.Verify.Spans)
+		}
+	}
+}
+
+// bronto setup app and bronto setup app . name the service after the
+// current directory, as --service-name's help says.
+func TestAppServiceNameForDot(t *testing.T) {
+	for _, loc := range []string{".", "", "./"} {
+		if got := appServiceName(Detection{Target: Target{Kind: KindApp, Location: loc}}); got != "instrument" {
+			t.Errorf("appServiceName(%q) = %q, want instrument (this package's directory)", loc, got)
+		}
 	}
 }

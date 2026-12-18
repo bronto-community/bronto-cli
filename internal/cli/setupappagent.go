@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/bronto-community/bronto-cli/internal/bronto"
@@ -19,6 +20,7 @@ import (
 	"github.com/bronto-community/bronto-cli/internal/instrument/canitrace"
 	"github.com/bronto-community/bronto-cli/internal/instrument/ollygarden"
 	"github.com/bronto-community/bronto-cli/internal/instrument/playbooks"
+	"github.com/bronto-community/bronto-cli/internal/output"
 	"github.com/bronto-community/bronto-cli/internal/timerange"
 	"github.com/spf13/cobra"
 )
@@ -90,12 +92,19 @@ type appAgentSummary struct {
 	NewFiles []string     `json:"new_files,omitempty"`
 	// Branch and Commit: the changes committed on their own branch (in a
 	// git repository); CommitError why they weren't.
-	Branch      string             `json:"branch,omitempty"`
-	Commit      string             `json:"commit,omitempty"`
-	CommitError string             `json:"commit_error,omitempty"`
-	SmokeRunID  string             `json:"smoke_run_id,omitempty"` // only with the hidden --run-id
-	SmokeError  string             `json:"smoke_error,omitempty"`
-	Verify      *instrument.Report `json:"verify,omitempty"`
+	Branch      string `json:"branch,omitempty"`
+	Commit      string `json:"commit,omitempty"`
+	CommitError string `json:"commit_error,omitempty"`
+	SmokeRunID  string `json:"smoke_run_id,omitempty"` // only with the hidden --run-id
+	SmokeError  string `json:"smoke_error,omitempty"`
+	// SmokeNotChecked: the smoke run failed on the code from before the
+	// agent too (or couldn't run), so it says nothing about the change;
+	// not a failure, like a check that is not_checked.
+	SmokeNotChecked string `json:"smoke_not_checked,omitempty"`
+	// LockfileErrors: lock files of changed manifests bronto couldn't
+	// update, and why (the branch may not install with npm ci).
+	LockfileErrors []string           `json:"lockfile_errors,omitempty"`
+	Verify         *instrument.Report `json:"verify,omitempty"`
 	// Checks: an app without GenAI code is checked to still build or
 	// start, in place of the smoke run and verify.
 	Checks []appCheckResult `json:"checks,omitempty"`
@@ -185,11 +194,14 @@ func runAppAgent(cmd *cobra.Command, app *App, ui setupUI, f instrumentFlags, p 
 	}
 	// The agent may run a pinned copy of the smoke script while it works
 	// (see pinSmoke); bronto's own smoke run afterwards uses the real one.
+	unpin := func() {}
 	if smoke != "" && af.agent == "claude" && !app.DryRun {
-		pinned, unpin, err := pinSmoke(cmd.Context(), dir, smoke)
+		pinned, cleanup, err := pinSmoke(cmd.Context(), dir, smoke)
 		if err != nil {
 			return err
 		}
+		var once sync.Once
+		unpin = func() { once.Do(cleanup) }
 		defer unpin()
 		in.SmokePinned = pinned
 	}
@@ -219,6 +231,11 @@ func runAppAgent(cmd *cobra.Command, app *App, ui setupUI, f instrumentFlags, p 
 			} else {
 				app.Notef("Then check: %s\n", c.command)
 			}
+		}
+		// The human plan went to stderr; --json/-o json still gets the
+		// plan on stdout, as without --agent.
+		if format, err := app.DetectFormat(false); err != nil || format != output.FormatTable || len(app.FieldFilter) > 0 || app.ListFieldsOnly {
+			return onboardingOutput(app, p, "")
 		}
 		return nil
 	}
@@ -268,6 +285,7 @@ func runAppAgent(cmd *cobra.Command, app *App, ui setupUI, f instrumentFlags, p 
 		Dir: dir, Smoke: in.SmokePinned, ReadDirs: agentReadDirs(ctx, dir, in.Skills), MaxTurns: af.maxTurns, MaxBudgetUSD: af.maxBudgetUSD, Model: af.model,
 		Bare: bare, OnEvent: ui.AgentEvent, Commands: in.Commands, WebDomains: in.WebDomains, WebFetchGuard: guard,
 	}, prompt, progress, ui.Output())
+	unpin() // only the agent runs the pinned copy
 	sum.Agent = res
 	if err != nil {
 		ui.Fail("Claude Code failed")
@@ -281,6 +299,26 @@ func runAppAgent(cmd *cobra.Command, app *App, ui setupUI, f instrumentFlags, p 
 	sum.Changed = agent.ChangedFiles(before, after)
 	if len(res.DeniedEdits) > 0 || len(sum.Changed) == 0 {
 		return agentNoEditsError(res, sum.Changed)
+	}
+	// The lock files of the manifests the agent changed, so the branch
+	// installs with npm ci or a frozen bundle install too.
+	if locks, problems := syncLockfiles(ctx, ui, dir, sum.Changed); len(locks) > 0 || len(problems) > 0 {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		for _, l := range locks {
+			app.Notef("✓ updated %s\n", l)
+		}
+		for _, pr := range problems {
+			app.Notef("! lock file not updated: %s\n", pr)
+		}
+		sum.LockfileErrors = problems
+		if len(locks) > 0 {
+			if after, err = agent.Snapshot(dir); err != nil {
+				return err
+			}
+			sum.Changed = agent.ChangedFiles(before, after)
+		}
 	}
 	sum.DiffStat, sum.NewFiles = gitChanges(ctx, dir)
 	commit := commitAgentChanges(ctx, dir, sum.Changed, p)
@@ -304,9 +342,13 @@ func runAppAgent(cmd *cobra.Command, app *App, ui setupUI, f instrumentFlags, p 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if r := smokeRes[0]; r.Status != checkPassed {
+	switch r := smokeRes[0]; r.Status {
+	case checkFailed:
 		sum.SmokeError = r.Detail
-	} else {
+	case checkNotChecked:
+		sum.SmokeNotChecked = r.Detail
+		saveSetupRecord(app, p, startedAt) // for bronto setup verify once the app runs
+	default:
 		rec := saveSetupRecord(app, p, startedAt)
 		capp, err := newApp(cmd, appOptions{})
 		if err != nil {
@@ -628,6 +670,9 @@ func summaryText(s appAgentSummary) string {
 	case s.CommitError != "":
 		fmt.Fprintf(&b, "Not committed (%s): the changes are uncommitted\n", s.CommitError)
 	}
+	for _, e := range s.LockfileErrors {
+		fmt.Fprintf(&b, "Lock file not updated: %s\n", e)
+	}
 	if strings.TrimSpace(a.Summary) != "" {
 		fmt.Fprintf(&b, "\nAgent's summary:\n%s\n", strings.TrimSpace(a.Summary))
 	}
@@ -654,9 +699,12 @@ func summaryText(s appAgentSummary) string {
 		}
 	} else {
 		b.WriteString("\nSmoke run: ")
-		if s.SmokeError != "" {
+		switch {
+		case s.SmokeError != "":
 			fmt.Fprintf(&b, "failed (%s)\n", s.SmokeError)
-		} else {
+		case s.SmokeNotChecked != "":
+			fmt.Fprintf(&b, "not checked (%s); telemetry not looked for: run the app and check with bronto setup verify\n", s.SmokeNotChecked)
+		default:
 			b.WriteString("ok\n")
 		}
 		if s.Verify != nil {

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -21,6 +22,13 @@ import (
 // ("$(dirname "$0")/requirements.txt", "$here/../mock-llm") still finds
 // them. What the script creates next to itself (a .venv) lands in the
 // mirror, not the tree.
+//
+// Node.js is the exception: it resolves a module from its real path, so
+// app code reached through the mirror's symlinks would look for packages
+// next to the real files and miss a node_modules the script installed in
+// the mirror. For a directory on the way with a package.json and no
+// node_modules, the tree gets a node_modules symlink to the mirror's
+// (where the script installs), removed again when the pinned copy goes.
 
 // plainCommand is a smoke command pinSmoke can pin: a script and plain
 // arguments, nothing for a shell to expand.
@@ -65,8 +73,15 @@ func pinSmoke(ctx context.Context, dir, smoke string) (string, func(), error) {
 	if err != nil {
 		return "", none, err
 	}
-	cleanup := func() { _ = os.RemoveAll(tmp) }
-	pinned, err := mirrorScript(root, rel, tmp)
+	var bridges []string
+	cleanup := func() {
+		for _, b := range bridges {
+			removeBridge(b, tmp)
+		}
+		bridges = nil
+		_ = os.RemoveAll(tmp)
+	}
+	pinned, bridges, err := mirrorScript(root, rel, tmp)
 	if err != nil {
 		cleanup()
 		return "", none, err
@@ -81,36 +96,56 @@ func pinSmoke(ctx context.Context, dir, smoke string) (string, func(), error) {
 
 // mirrorScript copies root/rel to tmp/rel (read and execute only) and
 // mirrors the directories on the way: real directories down the path,
-// symlinks to everything else in them.
-func mirrorScript(root, rel, tmp string) (string, error) {
+// symlinks to everything else in them. It returns the copy and the
+// node_modules symlinks it put in the tree (see above).
+func mirrorScript(root, rel, tmp string) (string, []string, error) {
 	parts := strings.Split(filepath.ToSlash(rel), "/")
 	src, dst := root, tmp
+	var bridges []string
 	for i, part := range parts {
 		entries, err := os.ReadDir(src)
 		if err != nil {
-			return "", err
+			return "", bridges, err
 		}
 		for _, e := range entries {
 			if e.Name() == part || e.Name() == ".git" {
 				continue
 			}
 			if err := os.Symlink(filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())); err != nil {
-				return "", err
+				return "", bridges, err
+			}
+		}
+		if fileIn(src, "package.json") {
+			if _, err := os.Lstat(filepath.Join(src, "node_modules")); errors.Is(err, os.ErrNotExist) {
+				// Dangling until the script installs there: a script that
+				// installs only when node_modules is missing still does.
+				if err := os.Symlink(filepath.Join(dst, "node_modules"), filepath.Join(src, "node_modules")); err != nil {
+					return "", bridges, err
+				}
+				bridges = append(bridges, filepath.Join(src, "node_modules"))
 			}
 		}
 		src, dst = filepath.Join(src, part), filepath.Join(dst, part)
 		if i < len(parts)-1 {
 			if err := os.Mkdir(dst, 0o700); err != nil {
-				return "", err
+				return "", bridges, err
 			}
 		}
 	}
 	b, err := os.ReadFile(src) // #nosec G304 -- the user's own smoke script
 	if err != nil {
-		return "", err
+		return "", bridges, err
 	}
 	if err := os.WriteFile(dst, b, 0o500); err != nil { // #nosec G306,G703 -- a script to run, readable by the user only, in our own temporary directory
-		return "", fmt.Errorf("pin the smoke script: %w", err)
+		return "", bridges, fmt.Errorf("pin the smoke script: %w", err)
 	}
-	return dst, nil
+	return dst, bridges, nil
+}
+
+// removeBridge removes a node_modules symlink mirrorScript put in the
+// tree, if it is still the one pointing into tmp.
+func removeBridge(link, tmp string) {
+	if target, err := os.Readlink(link); err == nil && strings.HasPrefix(target, tmp+string(filepath.Separator)) {
+		_ = os.Remove(link)
+	}
 }
