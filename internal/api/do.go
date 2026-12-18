@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"io"
 	"net"
@@ -81,6 +83,25 @@ func ClassifyTransportError(ctx context.Context, err error) error {
 		return clierr.New("timeout", "request timed out: "+err.Error()).WithRetryable().
 			WithHint("Increase the timeout via BRONTO_TIMEOUT or 'bronto config set timeout <seconds>'.")
 	}
+	if isPermanentTransportError(err) {
+		// Retrying can't fix a certificate or a protocol mismatch.
+		return clierr.New("network_error", err.Error()).
+			WithHint("The TLS connection can't be trusted or set up: check the API base URL, " +
+				"your proxy, and the system's CA certificates.")
+	}
 	return clierr.New("network_error", err.Error()).WithRetryable().
 		WithHint("Check your network and the API base URL / region.")
+}
+
+// isPermanentTransportError reports a failure that repeating the request
+// can't fix: a certificate that isn't trusted or doesn't match the host, or
+// a peer that doesn't speak TLS.
+func isPermanentTransportError(err error) bool {
+	var unknown x509.UnknownAuthorityError
+	var invalid x509.CertificateInvalidError
+	var host x509.HostnameError
+	var record tls.RecordHeaderError
+	var verify *tls.CertificateVerificationError
+	return errors.As(err, &unknown) || errors.As(err, &invalid) || errors.As(err, &host) ||
+		errors.As(err, &record) || errors.As(err, &verify)
 }

@@ -29,9 +29,9 @@ import (
 //
 // Live-verified 2026-10-21 (EU):
 //   - preview saves nothing: GET on the returned dashboard, widget and
-//     definition ids is 404 (500 for definitions). It answers 400 "Missing
-//     argument for key=<param>" unless every parameter has a value, so show
-//     fills the ones the user didn't pass with a "{{param}}" placeholder.
+//     definition ids is 404. It answers 400 "Missing argument for
+//     key=<param>" unless every parameter has a value, so show fills
+//     the ones the user didn't pass with a "{{param}}" placeholder.
 //   - instance copies the template's widgets and metric definitions into
 //     new objects and returns the dashboard with template: {id, arguments}.
 //     It ignores a name in the body, and a dashboard linked to a template
@@ -61,7 +61,7 @@ func attachedResourceExtras(d resourceDesc) []*cobra.Command {
 		return []*cobra.Command{newDashboardTemplateShowCmd(d)}
 	}
 	if d.AttachTo == "metrics" && d.Name == "definitions" {
-		return []*cobra.Command{newDefinitionGetCmd(d), newDefinitionQueryCmd()}
+		return []*cobra.Command{newDefinitionQueryCmd()}
 	}
 	return nil
 }

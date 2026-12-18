@@ -19,6 +19,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
+	"github.com/zalando/go-keyring"
 )
 
 func TestEndpointInventoryShape(t *testing.T) {
@@ -127,10 +128,9 @@ var endpointProbes = map[string][][]string{
 	// The first apply creates dashboard d and its widget; the second
 	// changes d1's tags (add, update, remove), so between them every write
 	// apply makes is recorded.
-	"bronto dashboards apply":        {{"dashboards", "apply", "-f", "@MANIFEST"}, {"dashboards", "apply", "-f", "@UPDATE_MANIFEST"}},
-	"bronto dashboards export":       {{"dashboards", "export", probeID}, {"dashboards", "export", probeID, "--format", "terraform"}},
-	"bronto dashboards validate":     {{"dashboards", "validate", "-f", "@MANIFEST", "--live"}},
-	"bronto metrics definitions get": {{"metrics", "definitions", "get", probeID}, {"metrics", "definitions", "get", probeMissingID}},
+	"bronto dashboards apply":    {{"dashboards", "apply", "-f", "@MANIFEST"}, {"dashboards", "apply", "-f", "@UPDATE_MANIFEST"}},
+	"bronto dashboards export":   {{"dashboards", "export", probeID}, {"dashboards", "export", probeID, "--format", "terraform"}},
+	"bronto dashboards validate": {{"dashboards", "validate", "-f", "@MANIFEST", "--live"}},
 }
 
 // unprobedCommands can't be driven in-process; their inventory entries are
@@ -171,9 +171,6 @@ const (
 	probeID      = "aaaaaaaa-aaaa-aaaa-aaaa-0000000000d2"
 	// probeDashboardID is dashboard d1, which the update manifest changes.
 	probeDashboardID = "aaaaaaaa-aaaa-aaaa-aaaa-0000000000d4"
-	// probeMissingID answers 500, as live a GET of a deleted metric
-	// definition does (see newDefinitionGetCmd).
-	probeMissingID = "aaaaaaaa-aaaa-aaaa-aaaa-0000000000d5"
 )
 
 // recordRequests runs one command against a stub API and returns the
@@ -186,6 +183,9 @@ const (
 // fails after its first calls has still shown which endpoints it uses.
 func recordRequests(t *testing.T, args []string) []string {
 	t.Helper()
+	// Start from an empty keyring: a session stored by an earlier test
+	// would make the auth logout probe revoke it against the real Cognito.
+	keyring.MockInit()
 	var mu sync.Mutex
 	seen := map[string]bool{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -198,11 +198,6 @@ func recordRequests(t *testing.T, args []string) []string {
 		mu.Unlock()
 		if strings.HasPrefix(r.URL.Path, "/users/") && strings.HasSuffix(r.URL.Path, "/groups") {
 			_, _ = fmt.Fprintf(w, `{"groups":[%q]}`, probeID) // live shape: bare ids
-			return
-		}
-		if strings.HasSuffix(r.URL.Path, "/"+probeMissingID) {
-			w.WriteHeader(http.StatusInternalServerError)
-			_, _ = fmt.Fprint(w, `{"message":"internal error"}`)
 			return
 		}
 		if r.Method == http.MethodPost {
@@ -465,22 +460,24 @@ func TestEveryInventoriedEndpointHasURLTemplate(t *testing.T) {
 	}
 }
 
-// TestSameAsGeneratedSpotsWrappers: metrics definitions get keeps the
-// generated help and flags but wraps RunE, so it must count as
-// hand-written and need a probe.
+// TestSameAsGeneratedSpotsWrappers: a command that keeps a generated
+// verb's help and flags but wraps its RunE must count as hand-written and
+// need a probe.
 func TestSameAsGeneratedSpotsWrappers(t *testing.T) {
-	generated := generatedVerbs()
-	for path, want := range map[string]bool{
-		"bronto metrics definitions get":  false,
-		"bronto metrics definitions list": true,
-	} {
-		c, _, err := NewRootCmd().Find(strings.Fields(path)[1:])
-		if err != nil || generated[path] == nil {
-			t.Fatalf("%s: command %v or generated verb missing", path, err)
-		}
-		if got := sameAsGenerated(c, generated[path]); got != want {
-			t.Errorf("sameAsGenerated(%s) = %v, want %v", path, got, want)
-		}
+	const path = "bronto metrics definitions list"
+	g := generatedVerbs()[path]
+	c, _, err := NewRootCmd().Find(strings.Fields(path)[1:])
+	if err != nil || g == nil {
+		t.Fatalf("%s: command %v or generated verb missing", path, err)
+	}
+	if !sameAsGenerated(c, g) {
+		t.Errorf("sameAsGenerated(%s) = false, want true", path)
+	}
+	wrapped := *c
+	inner := c.RunE
+	wrapped.RunE = func(cmd *cobra.Command, args []string) error { return inner(cmd, args) }
+	if sameAsGenerated(&wrapped, g) {
+		t.Errorf("sameAsGenerated(wrapped %s) = true, want false", path)
 	}
 }
 
@@ -495,8 +492,6 @@ func TestEndpointProbesReachTheirBranches(t *testing.T) {
 	}{
 		{[]string{"dashboards", "apply", "-f", "@MANIFEST"}, []string{"POST /dashboards", "POST /widgets", "POST /tags"}},
 		{[]string{"dashboards", "apply", "-f", "@UPDATE_MANIFEST"}, []string{"POST /tags", "PUT /tags", "DELETE /tags"}},
-		// the 500 fallback lists definitions to tell missing from broken
-		{[]string{"metrics", "definitions", "get", probeMissingID}, []string{"GET /metrics/definitions"}},
 	} {
 		got := recordRequests(t, tc.args)
 		for _, w := range tc.want {

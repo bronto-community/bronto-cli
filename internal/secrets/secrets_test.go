@@ -363,27 +363,7 @@ func TestProfileLockOutwaitsAHolder(t *testing.T) {
 func TestLockProfileAcrossProcesses(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("BRONTO_CONFIG_DIR", dir)
-	cmd := exec.Command(os.Args[0], "-test.run=^TestHelperHoldProfileLock$") // #nosec G204 -- the test binary itself
-	cmd.Env = append(os.Environ(), "SECRETS_HELPER_PROFILE=p")
-	out, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	release, err := cmd.StdinPipe() // the helper holds the lock until stdin closes
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = release.Close(); _ = cmd.Wait() })
-	sc := bufio.NewScanner(out)
-	for sc.Scan() && sc.Text() != "LOCKED" {
-	}
-	if sc.Err() != nil || sc.Text() != "LOCKED" {
-		t.Fatalf("helper never took the lock (last line %q, err %v)", sc.Text(), sc.Err())
-	}
-	go func() { _, _ = io.Copy(io.Discard, out) }()
+	cmd, release := holdProfileLockInHelper(t, "p")
 
 	old := lockWait
 	t.Cleanup(func() { lockWait = old })
@@ -425,11 +405,169 @@ func TestLockProfileAcrossProcesses(t *testing.T) {
 	}
 }
 
+// holdProfileLockInHelper starts a helper process, with this process's
+// environment plus env, that takes LockProfile for profile and holds it
+// until release is closed.
+func holdProfileLockInHelper(t *testing.T, profile string, env ...string) (*exec.Cmd, io.Closer) {
+	t.Helper()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestHelperHoldProfileLock$") // #nosec G204 -- the test binary itself
+	cmd.Env = append(append(os.Environ(), "SECRETS_HELPER_PROFILE="+profile), env...)
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	release, err := cmd.StdinPipe() // the helper holds the lock until stdin closes
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = release.Close(); _ = cmd.Wait() })
+	sc := bufio.NewScanner(out)
+	for sc.Scan() && sc.Text() != "LOCKED" {
+	}
+	if sc.Err() != nil || sc.Text() != "LOCKED" {
+		t.Fatalf("helper never took the lock (last line %q, err %v)", sc.Text(), sc.Err())
+	}
+	go func() { _, _ = io.Copy(io.Discard, out) }()
+	return cmd, release
+}
+
+// useUserLockDir points the per-user lock directory at a temp dir for t,
+// so the test never locks a file in the real user directory.
+func useUserLockDir(t *testing.T) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "user-locks")
+	old := userLockDir
+	userLockDir = func() (string, error) { return dir, nil }
+	t.Cleanup(func() { userLockDir = old })
+	return dir
+}
+
+// The keychain entry is keyed by profile name only, so its lock must not
+// depend on the config directory: two config dirs resolve to the same path,
+// in the per-user lock directory.
+func TestProfileLockIgnoresTheConfigDir(t *testing.T) {
+	userDir := useUserLockDir(t)
+	var paths []string
+	for _, cfg := range []string{t.TempDir(), t.TempDir()} {
+		t.Setenv("BRONTO_CONFIG_DIR", cfg)
+		for _, name := range []string{profileLockName("", "p"), profileLockName("once:", "p")} {
+			p, err := profileLockPath(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if filepath.Dir(p) != userDir {
+				t.Fatalf("lock %s is outside the per-user lock dir %s", p, userDir)
+			}
+			paths = append(paths, p)
+		}
+	}
+	if paths[0] != paths[2] || paths[1] != paths[3] {
+		t.Fatalf("lock paths differ between config dirs: %v", paths)
+	}
+	if paths[0] == paths[1] {
+		t.Fatalf("LockProfile and LockOnce share %s", paths[0])
+	}
+}
+
+// The scenario of #301: another process holding a profile's lock under a
+// different BRONTO_CONFIG_DIR still blocks this one.
+func TestLockProfileAcrossConfigDirs(t *testing.T) {
+	userDir := useUserLockDir(t)
+	t.Setenv("BRONTO_CONFIG_DIR", t.TempDir())
+	cmd, release := holdProfileLockInHelper(t, "p",
+		"BRONTO_CONFIG_DIR="+t.TempDir(), "SECRETS_HELPER_USER_LOCK_DIR="+userDir)
+
+	old := lockWait
+	t.Cleanup(func() { lockWait = old })
+	lockWait = 300 * time.Millisecond
+	start := time.Now()
+	unlock, err := LockProfile(context.Background(), "p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock()
+	if elapsed := time.Since(start); elapsed < lockWait {
+		t.Fatalf("took the lock in %v while a process with another config dir held it", elapsed)
+	}
+	_ = release.Close()
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("helper: %v", err)
+	}
+}
+
+// The credentials-file lock guards a file that is per config dir, so it
+// stays next to that file, as before: one lock per config dir, none in the
+// per-user lock directory.
+func TestCredentialsLockStaysInTheConfigDir(t *testing.T) {
+	userDir := useUserLockDir(t)
+	keyring.MockInitWithError(errors.New("no keychain")) // Store falls back to the file
+	t.Cleanup(keyring.MockInit)
+	var paths []string
+	for _, cfg := range []string{t.TempDir(), t.TempDir()} {
+		t.Setenv("BRONTO_CONFIG_DIR", cfg)
+		if _, err := Store("p", "k"); err != nil {
+			t.Fatal(err)
+		}
+		want := filepath.Join(cfg, "bronto", "locks", "credentials.lock")
+		if p, err := configLockPath("credentials"); err != nil || p != want {
+			t.Fatalf("credentials lock %q, %v; want %q", p, err, want)
+		}
+		if _, err := os.Stat(want); err != nil {
+			t.Fatalf("Store took no lock at %s: %v", want, err)
+		}
+		paths = append(paths, want)
+	}
+	if paths[0] == paths[1] {
+		t.Fatal("two config dirs share one credentials lock")
+	}
+	if _, err := os.Stat(filepath.Join(userDir, "credentials.lock")); !os.IsNotExist(err) {
+		t.Fatalf("credentials lock in the per-user dir: %v", err)
+	}
+}
+
+// Without a usable per-user lock directory, the profile locks fall back to
+// the config directory instead of going unlocked.
+func TestProfileLockFallsBackToTheConfigDir(t *testing.T) {
+	cfg := t.TempDir()
+	t.Setenv("BRONTO_CONFIG_DIR", cfg)
+	want := filepath.Join(cfg, "bronto", "locks", profileLockName("", "p")+".lock")
+	blocker := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := userLockDir
+	t.Cleanup(func() { userLockDir = old })
+	for name, f := range map[string]func() (string, error){
+		"unresolvable": func() (string, error) { return "", errors.New("no home") },
+		"uncreatable":  func() (string, error) { return filepath.Join(blocker, "locks"), nil },
+		"test default": defaultUserLockDir, // tests never lock in the real user dir
+	} {
+		userLockDir = f
+		if got, err := profileLockPath(profileLockName("", "p")); err != nil || got != want {
+			t.Fatalf("%s: lock path %q, %v; want %q", name, got, err, want)
+		}
+	}
+	unlock, err := LockProfile(context.Background(), "p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock()
+	if _, err := os.Stat(want); err != nil {
+		t.Fatalf("no lock file at %s: %v", want, err)
+	}
+}
+
 // TestHelperHoldProfileLock is the child side of TestLockProfileAcrossProcesses.
 func TestHelperHoldProfileLock(t *testing.T) {
 	profile := os.Getenv("SECRETS_HELPER_PROFILE")
 	if profile == "" {
 		t.Skip("helper process only")
+	}
+	if dir := os.Getenv("SECRETS_HELPER_USER_LOCK_DIR"); dir != "" {
+		userLockDir = func() (string, error) { return dir, nil }
 	}
 	unlock, err := LockProfile(context.Background(), profile)
 	if err != nil {

@@ -18,6 +18,8 @@ type Error struct {
 	Hint      string
 	DocsURL   string
 	Retryable bool
+
+	cause error
 }
 
 func New(code, message string) *Error { return &Error{Code: code, Message: message} }
@@ -26,6 +28,15 @@ func (e *Error) WithHint(h string) *Error { e.Hint = h; return e }
 func (e *Error) WithDocs(u string) *Error { e.DocsURL = u; return e }
 func (e *Error) WithRetryable() *Error    { e.Retryable = true; return e }
 func (e *Error) Error() string            { return e.Message }
+
+// Unwrap is the error a Wrap call typed, so errors.Is and errors.As still
+// find it.
+func (e *Error) Unwrap() error { return e.cause }
+
+// Wrap types err with code, keeping its message and the error itself.
+func Wrap(code string, err error) *Error {
+	return &Error{Code: code, Message: err.Error(), cause: err}
+}
 
 func (e *Error) ExitCode() int {
 	switch {

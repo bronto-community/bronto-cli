@@ -312,11 +312,12 @@ Checkout overview  Request rate, 5xx errors and latency for the checkout flow  2
 
 `bronto datasets resolve` asks Bronto which datasets a `--from-expr` selects. `--where`
 narrows them to the datasets with matching events in the `--since` window (default `1h`).
-It prints the dataset ids and the keys used to resolve them:
+Either flag works alone. It prints the dataset ids and the keys used to resolve them:
 
 ```sh
 bronto datasets resolve --from-expr "environment = 'production'"
 bronto datasets resolve --from-expr "environment = 'production'" --where "status >= 500" --since 1h
+bronto datasets resolve --where "status >= 500"
 ```
 
 ### Test a forwarding destination

@@ -76,10 +76,12 @@ func TestTailIncludeExcludeFilters(t *testing.T) {
 }
 
 func TestTailInvalidRegexIsUsageError(t *testing.T) {
+	// A dataset id, not a name: a name is resolved through the API, and
+	// with no --base-url that would call the real api.eu.bronto.io.
 	root := NewRootCmd()
 	root.SetOut(&bytes.Buffer{})
 	root.SetErr(&bytes.Buffer{})
-	root.SetArgs([]string{"tail", "--no-follow", "--include", "([", "-d", "x", "--api-key", "k"})
+	root.SetArgs([]string{"tail", "--no-follow", "--include", "([", "-d", "11111111-1111-1111-1111-111111111111", "--api-key", "k"})
 	if err := root.Execute(); err == nil {
 		t.Fatal("invalid regex must error")
 	}

@@ -12,6 +12,7 @@ import (
 	"github.com/bronto-community/bronto-cli/internal/clierr"
 	"github.com/bronto-community/bronto-cli/internal/instrument/ollygarden"
 	"github.com/bronto-community/bronto-cli/internal/secrets"
+	"github.com/zalando/go-keyring"
 )
 
 func TestMain(m *testing.M) {
@@ -25,6 +26,11 @@ func TestMain(m *testing.M) {
 		entry := filepath.Join(dir, "SKILL.md")
 		return ollygarden.Skill{Name: name, Dir: dir, Entry: entry, Files: []string{entry}}, nil
 	}
+	// Commands that call the secrets package directly (auth logout, for
+	// one) bypass secretLookup, so the keyring itself is mocked too: run
+	// alone, a test of such a command would otherwise read and delete
+	// entries in the developer's real keychain.
+	keyring.MockInit()
 	// setup reads telemetry settings from the environment, so an agent that
 	// runs these tests (Claude Code exports OTEL_* and TRACEPARENT) would
 	// change what they plan. Tests that need such a variable set it.

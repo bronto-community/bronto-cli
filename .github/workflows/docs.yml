@@ -53,7 +53,9 @@ jobs:
       - name: Harden Runner
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
-          egress-policy: audit
+          egress-policy: block
+          allowed-endpoints: >
+            github.com:443
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: github.event_name == 'pull_request'
         with:
@@ -99,7 +101,24 @@ jobs:
       - name: Harden Runner
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
-          egress-policy: audit
+          # Left out on purpose, and dropped without failing the job: the
+          # background calls of the headless Chrome that VHS drives (Google
+          # update, sign-in and autofill hosts), Mintlify's analytics
+          # (ph.mintlify.com), and the runner image's motd and ESM apt hosts.
+          # apt fetches its signed package index over plain HTTP on port 80.
+          egress-policy: block
+          allowed-endpoints: >
+            api.github.com:443
+            azure.archive.ubuntu.com:80
+            docs.bronto.io:443
+            github.com:443
+            nodejs.org:443
+            packages.microsoft.com:443
+            proxy.golang.org:443
+            registry.npmjs.org:443
+            release-assets.githubusercontent.com:443
+            storage.googleapis.com:443
+            sum.golang.org:443
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -138,6 +157,8 @@ jobs:
           # Ubuntu 24.04 blocks Chrome's user-namespace sandbox, which VHS
           # drives headless.
           VHS_NO_SANDBOX: "true"
+      # Kept out of docs-check so local runs stay offline.
+      - run: make docs-links-external
 
   # docs-required fails a PR that changes user-facing CLI code without
   # touching the hand-written docs, unless it carries `no-docs-needed`.
@@ -151,7 +172,9 @@ jobs:
       - name: Harden Runner
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
-          egress-policy: audit
+          egress-policy: block
+          allowed-endpoints: >
+            github.com:443
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false

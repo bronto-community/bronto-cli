@@ -1,6 +1,7 @@
 package docsnippets
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -29,6 +30,7 @@ func repoRoot(t *testing.T) string {
 
 var (
 	buildOnce sync.Once
+	warmOnce  sync.Once
 	binDir    string
 	buildErr  error
 )
@@ -47,6 +49,7 @@ func brontoBinDir(t *testing.T) string {
 		if err := os.Symlink(abs, filepath.Join(dir, "bronto")); err != nil {
 			t.Fatal(err)
 		}
+		warmOnce.Do(func() { warmBinary(abs) })
 		return dir
 	}
 	buildOnce.Do(func() {
@@ -59,12 +62,25 @@ func brontoBinDir(t *testing.T) string {
 		cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
 		if out, err := cmd.CombinedOutput(); err != nil {
 			buildErr = fmt.Errorf("go build ./cmd/bronto: %w\n%s", err, out)
+			return
 		}
+		warmBinary(filepath.Join(binDir, "bronto"))
 	})
 	if buildErr != nil {
 		t.Fatal(buildErr)
 	}
 	return binDir
+}
+
+// warmBinary runs a new binary once before any snippet does. The first
+// exec of a freshly built binary is several times slower than later ones
+// (the OS, or an endpoint scanner, checks it), and under load that cost
+// fell on whichever snippet ran first, the config-files one (#288). Its
+// result does not matter: a broken binary fails the snippets themselves.
+func warmBinary(path string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	_ = exec.CommandContext(ctx, path, "--version").Run()
 }
 
 func TestMain(m *testing.M) {

@@ -53,19 +53,24 @@ func newDatasetResolveCmd() *cobra.Command {
 	var where, fromExpr, since, matchType, expandType string
 	cmd := &cobra.Command{
 		Use:   "resolve",
-		Short: "Find the datasets a from expression selects",
+		Short: "Find the datasets a query would read",
 		Long: `Asks Bronto which datasets a query would read: those a --from-expr
 selects, narrowed by --where to the ones with matching events in the time
-window. Prints the dataset ids and the keys used to resolve them.`,
+window. Either flag works alone. Prints the dataset ids and the keys used to
+resolve them.`,
 		Example: "  bronto datasets resolve --from-expr \"environment = 'production'\"\n" +
-			"  bronto datasets resolve --from-expr \"environment = 'production'\" --where \"status >= 500\" --since 1h",
+			"  bronto datasets resolve --from-expr \"environment = 'production'\" --where \"status >= 500\" --since 1h\n" +
+			"  bronto datasets resolve --where \"status >= 500\"",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			// The spec takes --where alone, but live (2026-11-26) that
-			// answers 500; with a from_expr it answers 200.
-			if fromExpr == "" {
-				return clierr.New("usage_invalid_flags", "pass --from-expr (the datasets to choose from)").
-					WithHint("e.g. --from-expr \"environment = 'production'\"; --where narrows it further.")
+			if fromExpr == "" && where == "" {
+				return clierr.New("usage_invalid_flags", "pass --from-expr, --where, or both").
+					WithHint("e.g. --from-expr \"environment = 'production'\" --where \"status >= 500\"")
+			}
+			// The API's where takes a whole query, SELECT * WHERE <filter>,
+			// and answers 500 for a bare filter (live, 2026-12-16).
+			if where != "" && !strings.HasPrefix(strings.ToUpper(strings.TrimSpace(where)), "SELECT ") {
+				where = "SELECT * WHERE " + where
 			}
 			// The spec allows only EXACT or IEXACT with SYNONYM expansion.
 			if m := strings.ToUpper(matchType); strings.EqualFold(expandType, "SYNONYM") && (m == "SUBSTRING" || m == "ISUBSTRING") {

@@ -6,14 +6,14 @@ toolchain go1.26.12
 
 require (
 	github.com/creack/pty v1.1.24
-	github.com/itchyny/gojq v0.12.20
-	github.com/klauspost/compress v1.20.5
+	github.com/itchyny/gojq v0.12.21
+	github.com/klauspost/compress v1.21.0
 	github.com/mattn/go-isatty v0.0.24
 	github.com/pelletier/go-toml/v2 v2.4.3
 	github.com/rogpeppe/go-internal v1.16.0
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.1.0
-	github.com/zalando/go-keyring v0.2.8
+	github.com/zalando/go-keyring v0.2.9
 	go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.73.0
 	go.opentelemetry.io/otel v1.48.0
 	go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc v1.48.0

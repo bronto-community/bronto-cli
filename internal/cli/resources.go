@@ -417,8 +417,9 @@ var resourceRegistry = []resourceDesc{
 	// delete work; there is no update (PUT and PATCH on /{id} and on the
 	// collection, and POST /{id}, all answer 405, and a POST with an id in
 	// the body creates a new definition); names are not unique; a GET of
-	// a missing id answers 500 (see newDefinitionGetCmd), while DELETE of
-	// one answers 204. Deleting a widget leaves its definitions in place.
+	// a missing id answers 404 (it was 500 until re-verified 2026-12-15),
+	// while DELETE of one answers 204. Deleting a widget leaves its
+	// definitions in place.
 	// from: [log_id] and from_expr returned identical data over established
 	// datasets; the zeros #195 saw come from Bronto caching a saved query
 	// by its content (see printTimeseries' zero warning).

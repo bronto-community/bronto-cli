@@ -61,7 +61,14 @@ func runOnPTY(cmd *exec.Cmd, stdout *bytes.Buffer, env []string) error {
 	case <-copied:
 	case <-time.After(ptyDrainGrace):
 		_ = killGroup(cmd)
-		<-copied
+		// A descendant that left the group (setsid) can still hold the
+		// slave: give up after another grace period rather than hang until
+		// go test's own timeout. raw is still being written, so leave it.
+		select {
+		case <-copied:
+		case <-time.After(ptyDrainGrace):
+			return fmt.Errorf("pseudo-terminal still held open %s after killing the snippet's process group; a process outside the group keeps it", 2*ptyDrainGrace)
+		}
 	}
 	stdout.WriteString(strings.ReplaceAll(raw.String(), "\r\n", "\n"))
 	return waitErr

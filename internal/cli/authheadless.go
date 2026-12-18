@@ -238,6 +238,10 @@ func runHeadlessSignup(cmd *cobra.Command, b browserLoginOpts, o headlessSignupO
 		case errors.As(err, &ce):
 			ce.Retryable = false
 			ce.Hint = signupUnfinishedHint(u.Email)
+		default:
+			// Any other failure, such as the credentials file refusing the
+			// key, still leaves the account behind.
+			err = clierr.Wrap("signup_unfinished", err).WithHint(signupUnfinishedHint(u.Email))
 		}
 	}()
 
@@ -423,8 +427,9 @@ func isPassingSignInErr(err error) bool {
 	case "TooManyRequestsException", "LimitExceededException", "InternalErrorException":
 		return true
 	}
-	// No error type in the body: the HTTP status, such as "503 Service Unavailable".
-	return strings.HasPrefix(e.Type, "5")
+	// No error type in the body: the HTTP status, such as "503 Service
+	// Unavailable" or "429 Too Many Requests".
+	return strings.HasPrefix(e.Type, "5") || strings.HasPrefix(e.Type, "429")
 }
 
 // signupError turns a Cognito refusal into a CLI error. Cognito's messages

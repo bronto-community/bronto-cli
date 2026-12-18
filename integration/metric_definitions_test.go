@@ -14,7 +14,7 @@ import (
 // chain a dashboard uses: seeded spans -> definition (from_expr) -> query
 // returns non-zero -> widget -> widgets query, then pins the behaviors
 // live-verified on 2026-10-21: deleting a widget leaves its definition,
-// and a GET of a deleted definition (a 500 upstream) exits 4.
+// and a GET of a deleted definition (a 404) exits 4.
 func TestMetricDefinitionsLive(t *testing.T) {
 	key := skipIfNoCreds(t)
 	serviceA, serviceB := seededTraces(t)
@@ -102,7 +102,7 @@ func TestMetricDefinitionsLive(t *testing.T) {
 		t.Fatalf("definition after widget delete = %+v", got)
 	}
 
-	// Deleted: the API's 500 becomes resource_not_found, exit 4.
+	// Deleted: the API's 404 becomes resource_not_found, exit 4.
 	mustExitZero(t, r, "metrics", "definitions", "delete", id, "--yes")
 	res, err := r.Run(t.Context(), "", "metrics", "definitions", "get", id)
 	if err != nil {

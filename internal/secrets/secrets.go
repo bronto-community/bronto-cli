@@ -10,6 +10,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"testing"
 	"time"
 
 	toml "github.com/pelletier/go-toml/v2"
@@ -208,9 +209,48 @@ const (
 // unlocked. A variable so tests can shorten it.
 var lockWait = ProfileLockWait
 
-// lockPath is the lock file for name under <config>/bronto/locks. Lock files
-// are never deleted.
-func lockPath(name string) (string, error) {
+// Lock locations. A lock must live where every process that touches the
+// thing it guards finds the same file:
+//
+//   - The credentials-file lock guards <config>/bronto/credentials, so it
+//     lives next to it, under <config>/bronto/locks: processes with
+//     different config directories have different files.
+//   - The profile locks (LockProfile, LockOnce) guard the profile's
+//     credential, which is usually a keychain entry keyed only by the
+//     profile name, so they live in one per-user place that doesn't depend
+//     on BRONTO_CONFIG_DIR or XDG_CONFIG_HOME: <user cache dir>/bronto/locks.
+//     A credential that lives in the credentials file instead is covered
+//     too, as two processes sharing that file and a profile name also share
+//     this lock.
+//
+// The cache directory rather than the config directory, because
+// os.UserConfigDir honors XDG_CONFIG_HOME, one of the variables that moves
+// the config directory, and lock files are disposable state, not settings.
+
+// userLockDir is the per-user directory for the profile locks. A variable
+// so tests can point it at t.TempDir().
+var userLockDir = defaultUserLockDir
+
+// errNoUserLockDir makes the profile locks use the config directory.
+var errNoUserLockDir = errors.New("no per-user lock directory")
+
+func defaultUserLockDir() (string, error) {
+	// In a test binary, unless a test points userLockDir somewhere, the
+	// profile locks go under the config directory (which tests set to a
+	// temp dir), so no test ever creates a file in the real user directory.
+	if testing.Testing() {
+		return "", errNoUserLockDir
+	}
+	d, err := os.UserCacheDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(d, "bronto", "locks"), nil
+}
+
+// configLockPath is the lock file for name under <config>/bronto/locks. Lock
+// files are never deleted.
+func configLockPath(name string) (string, error) {
 	base, err := configBase()
 	if err != nil {
 		return "", err
@@ -218,17 +258,30 @@ func lockPath(name string) (string, error) {
 	return filepath.Join(base, "locks", name+".lock"), nil
 }
 
-// lockFile takes the lock named name. It waits up to wait, then returns a
-// no-op unlock so the caller proceeds unlocked (its re-read guards stay as
-// the fallback), as it does when the lock can't be set up at all. Only a
-// cancelled ctx is an error.
-func lockFile(ctx context.Context, name string, wait time.Duration) (func(), error) {
+// profileLockPath is the lock file for name in the per-user lock directory.
+// When that directory can't be resolved or created (no home directory, a
+// read-only cache), it falls back to the config directory, where the lock
+// still serializes processes that share a config directory.
+func profileLockPath(name string) (string, error) {
+	if dir, err := userLockDir(); err == nil && dir != "" {
+		if os.MkdirAll(dir, 0o700) == nil { // #nosec G703 -- dir is the user's own cache dir
+			return filepath.Join(dir, name+".lock"), nil
+		}
+	}
+	return configLockPath(name)
+}
+
+// lockFile takes the lock at the path that pathFor gives for name. It waits
+// up to wait, then returns a no-op unlock so the caller proceeds unlocked
+// (its re-read guards stay as the fallback), as it does when the lock can't
+// be set up at all. Only a cancelled ctx is an error.
+func lockFile(ctx context.Context, pathFor func(string) (string, error), name string, wait time.Duration) (func(), error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	path, err := lockPath(name)
+	path, err := pathFor(name)
 	if err != nil {
-		return func() {}, nil //nolint:nilerr // no config dir: fail open, like an uncreatable lock file
+		return func() {}, nil //nolint:nilerr // no lock dir: fail open, like an uncreatable lock file
 	}
 	unlock, err := filelock.Lock(ctx, path, wait)
 	if err != nil {
@@ -240,16 +293,23 @@ func lockFile(ctx context.Context, name string, wait time.Duration) (func(), err
 	return unlock, nil
 }
 
+// profileLockName is the lock file name for a profile-scoped lock: a hash,
+// so any profile name makes a safe file name.
+func profileLockName(prefix, profile string) string {
+	sum := sha256.Sum256([]byte(prefix + account(profile)))
+	return hex.EncodeToString(sum[:])[:16]
+}
+
 // LockProfile serializes session refresh, login and logout for profile
-// across processes. Hold it around the read-modify-write of the profile's
-// credential and call unlock when done. Lock order: the profile lock, then
-// the credentials-file lock that Store, Delete and friends take themselves.
-// It never fails except for a cancelled ctx: after ProfileLockWait, or when
-// the lock file can't be created, it returns a no-op unlock. Holders must
-// keep their network calls within LockedNetworkBudget.
+// across processes, whatever their config directory. Hold it around the
+// read-modify-write of the profile's credential and call unlock when done.
+// Lock order: the profile lock, then the credentials-file lock that Store,
+// Delete and friends take themselves. It never fails except for a cancelled
+// ctx: after ProfileLockWait, or when the lock file can't be created, it
+// returns a no-op unlock. Holders must keep their network calls within
+// LockedNetworkBudget.
 func LockProfile(ctx context.Context, profile string) (unlock func(), err error) {
-	sum := sha256.Sum256([]byte(account(profile)))
-	return lockFile(ctx, hex.EncodeToString(sum[:])[:16], lockWait)
+	return lockFile(ctx, profileLockPath, profileLockName("", profile), lockWait)
 }
 
 // ErrLocked is LockOnce's answer when another process holds the lock.
@@ -258,12 +318,12 @@ var ErrLocked = errors.New("held by another process")
 // LockOnce takes the lock named name, for work that may hold it for a long
 // time (a sign-up waiting for its email to be verified), so it doesn't wait:
 // it returns ErrLocked at once when another process holds it. Like
-// LockProfile, it fails open when the lock file can't be set up.
+// LockProfile, it lives in the per-user lock directory and fails open when
+// the lock file can't be set up.
 func LockOnce(ctx context.Context, name string) (unlock func(), err error) {
-	sum := sha256.Sum256([]byte("once:" + account(name)))
-	path, err := lockPath(hex.EncodeToString(sum[:])[:16])
+	path, err := profileLockPath(profileLockName("once:", name))
 	if err != nil {
-		return func() {}, nil //nolint:nilerr // no config dir: fail open, like an uncreatable lock file
+		return func() {}, nil //nolint:nilerr // no lock dir: fail open, like an uncreatable lock file
 	}
 	unlock, err = filelock.Lock(ctx, path, 50*time.Millisecond)
 	if errors.Is(err, filelock.ErrTimeout) {
@@ -348,7 +408,7 @@ func writeCredentials(path string, b []byte) error {
 // short (credentialsLockWait), since holders only rewrite one small file,
 // and it fails open like the profile lock.
 func mutateFileMap(fn func(m map[string]string) error) error {
-	unlock, err := lockFile(context.Background(), "credentials", credentialsLockWait)
+	unlock, err := lockFile(context.Background(), configLockPath, "credentials", credentialsLockWait)
 	if err != nil {
 		return err
 	}

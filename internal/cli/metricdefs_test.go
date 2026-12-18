@@ -472,31 +472,13 @@ func TestWidgetQueryErrors(t *testing.T) {
 	}
 }
 
-func TestDefinitionGetMaps500ToNotFound(t *testing.T) {
-	handler := func(listed bool) http.HandlerFunc {
-		return func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case "/metrics/definitions/" + mDef:
-				// Live (2026-10-21): a missing id answers 500.
-				w.WriteHeader(http.StatusInternalServerError)
-				_, _ = w.Write([]byte(`{"code":500,"details":"Internal Server Error"}`))
-			case "/metrics/definitions":
-				if listed {
-					_, _ = w.Write([]byte(`{"definitions":[{"id":"` + mDef + `","name":"d"}]}`))
-				} else {
-					_, _ = w.Write([]byte(`{"definitions":[]}`))
-				}
-			}
-		}
-	}
-	_, _, err := runResource(t, handler(false), "", "metrics", "definitions", "get", mDef)
+func TestDefinitionGetMissingIs404(t *testing.T) {
+	_, _, err := runResource(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"message":"Metric definition not found"}`))
+	}, "", "metrics", "definitions", "get", mDef)
 	if code := codeOf(err); code != "resource_not_found" {
 		t.Fatalf("missing definition: code = %q (%v)", code, err)
-	}
-	// A definition that exists keeps the real server error.
-	_, _, err = runResource(t, handler(true), "", "metrics", "definitions", "get", mDef)
-	if code := codeOf(err); code != "api_server_error" {
-		t.Fatalf("existing definition: code = %q (%v)", code, err)
 	}
 }
 
@@ -683,5 +665,109 @@ func TestMetricQueryRejectsBadFlags(t *testing.T) {
 	_, _, err := runResource(t, nil, `{"queries":[]}`, "metrics", "query", "--input", "-")
 	if codeOf(err) != "usage_invalid_body" {
 		t.Errorf("empty queries: %v", err)
+	}
+}
+
+// perBucketPayload has a grouped query, an ungrouped formula (so a range
+// request would be made without --per-bucket), string and number values,
+// and one point without a timestamp.
+const perBucketPayload = `{
+ "q": {"name": "q",
+   "queries": [{"name": "q", "unit_config": {"type": "time", "input": "milliseconds"}}],
+   "formulas": [{"name": "f", "expression": "q * 2"}],
+   "aggregates": [{"function": "COUNT", "value": 3}],
+   "series": [],
+   "groups_series": [
+     {"name": "svc-a", "stat": "AVG", "value": 2.0, "timeseries": [
+       {"@timestamp": "1796977599331", "value": "1.5"}, {"@timestamp": "1796977620000", "value": 2.5}]}]},
+ "f": {"name": "f", "queries": [], "formulas": [],
+   "aggregates": [{"function": "COUNT", "value": 2}, {"function": "AVG", "value": 4}],
+   "series": [{"@timestamp": "1796977620000", "value": "3.0"}, {"value": "5.0"}],
+   "groups_series": []}
+}`
+
+func TestDefinitionQueryPerBucketCSV(t *testing.T) {
+	s := &timeseriesServer{series: map[string]string{mDef: perBucketPayload}}
+	out, _, err := runResource(t, s.handler(t), "", "metrics", "definitions", "query", mDef, "--per-bucket", "-o", "csv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.queries) != 1 {
+		t.Fatalf("--per-bucket: timeseries calls = %d, want 1 (no formula range request)", len(s.queries))
+	}
+	want := "series,group,timestamp,value\n" +
+		"q,svc-a,2026-12-11T08:26:39.331Z,1.50\n" +
+		"q,svc-a,2026-12-11T08:27:00Z,2.50\n" +
+		"f,,2026-12-11T08:27:00Z,3\n" +
+		"f,,,5\n"
+	if out != want {
+		t.Errorf("csv =\n%s\nwant\n%s", out, want)
+	}
+}
+
+func TestDefinitionQueryPerBucketJSON(t *testing.T) {
+	s := &timeseriesServer{series: map[string]string{mDef: perBucketPayload}}
+	out, _, err := runResource(t, s.handler(t), "", "metrics", "definitions", "query", mDef, "--per-bucket", "-o", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []map[string]any
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if len(got) != 4 {
+		t.Fatalf("rows = %d\n%s", len(got), out)
+	}
+	if got[0]["series"] != "q" || got[0]["group"] != "svc-a" || got[0]["timestamp"] != "2026-12-11T08:26:39.331Z" || got[0]["value"] != 1.5 {
+		t.Errorf("row 0 = %v", got[0])
+	}
+	if got[3]["timestamp"] != "" || got[3]["value"] != 5.0 {
+		t.Errorf("row 3 = %v", got[3])
+	}
+}
+
+func TestDefinitionQueryPerBucketTable(t *testing.T) {
+	s := &timeseriesServer{series: map[string]string{mDef: perBucketPayload}}
+	out, _, err := runResource(t, s.handler(t), "", "metrics", "definitions", "query", mDef, "--per-bucket", "-o", "table")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"TIMESTAMP", "2026-12-11T08:26:39.331Z", "1.50 ms"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("table missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestWidgetQueryPerBucketHasDefinition(t *testing.T) {
+	s := &timeseriesServer{series: map[string]string{mDef: perBucketPayload, mDef2: perBucketPayload}}
+	out, _, err := runResource(t, s.handler(t), "", "widgets", "query", mWidget, "--per-bucket", "-o", "csv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.queries) != 2 {
+		t.Fatalf("timeseries calls = %d, want one per definition", len(s.queries))
+	}
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if lines[0] != "definition,series,group,timestamp,value" || len(lines) != 9 {
+		t.Fatalf("csv:\n%s", out)
+	}
+	if !strings.HasPrefix(lines[1], "checkout requests,q,svc-a,2026-12-11T08:26:39.331Z,1.50") {
+		t.Errorf("first row = %q", lines[1])
+	}
+}
+
+func TestMetricQueryPerBucketSkipsRangeRequest(t *testing.T) {
+	s := &tsSearchServer{reply: perBucketPayload}
+	out, _, err := runResource(t, s.handler(t), "", "metrics", "query", "--select", "count(*)", "-d", "checkout-api",
+		"--per-bucket", "-o", "csv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.bodies) != 1 {
+		t.Fatalf("search calls = %d, want 1", len(s.bodies))
+	}
+	if !strings.HasPrefix(out, "series,group,timestamp,value\nq,svc-a,2026-12-11T08:26:39.331Z,1.50\n") {
+		t.Errorf("csv:\n%s", out)
 	}
 }
