@@ -8,8 +8,9 @@
 # read-only token; `pull-request` can write to the repo but never sees the
 # keys, and only receives the rendered files as an artifact.
 #
-# PRs opened with GITHUB_TOKEN do not trigger other workflows (GitHub's
-# recursion guard); close and reopen the PR to run CI on it.
+# The PR is opened with the Bronto Community Bot app token: the repo does
+# not let GITHUB_TOKEN create pull requests, and a PR it opened would not
+# run CI anyway (GitHub's recursion guard).
 name: Docs videos (live)
 
 on:
@@ -19,8 +20,12 @@ on:
         description: "Space-separated tape names (default: the live set in docs/tapes/record.sh)"
         required: false
         default: ""
-  release:
-    types: [published]
+  # On a release tag, not on `release: published`: goreleaser publishes
+  # the release with GITHUB_TOKEN, and events that token causes start no
+  # other workflow. The tapes are recorded from the default branch either
+  # way. Prerelease tags (v1.2.0-rc.1) are skipped.
+  push:
+    tags: ["v*", "!v*-*"]
 
 permissions:
   contents: read
@@ -40,7 +45,20 @@ jobs:
       - name: Harden Runner
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
-          egress-policy: audit
+          egress-policy: block
+          # apt, ttyd, Go modules and vhs's browser as in docs.yml's
+          # docs-check; the Bronto API and ingestion for the live account.
+          allowed-endpoints: >
+            api.eu.bronto.io:443
+            api.github.com:443
+            azure.archive.ubuntu.com:80
+            github.com:443
+            ingestion.eu.bronto.io:443
+            packages.microsoft.com:443
+            proxy.golang.org:443
+            release-assets.githubusercontent.com:443
+            storage.googleapis.com:443
+            sum.golang.org:443
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -102,14 +120,17 @@ jobs:
     needs: record
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    # Writes go through the app token below, not GITHUB_TOKEN.
     permissions:
-      contents: write
-      pull-requests: write
+      contents: read
     steps:
       - name: Harden Runner
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
-          egress-policy: audit
+          egress-policy: block
+          allowed-endpoints: >
+            api.github.com:443
+            github.com:443
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -121,9 +142,21 @@ jobs:
           name: docs-tapes
           path: docs/cli/tapes
 
+      - name: Mint the bot token
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          # Org secrets, shared with spec-sync and the release workflow.
+          # The token is scoped to this repository (the action's default).
+          app-id: ${{ secrets.BRONTO_COMMUNITY_BOT_APP_ID }}
+          private-key: ${{ secrets.BRONTO_COMMUNITY_BOT_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
       - name: Open or update the PR
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
           BASE: ${{ github.event.repository.default_branch }}
           RUN_ID: ${{ github.run_id }}
         run: |
@@ -132,8 +165,9 @@ jobs:
             echo "::notice::Recorded videos are identical to $BASE; nothing to do."
             exit 0
           fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          bot_id=$(gh api "/users/${APP_SLUG}%5Bbot%5D" --jq .id)
+          git config user.name "${APP_SLUG}[bot]"
+          git config user.email "${bot_id}+${APP_SLUG}[bot]@users.noreply.github.com"
           git checkout -B "$branch"
           git add -- docs/cli/tapes/*.webm docs/cli/tapes/*.png
           git commit -m "docs: re-record videos against the live CI account" \
@@ -142,5 +176,5 @@ jobs:
           if [ -z "$(gh pr list --head "$branch" --base "$BASE" --state open --json number --jq '.[].number')" ]; then
             gh pr create --head "$branch" --base "$BASE" \
               --title "docs: re-record videos against the live CI account" \
-              --body "Videos and poster frames re-recorded with \`make docs-tapes-live\` (workflow run ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}). Check that they show no account data that should not be public. Text goldens are untouched (they stay mock-based). Close and reopen this PR to run CI."
+              --body "Videos and poster frames re-recorded with \`make docs-tapes-live\` (workflow run ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}). Check that they show no account data that should not be public. Text goldens are untouched (they stay mock-based)."
           fi
