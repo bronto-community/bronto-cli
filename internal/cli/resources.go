@@ -47,7 +47,11 @@ type resourceDesc struct {
 	// a limit have no cursor or offset, so a full page means rows may be
 	// missing: list warns, and name resolution says so on a miss.
 	ListLimit int
-	Columns   []string // table/csv columns; nil = auto via bronto.EventColumns
+	// CollectionFilter adds `list --collection <name>`, which keeps only
+	// rows whose "collection" equals one of the names (client-side: the
+	// list endpoint takes no such parameter).
+	CollectionFilter bool
+	Columns          []string // table/csv columns; nil = auto via bronto.EventColumns
 
 	// ListTransform, if set, enriches list rows for the human formats
 	// (table/csv) only — e.g. deriving a readable last_activity column.
@@ -285,8 +289,9 @@ var resourceRegistry = []resourceDesc{
 		// The raw /logs rows are unreadable as a table (duplicate name
 		// fields, a metadata blob with epoch floats); curate the human
 		// view and derive LAST_ACTIVITY from metadata.last_heartbeat_at.
-		Columns:       []string{"collection", "dataset", "last_activity", "log_id"},
-		ListTransform: datasetListRows},
+		Columns:          []string{"collection", "dataset", "last_activity", "log_id"},
+		ListTransform:    datasetListRows,
+		CollectionFilter: true},
 	// Read-only catalogs: list is the only verb the API documents.
 	{Name: "collections", Base: "/collections", Singular: "collection",
 		NoCreate: true, NoUpdate: true, NoDelete: true, NoGet: true,
@@ -759,13 +764,36 @@ func newResourceListCmd(desc resourceDesc) *cobra.Command {
 				app.Notef("Warning: the API returned its maximum of %d %s and cannot page further; any beyond them are not shown.\n",
 					desc.ListLimit, desc.plural())
 			}
+			if desc.CollectionFilter {
+				names, _ := cmd.Flags().GetStringSlice("collection")
+				payload = filterByCollection(payload, desc, names)
+			}
 			return printResourceList(cmd, app, desc, payload)
 		},
+	}
+	if desc.CollectionFilter {
+		cmd.Flags().StringSlice("collection", nil, "only list items in this collection (comma-separated or repeated)")
+		cmd.Example += "\n  bronto " + desc.display() + " list --collection prod"
 	}
 	if len(desc.SecretKeys) > 0 {
 		cmd.Flags().Bool("reveal", false, "show full secret values instead of masking them")
 	}
 	return cmd
+}
+
+// filterByCollection keeps the rows of a list payload whose "collection"
+// equals one of names. No names means no filtering.
+func filterByCollection(payload any, desc resourceDesc, names []string) any {
+	if len(names) == 0 {
+		return payload
+	}
+	keep := make([]any, 0)
+	for _, row := range rowsFromPayload(payload, desc.ListRowKeys...) {
+		if c, _ := row["collection"].(string); slices.Contains(names, c) {
+			keep = append(keep, row)
+		}
+	}
+	return keep
 }
 
 // printResourceList prints a list payload of desc's kind the way
