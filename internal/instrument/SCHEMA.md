@@ -21,7 +21,7 @@ for a version, except `detection.components[].name` and `playbook`.
 | `pull_request` | object | Cluster with `--pr` only: `repo` (owner/repo), `branch` (`bronto/instrument-cluster-<context>`, stable so a rerun updates it), `base` (omitted: the repository's default branch), `title`, `files[]` (paths in the repository: `--out`'s path in the clone plus each `files[].path`) |
 | `export` | object | How services send to Bronto, see below |
 | `detection` | object | What was found: `languages[]`; `components[]` (`name`, `category`: `agent-framework`, `llm-client`, `otel`, `otel-collector` or `obi`; `language`, `evidence`: the file or env var it came from, `playbook`); `services[]` (`name`, `namespace`, `kind`, `image`, `build`, `ports[]`, `network_mode`, `networks[]`, `one_shot` (a compose service another one waits for with `condition: service_completed_successfully`, such as a migration: no sidecar, not watched, and a note says so), `components[]`; for a compose service built locally, components come only from what its Dockerfile copies from the build context); `related[]` (other targets inside this one); `notes[]`; for cluster, `platform` (`name`: `gke-autopilot`, `eks-fargate` or `openshift`; `evidence`; `blocks`: OBI's privileged DaemonSet can't run there, so setup cluster stops with `instrument_cluster_unsupported` and prints no plan) |
-| `steps[]` | array | In order. `id` (`01-write_file`), `kind`, `tier`, `summary`, `service`, `playbook`, `files[]`, `env[]` (`name`, `value`), `command`, `recipe`, `automated` |
+| `steps[]` | array | In order. `id` (`01-write_file`), `kind`, `tier`, `summary`, `service`, `playbook`, `skill`, `files[]`, `env[]` (`name`, `value`), `command`, `recipe`, `automated` |
 | `files[]` | array | Files the plan creates or changes: `path` (relative to the target's directory; for compose, the compose file's directory; for cluster, `--out`), `action` (`create` or `modify`), `summary`, `content` (the full file after the change: for compose, the user's compose file with a `bronto-obi-<service>` sidecar per service, except a collector or OBI already there and services on the full tier (`pid` and `network_mode` `service:<service>`, privileged, no Docker socket; `OTEL_SERVICE_NAME` is the service name, the process is found by `OTEL_EBPF_OPEN_PORT`, or `OTEL_EBPF_AUTO_TARGET_EXE=*` without ports) and `bronto-collector` appended to `services`, all other bytes unchanged; with `--shared-obi`, one `bronto-obi` instead, privileged in the host's PID namespace with the Docker socket mounted; for cluster, Helm values whose OBI `discovery.instrument` selects each namespace chosen with `-n` (`k8s_namespace`), or with `--all-namespaces` `*` minus the system namespaces and `bronto`) |
 | `verify` | object | `command` (the exact `bronto setup verify` call), `service`, `services[]` (the `service.name` values the plan instruments, which `bronto setup` waits for after applying; at least one span from any of them is required, and one that sends nothing is information; empty means any), `genai_services[]` (those of `services` where detection found an agent framework or LLM client: only they must also send GenAI spans; omitted when there are none), `run_id`, `expect[]` (`traces`, plus `genai` when `genai_services` isn't empty), `spans[]` (the GenAI spans expected of `genai_services`: `operation`, `min`, `required`, `attributes[]`; omitted without them), `no_fields[]` (attributes that must be absent while content capture is off) |
 | `warnings[]` | array | Say these to the user before applying |
@@ -34,7 +34,7 @@ for a version, except `detection.components[].name` and `playbook`.
 | `kind` | Who | What to do |
 |---|---|---|
 | `write_file` | CLI (`automated: true`) | Write `files[]` whose path is in `steps[].files` |
-| `agent_edit` | agent | Change the code in `files` following the playbook named by `playbook`, in `internal/instrument/playbooks/` or the `bronto-instrument` skill. Keep any existing exporter. `recipe`, when present, names a canitrace recipe for the component (see below) |
+| `agent_edit` | agent | Change the code in `files` following the playbook named by `playbook`, in `internal/instrument/playbooks/` or the `bronto-instrument` skill. Keep any existing exporter. `recipe`, when present, names a canitrace recipe for the component (see below). A step with `skill` instead of `playbook` is the base layer: OpenTelemetry for the app's language, following that skill (see below); it comes before any GenAI step |
 | `set_env` | agent or user | Set `env[]` where the service runs (`.env`, compose `environment`, a deployment manifest, a secret store for the key) |
 | `run` | user or agent, or the CLI when `automated` | Run `command`, for example a deploy or a smoke run. `env[]` holds what the run needs. A `run` step without `command` or `env` means "use the app": make requests (for `genai_services`, some that reach an LLM). Compose's `docker compose up -d` is automated: `bronto setup compose` runs it unless `--no-up` |
 | `verify` | CLI | After applying, `bronto setup` waits for each service's first data itself (see Applying). Later, run `command` (or plain `bronto setup verify`). Exit 0: healthy, 7: needs attention (follow each failed check's `fix`), 6: no data yet (wait and retry; 1 is an unexpected error and 2 a usage error, each with an error envelope on stderr) |
@@ -284,3 +284,21 @@ rubric's version), `measured` (`from`, `to`: dates) and `href` (the
 subject's document, relative to canitrace's `api/v1/`). The recipe covers
 single LLM calls, not agent loops or tool calls; the playbook still says
 what the agent trace must look like.
+
+## OpenTelemetry skills (base layer)
+
+On an app's full tier (`--tier auto` picks it for code in Python, Node.js, Go,
+Java, .NET or Ruby, and for code with an agent framework or LLM client), the
+first `agent_edit` step per language has `skill`: `name` (`otel-python`,
+`otel-js`, `otel-go`, `otel-java`, `otel-dotnet` or `otel-ruby`), `language`
+(the detected language it is for), `repo`
+(`ollygarden/opentelemetry-agent-skills`), `version` (the release the CLI
+pins, `v1.1.0`) and `commit` (that release's commit). The step sets up the
+OpenTelemetry SDK, library instrumentation and the logging bridge; `_common.md`
+(Bronto's export rules: OTLP/HTTP, the service name, OTLP logs) wins where
+the two differ. `bronto setup app --agent` downloads the skill's files at
+`commit`, checks each against a SHA-256 sum built into the CLI, and keeps them
+in `<user cache dir>/bronto/ollygarden/<commit>/`; a mismatch stops it with
+`instrument_skill_checksum_mismatch`, a failed download with
+`instrument_skill_download_failed`. An app without GenAI code has no `genai`
+in `verify.expect`.

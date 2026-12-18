@@ -164,24 +164,35 @@ func newSetupAppCmd() *cobra.Command {
 		Short: "Plan instrumenting an application for Bronto: detect its frameworks and LLM clients, then show the plan",
 		Long: "Detects the languages, agent frameworks and LLM clients in a directory (default: the\n" +
 			"current one) and plans how to make it send traces, metrics and logs to Bronto. With\n" +
-			"--tier auto, code with an agent framework or LLM client gets the full tier: code changes\n" +
-			"a coding agent makes by following Bronto's playbook for the framework. The plan (shown,\n" +
-			"or JSON with --json) is the contract that agent works from. Remote repositories (owner/repo)\n" +
-			"aren't supported yet. Without --dry-run it prints the steps for you or your agent, then\n" +
-			"waits on a terminal for the app's first spans, or its first GenAI call when it calls an\n" +
-			"LLM (--wait, --no-wait). With --agent claude (prototype), Claude Code runs headless with\n" +
-			"the plan and the embedded playbooks, limited to editing files here and running the --smoke\n" +
-			"command; the CLI then runs the smoke command once with Bronto export and waits for its\n" +
-			"GenAI calls. In a git\n" +
-			"repository the agent's changes are committed on a new branch, bronto/setup-instrumentation,\n" +
-			"with your git configuration (if the commit fails they stay uncommitted). --agent none\n" +
-			"prints the agent prompt instead.\n\n" + existingAndUndoHelp,
+			"--tier auto, code in Python, Node.js, Go, Java, .NET or Ruby, or with an agent framework or\n" +
+			"LLM client, gets the full tier: code changes a coding agent makes by following the\n" +
+			"OpenTelemetry skill for the language (ollygarden/opentelemetry-agent-skills, pinned and\n" +
+			"checksum-verified) under Bronto's export rules, plus Bronto's GenAI playbook for an agent\n" +
+			"framework. The plan (shown, or JSON with --json) is the contract that agent works from.\n" +
+			"Remote repositories (owner/repo) aren't supported yet. Without --dry-run it prints the\n" +
+			"steps for you or your agent, then waits on a terminal for the app's first spans, or its\n" +
+			"first GenAI call when it calls an LLM (--wait, --no-wait). With --agent claude (prototype),\n" +
+			"Claude Code runs headless with the plan, the skill and the playbooks, limited to reading\n" +
+			"the repository and the skill, editing files here, running go mod tidy and go build for Go\n" +
+			"and a pinned copy of the smoke script, and fetching from package registries, GitHub and\n" +
+			"the OpenTelemetry docs. For an app that calls an LLM, the CLI then runs the smoke command\n" +
+			"once with Bronto export and waits for its GenAI calls. For any other app it checks that the\n" +
+			"app still builds (Go, Java, .NET, Ruby) or starts (Python, Node.js; --start names the\n" +
+			"command, as python=... or node=... when there are both); telemetry that arrives is shown\n" +
+			"as information, and bronto setup verify checks it later. The smoke run and the check run\n" +
+			"in a temporary copy, so they leave nothing behind; one that fails runs again on the code\n" +
+			"from before the agent, and failing there too it's not counted. In a git repository the\n" +
+			"agent's changes are committed on a new branch,\n" +
+			"bronto/setup-instrumentation, with your git configuration (if the commit fails they stay\n" +
+			"uncommitted). --agent none prints the agent prompt instead.\n\n" + existingAndUndoHelp,
 		Example: "  bronto setup app --dry-run\n" +
 			"  bronto setup app ./services/agent --dry-run --json\n" +
 			"  bronto setup app --tier baseline --dry-run\n" +
 			"  bronto setup app ./services/agent\n" +
 			"  bronto setup app --agent none > prompt.md\n" +
 			"  bronto setup app --agent claude --smoke ./smoke.sh --yes\n" +
+			"  bronto setup app ./services/api --agent claude --start 'npm run serve' --yes\n" +
+			"  bronto setup app --agent claude --start python='gunicorn app:app' --start node='npm start' --yes\n" +
 			"  bronto setup app --undo",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -1050,6 +1061,9 @@ func planText(p instrument.Plan, region string) string {
 		fmt.Fprintf(&b, "    %d. %s\n", n, s.Summary)
 		if s.Playbook != "" {
 			fmt.Fprintf(&b, "       playbook %s, in %s\n", s.Playbook, strings.Join(s.Files, ", "))
+		}
+		if s.Skill != nil {
+			fmt.Fprintf(&b, "       OpenTelemetry skill %s (%s %s)\n", s.Skill.Name, s.Skill.Repo, s.Skill.Version)
 		}
 		if s.Command != "" {
 			fmt.Fprintf(&b, "       $ %s\n", s.Command)

@@ -26,8 +26,12 @@ type ClaudeOptions struct {
 	// Dir is the target directory; the agent runs in it and may edit
 	// only files under it.
 	Dir string
-	// Smoke is the one shell command the agent may run.
+	// Smoke is the pinned smoke command the agent may run, exactly: a copy
+	// of the script outside Dir, which the edit rules don't reach.
 	Smoke string
+	// ReadDirs are directories the agent may read besides Dir: the git
+	// work tree Dir is in, the downloaded OpenTelemetry skills.
+	ReadDirs []string
 	// MaxTurns and MaxBudgetUSD cap a run; zero leaves the cap out.
 	MaxTurns     int
 	MaxBudgetUSD float64
@@ -38,6 +42,35 @@ type ClaudeOptions struct {
 	// OnEvent, when set, gets each tool call and file edit as the stream
 	// reports it, for a live view.
 	OnEvent func(Event)
+	// Commands are the other shell commands the agent may run, each
+	// exactly: the check run's build commands (go build, mvn compile).
+	Commands []string
+	// WebDomains are the hosts the agent may fetch from with WebFetch,
+	// to look up package versions; none leaves WebFetch out. Ignored with
+	// Bare, which offers no WebFetch, and without WebFetchGuard.
+	WebDomains []string
+	// WebFetchGuard is the shell command (quoted as needed) of a
+	// PreToolUse hook that gets WebDomains as arguments and refuses any
+	// other host: Claude Code lets WebFetch reach its own pre-approved
+	// documentation hosts whatever the allow rules say, and only a deny
+	// rule or a hook stops that. Empty: no WebFetch.
+	WebFetchGuard string
+}
+
+// WebDomains are the hosts an agent following an OpenTelemetry skill may
+// fetch from (no Go module proxy or pkg.go.dev: both fetch arbitrary
+// module origins, so a URL could carry data out; Go versions come from
+// GitHub releases): the package registries of the supported languages, GitHub,
+// and the OpenTelemetry docs and ecosystem explorer, where the skills look
+// up current versions, release notes and what an instrumentation emits.
+var WebDomains = []string{
+	"pypi.org", "files.pythonhosted.org",
+	"registry.npmjs.org",
+	"repo1.maven.org", "search.maven.org",
+	"api.nuget.org", "nuget.org", "www.nuget.org",
+	"rubygems.org",
+	"github.com", "api.github.com", "raw.githubusercontent.com",
+	"opentelemetry.io", "explorer.opentelemetry.io",
 }
 
 // Tools is the tool set the agent is offered, with --bare or without.
@@ -45,23 +78,70 @@ type ClaudeOptions struct {
 // --tools says; passing them as --tools gives a logged-in run the same
 // set, so the prompt and the permission rules hold in both modes. New
 // files are created with Edit and an empty old_string; the prompt lists
-// the target's files, so no search tools are needed.
+// the target's files, so no search tools are needed. A run with
+// WebDomains (not Bare) also gets WebFetch, limited to those hosts.
 var Tools = []string{"Bash", "Edit", "Read"}
 
-// AllowedTools are the permission rules: read, edit under the working
-// directory, and run the smoke command. Anything else is denied.
+// AllowedTools are the permission rules: read the target and readDirs
+// (its git work tree, the downloaded OpenTelemetry skills), and edit under
+// the target. Anything else is denied. The smoke command the agent may
+// run (ClaudeOptions.Smoke) is a pinned copy outside the target: it could
+// otherwise edit the script, then run it.
 //
-// dir is the resolved target. The edit rule uses its absolute path with
-// Claude Code's "//" prefix (a single "/" anchors at the settings source,
-// "./" at the current directory, which does not match once symlinks like
-// /tmp -> /private/tmp are resolved).
-func AllowedTools(dir, smoke string) []string {
-	glob := "/" + filepath.ToSlash(dir) + "/**" // "/" + "/abs/path" gives the "//" anchor
-	tools := []string{"Read", "Edit(" + glob + ")"}
-	if smoke != "" {
-		tools = append(tools, "Bash("+smoke+")", "Bash("+smoke+":*)")
+// dir is the resolved target. The rules use absolute paths with Claude
+// Code's "//" prefix (a single "/" anchors at the settings source, "./" at
+// the current directory, which does not match once symlinks like /tmp ->
+// /private/tmp are resolved).
+func AllowedTools(dir string, readDirs ...string) []string {
+	tools := []string{"Read(" + pathGlob(dir) + ")"}
+	for _, d := range readDirs {
+		if d != "" && d != dir {
+			tools = append(tools, "Read("+pathGlob(d)+")")
+		}
+	}
+	return append(tools, "Edit("+pathGlob(dir)+")")
+}
+
+// pathGlob is a permission rule's pattern for everything under dir.
+func pathGlob(dir string) string {
+	return "/" + filepath.ToSlash(dir) + "/**" // "/" + "/abs/path" gives the "//" anchor
+}
+
+// allowedTools are AllowedTools plus the options' commands (each exactly
+// as given) and, outside Bare, WebFetch for WebDomains only.
+func allowedTools(o ClaudeOptions) []string {
+	tools := AllowedTools(o.Dir, o.ReadDirs...)
+	if o.Smoke != "" {
+		tools = append(tools, "Bash("+o.Smoke+")")
+	}
+	for _, c := range o.Commands {
+		tools = append(tools, "Bash("+c+")")
+	}
+	for _, d := range webDomains(o) {
+		tools = append(tools, "WebFetch(domain:"+d+")")
 	}
 	return tools
+}
+
+func webDomains(o ClaudeOptions) []string {
+	if o.Bare || o.WebFetchGuard == "" {
+		return nil
+	}
+	return o.WebDomains
+}
+
+// guardSettings is the --settings value with the WebFetch guard hook.
+func guardSettings(o ClaudeOptions) string {
+	command := o.WebFetchGuard
+	for _, d := range webDomains(o) {
+		command += " " + d
+	}
+	hook := map[string]any{"hooks": map[string]any{"PreToolUse": []any{map[string]any{
+		"matcher": "WebFetch",
+		"hooks":   []any{map[string]any{"type": "command", "command": command}},
+	}}}}
+	b, _ := json.Marshal(hook)
+	return string(b)
 }
 
 // ClaudeArgs are the arguments for claude. The prompt goes on stdin. In
@@ -76,12 +156,21 @@ func ClaudeArgs(o ClaudeOptions) []string {
 		"--setting-sources", "",
 		"--strict-mcp-config",
 		"--no-session-persistence",
-		"--tools", strings.Join(Tools, ","),
 	}
-	for _, t := range AllowedTools(o.Dir, o.Smoke) {
+	tools := Tools
+	if len(webDomains(o)) > 0 {
+		tools = append(append([]string{}, Tools...), "WebFetch")
+	}
+	args = append(args, "--tools", strings.Join(tools, ","))
+	for _, t := range allowedTools(o) {
 		args = append(args, "--allowedTools", t)
 	}
-	args = append(args, "--disallowedTools", "WebFetch", "--disallowedTools", "WebSearch")
+	if len(webDomains(o)) == 0 {
+		args = append(args, "--disallowedTools", "WebFetch")
+	} else {
+		args = append(args, "--settings", guardSettings(o))
+	}
+	args = append(args, "--disallowedTools", "WebSearch")
 	if o.MaxTurns > 0 {
 		args = append(args, "--max-turns", strconv.Itoa(o.MaxTurns))
 	}

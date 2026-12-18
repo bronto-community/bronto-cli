@@ -83,6 +83,21 @@
       "id": "01-agent_edit",
       "kind": "agent_edit",
       "tier": "full",
+      "summary": "Set up OpenTelemetry in the python code: traces, metrics and logs over OTLP/HTTP, and instrumentation for the libraries it uses",
+      "service": "app-pydantic",
+      "skill": {
+        "name": "otel-python",
+        "language": "python",
+        "repo": "ollygarden/opentelemetry-agent-skills",
+        "version": "v1.1.0",
+        "commit": "7629532a1735e960018220734069a149d6840516"
+      },
+      "automated": false
+    },
+    {
+      "id": "02-agent_edit",
+      "kind": "agent_edit",
+      "tier": "full",
       "summary": "Instrument pydantic-ai (python) with GenAI semantic conventions; message content off",
       "service": "app-pydantic",
       "playbook": "pydantic-ai",
@@ -92,7 +107,7 @@
       "automated": false
     },
     {
-      "id": "02-set_env",
+      "id": "03-set_env",
       "kind": "set_env",
       "tier": "full",
       "summary": "Export OTLP/HTTP to Bronto where the service runs; the key comes from BRONTO_INGEST_KEY",
@@ -130,7 +145,7 @@
       "automated": false
     },
     {
-      "id": "03-run",
+      "id": "04-run",
       "kind": "run",
       "tier": "full",
       "summary": "Run the service and use it: make a request that reaches an LLM",
@@ -138,7 +153,7 @@
       "automated": false
     },
     {
-      "id": "04-verify",
+      "id": "05-verify",
       "kind": "verify",
       "tier": "full",
       "summary": "Wait for the service's spans in Bronto, GenAI spans included",

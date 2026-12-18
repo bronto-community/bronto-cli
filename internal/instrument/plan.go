@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/bronto-community/bronto-cli/internal/instrument/canitrace"
+	"github.com/bronto-community/bronto-cli/internal/instrument/ollygarden"
 )
 
 // NewRunID returns a run id: run-<yyyymmddhhmmss>-<4 random hex bytes>.
@@ -136,10 +137,13 @@ func appServiceName(d Detection) string {
 func planApp(p *Plan, d Detection, o Options) error {
 	service := appServiceName(d)
 	agentCode := d.HasCategory("agent-framework") || d.HasCategory("llm-client")
+	skills := baseSkills(d)
 	tier := o.Tier
 	if tier == TierAuto {
+		// Code instrumentation for every app in a language there is a
+		// skill for, AI or not; GenAI goes on top where it's found.
 		tier = TierBaseline
-		if agentCode {
+		if agentCode || len(skills) > 0 {
 			tier = TierFull
 		}
 	}
@@ -147,11 +151,21 @@ func planApp(p *Plan, d Detection, o Options) error {
 	p.Export = NewExport(o.Endpoint, service, o.ServiceNamespace, o.RunID, o.CaptureContent)
 	switch tier {
 	case TierFull:
-		if !agentCode {
-			p.Warnings = append(p.Warnings, "No agent framework or LLM client found; the full tier has nothing to follow. Check the detection, or use --tier baseline.")
+		if !agentCode && len(skills) == 0 {
+			p.Warnings = append(p.Warnings, "No supported language (Python, Node.js, Go, Java, .NET, Ruby), agent framework or LLM client found; the full tier has nothing to follow. Check the detection, or use --tier baseline.")
 		}
 		if d.HasCategory("otel") {
 			p.Warnings = append(p.Warnings, "OpenTelemetry is already set up in this code: add the Bronto exporter next to the existing one, never replace it.")
+		}
+		// The base layer first: the SDK, library instrumentation and logs
+		// for the app's language. GenAI instrumentation goes on top.
+		for i := range skills {
+			sk := skills[i]
+			summary := "Set up OpenTelemetry in the " + sk.Language + " code: traces, metrics and logs over OTLP/HTTP, and instrumentation for the libraries it uses"
+			if hasOTel(d, sk.Language) {
+				summary = "OpenTelemetry is already set up in the " + sk.Language + " code: send it to Bronto too and add what's missing, such as logs and library instrumentation"
+			}
+			p.Steps = append(p.Steps, Step{Kind: StepAgentEdit, Tier: TierFull, Service: service, Skill: &sk, Summary: summary})
 		}
 		frameworks := 0
 		for _, c := range d.Components {
@@ -222,6 +236,33 @@ func planApp(p *Plan, d Detection, o Options) error {
 	}
 	p.Steps = append(p.Steps, Step{Kind: StepVerify, Tier: tier, Command: p.Verify.Command, Automated: true, Summary: wait})
 	return nil
+}
+
+// baseSkills are the OpenTelemetry skills for an app's languages, one per
+// skill (JavaScript and TypeScript share otel-js), in language order.
+func baseSkills(d Detection) []SkillRef {
+	var out []SkillRef
+	seen := map[string]bool{}
+	for _, l := range d.Languages {
+		name := ollygarden.SkillFor(l)
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		out = append(out, SkillRef{Name: name, Language: l, Repo: ollygarden.Repo, Version: ollygarden.Version, Commit: ollygarden.Commit})
+	}
+	return out
+}
+
+// hasOTel reports whether detection found OpenTelemetry set up in code of
+// lang's family.
+func hasOTel(d Detection, lang string) bool {
+	for _, c := range d.Components {
+		if c.Category == "otel" && langFamily(c.Language) == langFamily(lang) {
+			return true
+		}
+	}
+	return false
 }
 
 // aiOnly is []string{service} when ai, else nil.

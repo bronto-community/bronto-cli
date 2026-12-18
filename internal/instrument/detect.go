@@ -129,6 +129,21 @@ func detectApp(t Target, include []string) (Detection, error) {
 	langs := map[string]bool{}
 	seen := map[string]int{} // name and language -> index in d.Components
 	var sources []string     // code and launch files, for otelWired
+	// A manifest makes its language one of the app's only where there is
+	// code in that language next to or below it (see manifestLanguages).
+	var manifests []langManifest
+	codeDirs := map[string]map[string]bool{} // language family -> dirs with its source files
+	manifest := func(lang, rel, path string) *langManifest {
+		manifests = append(manifests, langManifest{lang: lang, dir: filepath.ToSlash(filepath.Dir(filepath.FromSlash(rel))), abs: filepath.Dir(path)})
+		return &manifests[len(manifests)-1]
+	}
+	// genai marks a manifest that names an agent framework or LLM client:
+	// that is the app's code even where the walk sees no source.
+	genai := func(m *langManifest, p knownPackage) {
+		if m != nil && (p.category == "agent-framework" || p.category == "llm-client") {
+			m.genai = true
+		}
+	}
 	add := func(dep string, p knownPackage, lang, evidence string) {
 		key := p.name + "\x00" + lang
 		if i, ok := seen[key]; ok {
@@ -164,25 +179,39 @@ func detectApp(t Target, include []string) (Detection, error) {
 			name := e.Name()
 			switch {
 			case name == "pyproject.toml" || name == "setup.py" || name == "Pipfile" || strings.HasPrefix(name, "requirements") && strings.HasSuffix(name, ".txt"):
-				langs["python"] = true
+				m := manifest("python", rel, path)
 				for _, dep := range pythonDeps(path) {
 					if p, ok := pythonPackages[dep]; ok {
 						add(dep, p, "python", rel)
+						genai(m, p)
 					}
 				}
 			case name == "package.json":
-				langs[nodeLanguage(filepath.Dir(path))] = true
+				var m *langManifest
+				if !nodeToolingOnly(path) {
+					m = manifest(nodeLanguage(filepath.Dir(path)), rel, path)
+				}
 				for _, dep := range nodeDeps(path) {
 					if p, ok := nodePackages[dep]; ok {
 						add(dep, p, nodeLanguage(filepath.Dir(path)), rel)
+						genai(m, p)
 					}
 				}
 			case name == "go.mod":
-				langs["go"] = true
+				m := manifest("go", rel, path)
 				for _, dep := range goDeps(path) {
 					if p, ok := goModules[dep]; ok {
 						add(dep, p, "go", rel)
+						genai(m, p)
 					}
+				}
+			case name == "pom.xml" || name == "build.gradle" || name == "build.gradle.kts":
+				manifest("java", rel, path)
+			case strings.HasSuffix(name, ".csproj") || strings.HasSuffix(name, ".fsproj") || strings.HasSuffix(name, ".sln"):
+				manifest("dotnet", rel, path)
+			case name == "Gemfile":
+				if !gemfileTooling(path) {
+					manifest("ruby", rel, path)
 				}
 			case isComposeFile(name):
 				d.Related = append(d.Related, Target{Kind: KindCompose, Location: rel})
@@ -191,6 +220,12 @@ func detectApp(t Target, include []string) (Detection, error) {
 			}
 			if len(sources) < maxSourceFiles && isSourceFile(name) {
 				sources = append(sources, rel)
+			}
+			if fam := sourceFamily(name); fam != "" {
+				if codeDirs[fam] == nil {
+					codeDirs[fam] = map[string]bool{}
+				}
+				codeDirs[fam][filepath.ToSlash(filepath.Dir(filepath.FromSlash(rel)))] = true
 			}
 			return nil
 		})
@@ -201,6 +236,9 @@ func detectApp(t Target, include []string) (Detection, error) {
 		}
 	}
 	d.Components, d.Notes = requireOTelInCode(root, sources, d.Components, d.Notes)
+	for _, l := range manifestLanguages(manifests, codeDirs) {
+		langs[l] = true
+	}
 	for l := range langs {
 		d.Languages = append(d.Languages, l)
 	}
@@ -208,6 +246,110 @@ func detectApp(t Target, include []string) (Detection, error) {
 	sortComponents(d.Components)
 	return d, nil
 }
+
+// langManifest is a language's manifest: its directory relative to the
+// target, and absolute.
+type langManifest struct {
+	lang, dir, abs string
+	// genai: it names an agent framework or LLM client.
+	genai bool
+}
+
+// docsDirs hold documentation sites and the like: a manifest in one (a
+// Jekyll Gemfile, a docs site's package.json) isn't the app's.
+var docsDirs = map[string]bool{"docs": true, "doc": true, "documentation": true, "website": true, "site": true, "_site": true}
+
+// manifestLanguages are the languages of the manifests that aren't in a
+// docs directory and have source code in their language in their own
+// directory or below, or name an agent framework or LLM client (Java also counts src/main/java, kotlin or scala,
+// which can sit deeper than the walk goes).
+func manifestLanguages(ms []langManifest, codeDirs map[string]map[string]bool) []string {
+	var out []string
+	for _, m := range ms {
+		if slices.ContainsFunc(strings.Split(m.dir, "/"), func(part string) bool { return docsDirs[part] }) {
+			continue
+		}
+		has := m.genai
+		for dir := range codeDirs[langFamily(m.lang)] {
+			if m.dir == "." || dir == m.dir || strings.HasPrefix(dir, m.dir+"/") {
+				has = true
+				break
+			}
+		}
+		if !has && m.lang == "java" {
+			for _, src := range []string{"java", "kotlin", "scala"} {
+				if info, err := os.Stat(filepath.Join(m.abs, "src", "main", src)); err == nil && info.IsDir() {
+					has = true
+				}
+			}
+		}
+		if has && !slices.Contains(out, m.lang) {
+			out = append(out, m.lang)
+		}
+	}
+	return out
+}
+
+// sourceFamily is the language family of a source file, "" for anything
+// else: tool configuration (eslint.config.js, .prettierrc.js), type
+// declarations and setup.py aren't the app's code.
+func sourceFamily(name string) string {
+	ext := filepath.Ext(name)
+	switch ext {
+	case ".py":
+		if name == "setup.py" {
+			return ""
+		}
+		return "python"
+	case ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts":
+		base := strings.TrimSuffix(name, ext)
+		if strings.HasPrefix(name, ".") || strings.HasSuffix(base, ".config") || strings.HasSuffix(base, ".d") {
+			return ""
+		}
+		return "node"
+	case ".go":
+		return "go"
+	case ".java", ".kt", ".scala", ".groovy":
+		return "java"
+	case ".cs", ".fs", ".vb":
+		return "dotnet"
+	case ".rb":
+		return "ruby"
+	}
+	return ""
+}
+
+// nodeToolingOnly is a package.json that only holds development tools
+// (husky, prettier, a linter): no dependencies, no main, bin or start.
+func nodeToolingOnly(path string) bool {
+	b, err := os.ReadFile(path) // #nosec G304 -- a manifest inside the target the user named
+	if err != nil {
+		return true
+	}
+	var pkg struct {
+		Main    string            `json:"main"`
+		Module  string            `json:"module"`
+		Bin     json.RawMessage   `json:"bin"`
+		Deps    map[string]string `json:"dependencies"`
+		Scripts map[string]string `json:"scripts"`
+	}
+	if json.Unmarshal(b, &pkg) != nil {
+		return true
+	}
+	return len(pkg.Deps) == 0 && pkg.Main == "" && pkg.Module == "" && len(pkg.Bin) == 0 && pkg.Scripts["start"] == ""
+}
+
+// gemfileTooling is a Gemfile for a site generator (Jekyll, GitHub Pages),
+// not an app.
+func gemfileTooling(path string) bool {
+	b, err := os.ReadFile(path) // #nosec G304 -- a manifest inside the target the user named
+	if err != nil {
+		return true
+	}
+	return siteGem.Match(b)
+}
+
+var siteGem = regexp.MustCompile(`(?m)^\s*gem\s+['"](jekyll|github-pages)['"]`)
 
 // maxSourceFiles and maxSourceBytes bound the scan for OpenTelemetry
 // set-up code.

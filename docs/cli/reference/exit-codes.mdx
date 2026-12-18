@@ -32,6 +32,14 @@ arrived but a service that calls an LLM sent no GenAI call, and `6` when nothing
 that wait with Ctrl-C exits `0`, since the setup is done. `6` and `7` are used by no other
 command, so they never collide with a usage error (`2`, with an envelope on stderr) or an unexpected one (`1`).
 
+`bronto setup app --agent claude` also exits `1` without an error envelope when its run of the
+app after the agent's changes fails, with the status in the summary: `smoke_failed` when the smoke
+command of an app that calls an LLM fails, `check_failed` when the check of any other app (that it
+still builds or starts) fails. Both run in a temporary copy of the app, and again on the code from before the agent's
+changes when they fail. A check that fails there too doesn't count: it's `not_checked`. A smoke
+run that fails there too still exits `1`, since nothing could be verified, and the summary says it
+failed before the agent's changes too. Ctrl-C during that run exits `130`.
+
 When `bronto` runs an [exec plugin](/cli/extend/plugins), the plugin's own exit code passes
 through unchanged.
 
@@ -183,6 +191,8 @@ Every code `bronto` emits is listed below. Scripts should match on `code`.
 | `instrument_apply_failed` | 1 | `bronto setup compose` or `cluster` couldn't carry out the plan: a file couldn't be written, `git`, `kubectl`, `helm` or `docker compose up` failed, or the GitHub API refused the `--pr` pull request. What was already done is listed on stderr; applying again replaces it |
 | `instrument_undo_failed` | 1 | `bronto setup app`, `compose` or `cluster --undo` couldn't undo everything (a command failed, or a key couldn't be revoked); what was undone is listed on stderr, and rerunning `--undo` retries the rest |
 | `instrument_agent_failed` | 1 | `bronto setup app --agent claude`: the coding agent could not be started, ended without a result, was denied file edits, or changed no files |
+| `instrument_skill_download_failed` | 1 | `bronto setup app --agent`: an OpenTelemetry skill from ollygarden/opentelemetry-agent-skills couldn't be downloaded at the pinned release; nothing changed, and a rerun fetches only what isn't cached yet |
+| `instrument_skill_checksum_mismatch` | 1 | `bronto setup app --agent`: a downloaded OpenTelemetry skill file doesn't match the SHA-256 sum the CLI pins for it, so it wasn't used and nothing changed |
 | `api_unexpected_response` | 1 | the API answered with a body the command can't read |
 | `query_unknown_field` | 1 | `bronto query check --strict` found unknown fields |
 | `monitor_check_failed` | 1 | `bronto monitors check` found problems |

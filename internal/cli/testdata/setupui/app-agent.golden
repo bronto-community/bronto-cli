@@ -25,9 +25,11 @@ Open in Bronto: <LINK>
 == stderr:
 Plan: instrument app-pydantic in code (pydantic-ai, anthropic) → Bronto (eu)
   For you or your agent:
-    1. Instrument pydantic-ai (python) with GenAI semantic conventions; message content off
+    1. Set up OpenTelemetry in the python code: traces, metrics and logs over OTLP/HTTP, and instrumentation for the libraries it uses
+       OpenTelemetry skill otel-python (ollygarden/opentelemetry-agent-skills v1.1.0)
+    2. Instrument pydantic-ai (python) with GenAI semantic conventions; message content off
        playbook pydantic-ai, in pyproject.toml
-    2. Export OTLP/HTTP to Bronto where the service runs; the key comes from BRONTO_INGEST_KEY
+    3. Export OTLP/HTTP to Bronto where the service runs; the key comes from BRONTO_INGEST_KEY
        OTEL_EXPORTER_OTLP_ENDPOINT=https://ingestion.eu.bronto.io
        OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
        OTEL_EXPORTER_OTLP_HEADERS=x-bronto-api-key=${BRONTO_INGEST_KEY}
@@ -37,10 +39,10 @@ Plan: instrument app-pydantic in code (pydantic-ai, anthropic) → Bronto (eu)
        OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=false
   Message content off · full tier · the full plan: --dry-run --json
 Let Claude Code change the code in <TMP>/app-pydantic? [y/N]: 
-Running Claude Code (model sonnet, at most 30 turns, $3.00)...
+Running Claude Code (model sonnet, at most 50 turns, $5.00)...
   agent: tries Read <TMP>/app-pydantic/pyproject.toml
   agent: tries Edit <TMP>/app-pydantic/telemetry.py
 
-Smoke run (true)...
+Smoke run (true, in a temporary copy)...
 Waiting for the smoke run's GenAI calls (up to 1m)...
   ✓ app-pydantic  chat claude-sonnet-5-5      812 tokens  1.2 s

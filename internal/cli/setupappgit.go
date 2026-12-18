@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"github.com/bronto-community/bronto-cli/internal/instrument"
+	"github.com/bronto-community/bronto-cli/internal/instrument/agent"
+	"github.com/bronto-community/bronto-cli/internal/instrument/ollygarden"
 )
 
 // setup app --agent commits the agent's changes on a branch of their own,
@@ -75,14 +77,26 @@ func commitAgentChanges(ctx context.Context, dir string, changed []string, p ins
 	if _, err := gitIn(ctx, dir, append([]string{"add", "-A", "--"}, paths...)...); err != nil {
 		return undo(err)
 	}
-	msg := "Instrument " + p.Export.ServiceName + " with OpenTelemetry for Bronto\n\nChanges made by a coding agent following Bronto's playbooks (" + strings.Join(agentPlaybooks(p), ", ") +
-		"), from bronto setup app --agent. Message content " + onOffText(p.CaptureContent) + ".\nUndo: bronto setup app --undo\n"
+	msg := "Instrument " + p.Export.ServiceName + " with OpenTelemetry for Bronto\n\nChanges made by a coding agent following " + commitGuides(p) +
+		", from bronto setup app --agent. Message content " + onOffText(p.CaptureContent) + ".\nUndo: bronto setup app --undo\n"
 	args := append([]string{"commit", "-q", "-m", msg, "--"}, paths...)
 	if _, err := gitIn(ctx, dir, args...); err != nil {
 		return undo(err)
 	}
 	c.Commit, _ = gitIn(ctx, dir, "rev-parse", "HEAD")
 	return c
+}
+
+// commitGuides names what the agent followed, for the commit message.
+func commitGuides(p instrument.Plan) string {
+	var parts []string
+	if sk := agent.SkillNames(p); len(sk) > 0 {
+		parts = append(parts, "the OpenTelemetry skills of "+ollygarden.Repo+" "+ollygarden.Version+" ("+strings.Join(sk, ", ")+")")
+	}
+	if pb := agentPlaybooks(p); len(pb) > 0 {
+		parts = append(parts, "Bronto's playbooks ("+strings.Join(pb, ", ")+")")
+	}
+	return strings.Join(parts, " and ")
 }
 
 func agentPlaybooks(p instrument.Plan) []string {

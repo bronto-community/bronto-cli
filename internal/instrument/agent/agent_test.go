@@ -3,6 +3,7 @@ package agent
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -37,7 +38,7 @@ func TestBuildPrompt(t *testing.T) {
 	}
 	for _, want := range []string{
 		"/work/app (your current directory)",
-		"The only command you may run is `./smoke.sh`",
+		"You can't run the smoke command `./smoke.sh`",
 		"Message content capture is OFF",
 		"`${BRONTO_INGEST_KEY}`",
 		"OTEL_SERVICE_NAME=svc",
@@ -100,7 +101,7 @@ func TestBuildPromptSkipsMissingPlaybook(t *testing.T) {
 }
 
 func TestClaudeArgs(t *testing.T) {
-	args := ClaudeArgs(ClaudeOptions{Dir: "/private/tmp/app", Smoke: "./smoke.sh", MaxTurns: 30, MaxBudgetUSD: 2.5, Model: "sonnet"})
+	args := ClaudeArgs(ClaudeOptions{Dir: "/private/tmp/app", ReadDirs: []string{"/private/tmp", "/cache/skills/otel-python"}, MaxTurns: 30, MaxBudgetUSD: 2.5, Model: "sonnet"})
 	joined := strings.Join(args, " ")
 	for _, want := range []string{
 		"-p --output-format stream-json --verbose",
@@ -108,9 +109,10 @@ func TestClaudeArgs(t *testing.T) {
 		"--setting-sources  ",
 		"--strict-mcp-config",
 		"--tools Bash,Edit,Read",
+		"--allowedTools Read(//private/tmp/app/**)",
+		"--allowedTools Read(//private/tmp/**)",
+		"--allowedTools Read(//cache/skills/otel-python/**)",
 		"--allowedTools Edit(//private/tmp/app/**)",
-		"--allowedTools Bash(./smoke.sh)",
-		"--allowedTools Bash(./smoke.sh:*)",
 		"--disallowedTools WebFetch",
 		"--max-turns 30",
 		"--max-budget-usd 2.5",
@@ -123,8 +125,10 @@ func TestClaudeArgs(t *testing.T) {
 	if slices.Contains(args, "--bare") {
 		t.Error("--bare without Bare")
 	}
-	if slices.Contains(args, "Bash") || strings.Contains(joined, "Bash(*") {
-		t.Error("unrestricted Bash allowed")
+	// No unrestricted Read or Bash, and never the smoke command: the
+	// agent could edit the script, then run it.
+	if slices.Contains(args, "Bash") || slices.Contains(args, "Read") || strings.Contains(joined, "Bash(") {
+		t.Errorf("unrestricted Read, or a command allowed: %s", joined)
 	}
 
 	if strings.Contains(joined, "Write") || strings.Contains(joined, "Glob") || strings.Contains(joined, "Grep") {
@@ -147,7 +151,7 @@ func TestClaudeArgs(t *testing.T) {
 // name nothing else.
 func TestToolsMatchEveryMode(t *testing.T) {
 	for _, bare := range []bool{false, true} {
-		args := ClaudeArgs(ClaudeOptions{Dir: "/d", Smoke: "./smoke.sh", Bare: bare})
+		args := ClaudeArgs(ClaudeOptions{Dir: "/d", Commands: []string{"go mod tidy"}, Bare: bare})
 		i := slices.Index(args, "--tools")
 		if i < 0 || args[i+1] != "Bash,Edit,Read" {
 			t.Errorf("bare=%v: --tools = %v, want Bash,Edit,Read", bare, args)
@@ -246,7 +250,7 @@ func TestEditRulesUseResolvedPath(t *testing.T) {
 	if dir != want {
 		t.Fatalf("ResolveDir = %q, want %q", dir, want)
 	}
-	tools := AllowedTools(dir, "./smoke.sh")
+	tools := AllowedTools(dir)
 	w := "Edit(/" + want + "/**)"
 	if !slices.Contains(tools, w) {
 		t.Errorf("tools lack %q: %v", w, tools)
@@ -407,5 +411,125 @@ func TestParseStreamWriteOverExistingFileIsAModification(t *testing.T) {
 	}
 	if created["old.py"] || !created["new.py"] {
 		t.Errorf("Created = %v, want old.py false and new.py true", created)
+	}
+}
+
+// An agent following an OpenTelemetry skill may fetch from the allowlist
+// only, and run the check's build commands exactly; --bare offers no
+// WebFetch, so it gets none.
+func TestClaudeArgsWebAndCommands(t *testing.T) {
+	args := ClaudeArgs(ClaudeOptions{Dir: "/d", Commands: []string{"go mod tidy", "go build -o /dev/null ./..."}, WebDomains: WebDomains, WebFetchGuard: "'/usr/bin/bronto' setup webfetch-guard"})
+	joined := strings.Join(args, " ")
+	for _, want := range []string{
+		"--tools Bash,Edit,Read,WebFetch",
+		"--allowedTools Bash(go mod tidy)",
+		"--allowedTools Bash(go build -o /dev/null ./...)",
+		"--allowedTools WebFetch(domain:pypi.org)",
+		"--allowedTools WebFetch(domain:raw.githubusercontent.com)",
+		"--disallowedTools WebSearch",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("args lack %q: %s", want, joined)
+		}
+	}
+	if strings.Contains(joined, "--disallowedTools WebFetch") || slices.Contains(args, "WebFetch") || strings.Contains(joined, "Bash(go mod tidy:*)") {
+		t.Errorf("WebFetch unrestricted, denied, or a command widened: %s", joined)
+	}
+	for i, a := range args {
+		if i > 0 && args[i-1] == "--allowedTools" && strings.HasPrefix(a, "WebFetch(") {
+			d := strings.TrimSuffix(strings.TrimPrefix(a, "WebFetch(domain:"), ")")
+			if !slices.Contains(WebDomains, d) {
+				t.Errorf("rule %q isn't on the allowlist", a)
+			}
+		}
+	}
+	// Claude Code's pre-approved documentation hosts pass the allow rules
+	// by: the guard hook refuses every host but the allowlist.
+	i := slices.Index(args, "--settings")
+	if i < 0 {
+		t.Fatalf("no --settings with the WebFetch guard: %s", joined)
+	}
+	var settings struct {
+		Hooks struct {
+			PreToolUse []struct {
+				Matcher string `json:"matcher"`
+				Hooks   []struct{ Type, Command string }
+			}
+		}
+	}
+	if err := json.Unmarshal([]byte(args[i+1]), &settings); err != nil {
+		t.Fatal(err)
+	}
+	if h := settings.Hooks.PreToolUse; len(h) != 1 || h[0].Matcher != "WebFetch" || len(h[0].Hooks) != 1 ||
+		h[0].Hooks[0].Command != "'/usr/bin/bronto' setup webfetch-guard "+strings.Join(WebDomains, " ") {
+		t.Errorf("guard hook = %+v", h)
+	}
+	for name, o := range map[string]ClaudeOptions{
+		"bare":     {Dir: "/d", Bare: true, WebDomains: WebDomains, WebFetchGuard: "g"},
+		"no guard": {Dir: "/d", WebDomains: WebDomains},
+	} {
+		got := strings.Join(ClaudeArgs(o), " ")
+		if strings.Contains(got, "WebFetch(") || !strings.Contains(got, "--tools Bash,Edit,Read ") || !strings.Contains(got, "--disallowedTools WebFetch") || strings.Contains(got, "--settings") {
+			t.Errorf("%s: %s", name, got)
+		}
+	}
+}
+
+// The agent may run the smoke command only as its pinned copy, outside
+// the directory its edit rules cover: never the script it can edit.
+func TestClaudeArgsPinnedSmoke(t *testing.T) {
+	args := ClaudeArgs(ClaudeOptions{Dir: "/work/app", Smoke: "/tmp/bronto-smoke-1/app/smoke.sh"})
+	var bash []string
+	for i, a := range args {
+		if i > 0 && args[i-1] == "--allowedTools" && strings.HasPrefix(a, "Bash(") {
+			bash = append(bash, a)
+		}
+	}
+	if !slices.Equal(bash, []string{"Bash(/tmp/bronto-smoke-1/app/smoke.sh)"}) {
+		t.Errorf("Bash rules = %v", bash)
+	}
+	if strings.HasPrefix("/tmp/bronto-smoke-1/app/smoke.sh", "/work/app/") {
+		t.Error("the pinned copy is under the editable directory")
+	}
+}
+
+func TestWebFetchAllowed(t *testing.T) {
+	hosts := []string{"pypi.org", "github.com"}
+	for in, want := range map[string]bool{
+		`{"tool_name":"WebFetch","tool_input":{"url":"https://pypi.org/pypi/flask/json"}}`:  true,
+		`{"tool_name":"WebFetch","tool_input":{"url":"https://PyPI.org./simple"}}`:          true,
+		`{"tool_name":"WebFetch","tool_input":{"url":"https://docs.python.org/3/"}}`:        false,
+		`{"tool_name":"WebFetch","tool_input":{"url":"https://evil.pypi.org.example/"}}`:    false,
+		`{"tool_name":"WebFetch","tool_input":{"url":"https://github.com@evil.example/x"}}`: false,
+		`{"tool_name":"WebFetch","tool_input":{"url":"not a url"}}`:                         false,
+		`not json`: false,
+	} {
+		if got, why := WebFetchAllowed(strings.NewReader(in), hosts); got != want {
+			t.Errorf("%s: allowed = %v (%s), want %v", in, got, why, want)
+		}
+	}
+}
+
+// The prompt for a base-only plan: the skill to read first, no GenAI
+// content rule, and the commands it may run.
+func TestBuildSkillPrompt(t *testing.T) {
+	sk := &instrument.SkillRef{Name: "otel-java", Language: "java"}
+	in := PromptInput{Plan: testPlan(instrument.Step{Kind: instrument.StepAgentEdit, Skill: sk, Summary: "Set up OpenTelemetry"}), Dir: "/d"}
+	got, err := BuildPrompt(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"sends traces, metrics and logs to Bronto", "`otel-java` (java): not downloaded", "You can't run commands", "You can't fetch anything from the web", "## Playbook: _common.md"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("prompt lacks %q", want)
+		}
+	}
+	for _, bad := range []string{"Message content capture", "one agent run arrives", "examples/instrument/"} {
+		if strings.Contains(got, bad) {
+			t.Errorf("base-only prompt has %q", bad)
+		}
+	}
+	if GenAISteps(in.Plan) || len(Skills(in.Plan)) != 1 || len(Playbooks(in.Plan)) != 0 {
+		t.Errorf("GenAISteps %v, Skills %v", GenAISteps(in.Plan), Skills(in.Plan))
 	}
 }

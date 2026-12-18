@@ -2,9 +2,11 @@
 == stdout:
 Plan: instrument app-pydantic in code (pydantic-ai, anthropic) → Bronto (eu)
   For you or your agent:
-    1. Instrument pydantic-ai (python) with GenAI semantic conventions; message content off
+    1. Set up OpenTelemetry in the python code: traces, metrics and logs over OTLP/HTTP, and instrumentation for the libraries it uses
+       OpenTelemetry skill otel-python (ollygarden/opentelemetry-agent-skills v1.1.0)
+    2. Instrument pydantic-ai (python) with GenAI semantic conventions; message content off
        playbook pydantic-ai, in pyproject.toml
-    2. Export OTLP/HTTP to Bronto where the service runs; the key comes from BRONTO_INGEST_KEY
+    3. Export OTLP/HTTP to Bronto where the service runs; the key comes from BRONTO_INGEST_KEY
        OTEL_EXPORTER_OTLP_ENDPOINT=https://ingestion.eu.bronto.io
        OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
        OTEL_EXPORTER_OTLP_HEADERS=x-bronto-api-key=${BRONTO_INGEST_KEY}
@@ -19,8 +21,9 @@ Data is in Bronto → <LINK>
 
 == stderr:
 Next, for you or your agent:
-  1. Instrument pydantic-ai (python) with GenAI semantic conventions; message content off
-  2. Export OTLP/HTTP to Bronto where the service runs; the key comes from BRONTO_INGEST_KEY
+  1. Set up OpenTelemetry in the python code: traces, metrics and logs over OTLP/HTTP, and instrumentation for the libraries it uses
+  2. Instrument pydantic-ai (python) with GenAI semantic conventions; message content off
+  3. Export OTLP/HTTP to Bronto where the service runs; the key comes from BRONTO_INGEST_KEY
      OTEL_EXPORTER_OTLP_ENDPOINT=https://ingestion.eu.bronto.io
      OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
      OTEL_EXPORTER_OTLP_HEADERS=x-bronto-api-key=${BRONTO_INGEST_KEY}

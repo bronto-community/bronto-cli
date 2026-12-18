@@ -491,18 +491,21 @@ func TestPlanApp(t *testing.T) {
 	}
 	var playbooks []string
 	for _, s := range p.Steps {
-		if s.Kind == StepAgentEdit {
+		if s.Kind == StepAgentEdit && s.Skill != nil {
+			playbooks = append(playbooks, "skill:"+s.Skill.Name)
+		} else if s.Kind == StepAgentEdit {
 			playbooks = append(playbooks, s.Playbook)
 		}
 	}
-	// The anthropic client is covered by the framework's playbook.
-	if !reflect.DeepEqual(playbooks, []string{"pydantic-ai"}) {
+	// The base layer (the language's OpenTelemetry skill) first; the
+	// anthropic client is covered by the framework's playbook.
+	if !reflect.DeepEqual(playbooks, []string{"skill:otel-python", "pydantic-ai"}) {
 		t.Errorf("agent steps = %v", playbooks)
 	}
 	if p.Verify.Command != "bronto setup verify --service app-pydantic --expect genai" {
 		t.Errorf("verify command = %q", p.Verify.Command)
 	}
-	if last := p.Steps[len(p.Steps)-1]; last.Kind != StepVerify || last.ID != "04-verify" {
+	if last := p.Steps[len(p.Steps)-1]; last.Kind != StepVerify || last.ID != "05-verify" {
 		t.Errorf("last step = %+v", last)
 	}
 	b := planGolden(t, "app-baseline", d, Options{Tier: TierBaseline})

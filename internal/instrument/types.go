@@ -182,9 +182,22 @@ type Step struct {
 	// Recipe is the canitrace recipe for what an agent_edit step
 	// instruments, when the embedded canitrace data has one.
 	Recipe *canitrace.Ref `json:"recipe,omitempty"`
+	// Skill is the OpenTelemetry agent skill a base-instrumentation
+	// agent_edit step follows (an app's language, no GenAI).
+	Skill *SkillRef `json:"skill,omitempty"`
 	// Automated: the CLI can carry the step out itself on apply. Steps that
 	// are not automated are for the user or their coding agent.
 	Automated bool `json:"automated"`
+}
+
+// SkillRef names a language skill of ollygarden/opentelemetry-agent-skills
+// at the release and commit the CLI pins.
+type SkillRef struct {
+	Name     string `json:"name"` // otel-python, otel-js, otel-go, otel-java, otel-dotnet, otel-ruby
+	Language string `json:"language"`
+	Repo     string `json:"repo"`
+	Version  string `json:"version"`
+	Commit   string `json:"commit"`
 }
 
 // FileAction is what happens to a file.

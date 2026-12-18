@@ -19,15 +19,53 @@ Each command takes `--dry-run` to show the plan and stop. `--json` prints it as 
 Two ways to get telemetry, picked with `--tier`:
 
 - **Baseline (zero code).** [OBI](https://opentelemetry.io/docs/zero-code/obi/), OpenTelemetry eBPF Instrumentation, watches your processes from the kernel. It records HTTP, gRPC, SQL, Redis and Kafka calls, and calls to LLM providers and MCP servers with model, tokens and timing, and sends them through an OpenTelemetry Collector to Bronto. Nothing in your code changes. It is the default for compose stacks and clusters, and covers every service in them.
-- **Full (code changes).** A coding agent instruments the code by following the framework's playbook, so one agent run becomes one trace with its steps. It is the default for a directory with an agent framework or an LLM client. `bronto setup app` prints the steps (or `--dry-run --json` for the plan); `--agent claude` has Claude Code make them.
+- **Full (code changes).** A coding agent instruments the code: the OpenTelemetry SDK, instrumentation for the libraries the app uses and its logs, following the OpenTelemetry skill for its language, with Bronto's export rules on top. Where there's an agent framework, the framework's playbook adds GenAI instrumentation, so one agent run becomes one trace with its steps. It is the default for a directory with Python, Node.js, Go, Java, .NET or Ruby code, and for one with an agent framework or an LLM client. `bronto setup app` prints the steps (or `--dry-run --json` for the plan); `--agent claude` has Claude Code make them.
 
 What each command does:
 
 | Command | Changes | After applying |
 | --- | --- | --- |
-| `setup app` | Code, by you or your agent | Runs your smoke command once with Bronto export (`--agent claude`) |
+| `setup app` | Code, by you or your agent | With `--agent claude`: for an app that calls an LLM, runs your smoke command once with Bronto export; for any other app, checks that it still builds or starts |
 | `setup compose` | Adds an OBI sidecar per service (not to a one-shot job such as a migration that another service waits for with `condition: service_completed_successfully`) and a collector to your compose file | Offers `docker compose up -d` |
 | `setup cluster` | Writes Helm values for the namespaces you choose (a local git branch when `--out` is in a repository, or a GitHub pull request with `--pr`); `--apply` also installs OBI and a collector with `helm` | Waits for the workloads' first spans |
+
+## Code changes by a coding agent (app)
+
+```sh
+bronto setup app --agent claude --yes
+bronto setup app ./services/api --agent claude --start 'npm run serve' --yes
+bronto setup app . --agent claude --start python='gunicorn app:app' --start node='npm run serve' --yes
+bronto setup app --agent none > prompt.md
+```
+
+For the base layer, the agent follows the language skill from [ollygarden/opentelemetry-agent-skills](https://github.com/ollygarden/opentelemetry-agent-skills) (Apache-2.0): `otel-python`, `otel-js`, `otel-go`, `otel-java`, `otel-dotnet` or `otel-ruby`. The CLI pins one release, `v1.1.0`, by its commit. It downloads only the files of the skills it needs, checks each against a SHA-256 sum built into the CLI, and keeps them in your user cache directory (`bronto/ollygarden/<commit>/`), so a later run reuses them. A file that doesn't match stops setup with `instrument_skill_checksum_mismatch` before anything changes; a failed download stops it with `instrument_skill_download_failed`. The skill files are reading material for the agent: nothing in them is run. Where a skill and Bronto's rules differ, Bronto's win: OTLP/HTTP to Bronto's endpoint, configured through the standard `OTEL_*` variables, logs over OTLP, and the service name from the plan.
+
+The agent can read only the app's directory (the whole repository when it's in one) and the downloaded skills, and edit only files in the app's directory. The skills look up current package versions and documentation, so the agent may fetch pages, but only from the package registries, GitHub and the OpenTelemetry docs: `pypi.org`, `files.pythonhosted.org`, `registry.npmjs.org`, `repo1.maven.org`, `search.maven.org`, `api.nuget.org`, `nuget.org`, `www.nuget.org`, `rubygems.org`, `github.com`, `api.github.com`, `raw.githubusercontent.com`, `opentelemetry.io` and `explorer.opentelemetry.io`. The Go module proxy and `pkg.go.dev` aren't on the list, since they fetch from any module's origin and a URL could carry data out; the agent looks up Go module versions in the GitHub releases and tags of `open-telemetry/opentelemetry-go` and `opentelemetry-go-contrib` instead. Claude Code would also let it fetch from documentation sites it pre-approves itself, whatever the allow rules say, so the CLI adds a hook that refuses every host not on this list.
+
+With `ANTHROPIC_API_KEY` set, Claude Code runs in its minimal mode (`--bare`), which has no web fetch: the agent can't look anything up and works from the pinned skill files only, using the versions they name or that it knows, and says in its summary which ones it couldn't check.
+
+After the agent's changes, the CLI checks the app:
+
+| Language | Check | The agent may run it too |
+| --- | --- | --- |
+| Python | installs the dependencies into a new virtual environment, starts the app and stops it once it's up | no |
+| Node.js | `npm install --no-package-lock`, starts the app (`npm start`, or the package's main file) and stops it once it's up | no |
+| Go | `go build -o /dev/null ./...` | yes, and `go mod tidy` |
+| Java | `mvn -q compile` (or `./mvnw`), `gradle compileJava` (or `./gradlew`) | no |
+| .NET | `dotnet build` | no |
+| Ruby | `bundle install`, into the copy (`BUNDLE_PATH`) | no |
+
+The check runs in a temporary copy of the app, removed afterwards, so its installs and build outputs (`node_modules`, a virtual environment, `target/`, `bin/`, a rewritten `Gemfile.lock`) never land in your tree: the agent's commit is the only change. Packages are installed into the copy, never into your global environment: Python into a virtual environment in the copy, Node.js into the copy's `node_modules`, Ruby gems into the copy through `BUNDLE_PATH`. Go, Maven, Gradle and NuGet still use their usual download caches in your home directory. In a git repository the copy holds the repository's files, so paths outside the directory (a parent `pom.xml`, a Go `replace ../lib`) still resolve, including files git ignores, such as a local `.env` the app loads or a built `dist/` that Go code embeds; it leaves out installed dependencies (`node_modules`, `.venv`, `vendor/bundle`), and build outputs and caches git ignores (`target/`, `bin/`, `obj/`, `build/`, `.next/` and the like).
+
+An app is up when it is still running after 10 seconds, or when it exits with `0` before that. `--start '<command>'` names the start command when the CLI can't tell it from a `Procfile`, `manage.py`, `main.py`, `app.py`, a `start` script or the like. A plain command applies only when the check starts code in one language; when it starts both Python and Node.js code, say which with `--start python='<command>'` or `--start node='<command>'` (repeatable), or setup stops with `usage_invalid_flags`. `--smoke` (or `./smoke.sh`) replaces these checks, and doesn't go with `--start`.
+
+When the toolchain isn't installed, the start command is unknown or there's no `sh` to run it with (on Windows, Git for Windows has one), the summary says `not checked` and setup still succeeds. When a check fails, the CLI runs it again on a copy of the code taken before the agent ran: if it fails there too, the failure says nothing about the agent's change, so the check is `not checked` ("failed before instrumentation too"). Otherwise setup exits with code `1` (status `check_failed`). Ctrl-C during the check stops it and exits `130`.
+
+Whether telemetry arrives is not part of the check: an app may send nothing until it is used. When the check started the app and `BRONTO_INGEST_KEY` is set, the run exports to Bronto, and the CLI shows what arrived within 30 seconds (`--wait` changes that) as information only. Run the app where it runs, use it, and check with `bronto setup verify`.
+
+An app with an agent framework or LLM client gets both layers in one agent run: the base layer first, then the GenAI playbook. That run is capped at 50 turns and $5 (`--max-turns`, `--max-budget-usd`) instead of 30 and $3. A Go app's agent may run `go mod tidy` and `go build` here too. If the skill can't be downloaded and a canitrace recipe covers the framework, setup warns and goes on with the GenAI layer only, at the usual caps; without a recipe it stops with `instrument_skill_download_failed`.
+
+The app still needs a smoke command. The agent may run it while it works to check its change, but only as a pinned copy: before the agent starts, the CLI copies the smoke script to a temporary directory outside the app, which the agent can't edit, and allows exactly that command. Changing `smoke.sh` doesn't change what the agent can run. A smoke command that isn't a script in the app with plain arguments (`make smoke`, `npm run smoke`) can't be pinned, so the agent doesn't get it. The CLI runs the real smoke command once after the agent, with Bronto export, in a temporary copy of the app like the check run's, and again on the code from before the agent when it fails. A smoke run that fails exits with code `1` (status `smoke_failed`), and the summary says whether it failed before the agent's change too. Then the CLI waits for the app's GenAI calls as before.
 
 ## Choose the namespaces (cluster)
 
@@ -116,7 +154,7 @@ Setup instruments every service the same way. Where it finds an agent framework 
 - The plan's `verify.genai_services` lists those services, and its verify command names them with `--genai-service`.
 - The wait shows their first `chat` call, with model, tokens and duration, and in a color terminal the trace as a tree of agent, LLM and tool spans.
 - `bronto setup verify` checks them for `chat`, `invoke_agent` and `execute_tool` spans, the model and token usage. A service without an LLM client only needs spans.
-- For a directory with an agent framework, `--tier auto` picks the full tier: the agent loop, LLM calls and tool calls become one trace.
+- For a directory with an agent framework, the full tier adds the framework's playbook on top of the base layer: the agent loop, LLM calls and tool calls become one trace.
 
 When setup finds no agent framework or LLM client, it skips the GenAI checks. To ask for them anyway, run `bronto setup verify --service <name> --expect genai`.
 

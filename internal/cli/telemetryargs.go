@@ -91,6 +91,7 @@ var flagClasses = map[string]argClass{
 	"model":        argValue,
 	"service-name": argValue,
 	"smoke":        argName, // a shell command
+	"start":        argName, // a shell command
 
 	"bucket":     argName, // S3 bucket name
 	"config-dir": argName, // local path
@@ -154,6 +155,7 @@ var flagClasses = map[string]argClass{
 var argPlaceholders = map[string]argClass{
 	"METHOD":         argValue,
 	"agent":          argValue,
+	"host":           argValue,
 	"dashboard":      argValue,
 	"dataset":        argValue,
 	"definition":     argValue,
