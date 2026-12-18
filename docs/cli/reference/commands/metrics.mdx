@@ -204,6 +204,7 @@ bronto metrics definitions query <definition> [flags]
 | --- | --- | --- | --- | --- |
 | `--from` |  | string |  | absolute start (RFC3339) |
 | `--limit` |  | int |  | maximum groups per grouped query, 1-1000 (default: the API's 100) |
+| `--per-bucket` |  | bool |  | one row per time bucket (series, group, timestamp, value) instead of one per series |
 | `--since` |  | string |  | relative lookback: 30m, 24h, 7d, 1h30m (default 24h) |
 | `--slices` |  | int | `24` | time buckets per series (the TREND sparkline's resolution) |
 | `--time-range` |  | string |  | relative range in the API's words, e.g. "Last 24 hours" (instead of --since) |
@@ -289,6 +290,7 @@ bronto metrics query [flags]
 | `--group-by` | `-g` | stringArray |  | group-by key (repeatable, at most 5) |
 | `--input` |  | string |  | read the request body from a file, or - for stdin |
 | `--limit` |  | int |  | maximum groups per grouped query, 1-1000 (default: the API's 100) |
+| `--per-bucket` |  | bool |  | one row per time bucket (series, group, timestamp, value) instead of one per series |
 | `--select` |  | string |  | what to compute, e.g. count(\*), p95(Span:duration\_nano), or a field with --agg |
 | `--since` |  | string |  | relative lookback: 30m, 24h, 7d, 1h30m (default 24h) |
 | `--slices` |  | int | `24` | time buckets per series (the TREND sparkline's resolution) |

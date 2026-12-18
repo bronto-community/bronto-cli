@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -137,6 +139,7 @@ func definitionListRows(rows []map[string]any, _ output.Format) []map[string]any
 type timeseriesFlags struct {
 	since, from, to, timeRange string
 	slices, limit              int
+	perBucket                  bool
 }
 
 func (f *timeseriesFlags) register(cmd *cobra.Command) {
@@ -147,6 +150,7 @@ func (f *timeseriesFlags) register(cmd *cobra.Command) {
 	fl.StringVar(&f.timeRange, "time-range", "", `relative range in the API's words, e.g. "Last 24 hours" (instead of --since)`)
 	fl.IntVar(&f.slices, "slices", 24, "time buckets per series (the TREND sparkline's resolution)")
 	fl.IntVar(&f.limit, "limit", 0, "maximum groups per grouped query, 1-1000 (default: the API's 100)")
+	fl.BoolVar(&f.perBucket, "per-bucket", false, "one row per time bucket (series, group, timestamp, value) instead of one per series")
 }
 
 // params builds the /timeseries query string: time_range or from_ts/to_ts
@@ -206,8 +210,8 @@ func fetchTimeseries(ctx context.Context, app *App, id string, params url.Values
 // span in the range was an error (100, in one of four buckets), and 2.84
 // for a real 2.82%. With one slice, the single bucket is the range, which
 // is the value the web UI shows.
-func queryDefinition(ctx context.Context, app *App, id string, params url.Values, label string) (any, []map[string]any, error) {
-	return querySeries(app, label, params.Get("num_of_slices") == "1", func(oneSlice bool) (any, error) {
+func queryDefinition(ctx context.Context, app *App, id string, params url.Values, label string, perBucket bool) (any, []map[string]any, error) {
+	return querySeries(app, label, params.Get("num_of_slices") == "1", perBucket, func(oneSlice bool) (any, error) {
 		if !oneSlice {
 			return fetchTimeseries(ctx, app, id, params)
 		}
@@ -222,8 +226,9 @@ func queryDefinition(ctx context.Context, app *App, id string, params url.Values
 
 // querySeries is queryDefinition for any timeseries request: fetch runs it
 // with the requested slices, or with one slice for formula range values.
-// alreadyOne says the requested slices already are one.
-func querySeries(app *App, label string, alreadyOne bool, fetch func(oneSlice bool) (any, error)) (any, []map[string]any, error) {
+// alreadyOne says the requested slices already are one. With perBucket the
+// rows are the buckets, so the formula range value is not needed.
+func querySeries(app *App, label string, alreadyOne, perBucket bool, fetch func(oneSlice bool) (any, error)) (any, []map[string]any, error) {
 	payload, err := fetch(false)
 	if err != nil {
 		return nil, nil, err
@@ -231,7 +236,7 @@ func querySeries(app *App, label string, alreadyOne bool, fetch func(oneSlice bo
 	rows := timeseriesRows(payload, label)
 	entries, _ := payload.(map[string]any)
 	formulas := formulaNames(entries)
-	if len(formulas) == 0 || !printsRows(app) {
+	if len(formulas) == 0 || perBucket || !printsRows(app) {
 		return payload, rows, nil
 	}
 	if alreadyOne {
@@ -352,11 +357,11 @@ every series is zero: usually the from_expr or where matches nothing.`,
 			if err != nil {
 				return err
 			}
-			payload, rows, err := queryDefinition(cmd.Context(), app, id, params, "")
+			payload, rows, err := queryDefinition(cmd.Context(), app, id, params, "", tf.perBucket)
 			if err != nil {
 				return err
 			}
-			return printTimeseries(app, params.Get("time_range"), payload, rows, false, checkDefinition)
+			return printTimeseries(app, params.Get("time_range"), payload, rows, false, tf.perBucket, checkDefinition)
 		},
 	}
 	tf.register(cmd)
@@ -420,7 +425,7 @@ The widget can be an id or a unique name.`,
 				if label == "" {
 					label = id
 				}
-				payload, defRows, err := queryDefinition(ctx, app, id, params, label)
+				payload, defRows, err := queryDefinition(ctx, app, id, params, label, tf.perBucket)
 				if err != nil {
 					var ce *clierr.Error
 					if errors.As(err, &ce) && ce.Code == "resource_not_found" {
@@ -433,7 +438,7 @@ The widget can be an id or a unique name.`,
 				raw[id] = payload
 				rows = append(rows, defRows...)
 			}
-			return printTimeseries(app, params.Get("time_range"), raw, rows, true, checkDefinition)
+			return printTimeseries(app, params.Get("time_range"), raw, rows, true, tf.perBucket, checkDefinition)
 		},
 	}
 	tf.register(cmd)
@@ -562,7 +567,7 @@ summary in scripts or agents, add -o table.`,
 				body["limit"] = tf.limit
 			}
 			oneSlice := fmt.Sprint(body["num_of_slices"]) == "1"
-			payload, rows, err := querySeries(app, "", oneSlice, func(whole bool) (any, error) {
+			payload, rows, err := querySeries(app, "", oneSlice, tf.perBucket, func(whole bool) (any, error) {
 				send := body
 				if whole {
 					send = map[string]any{}
@@ -584,7 +589,7 @@ summary in scripts or agents, add -o table.`,
 			if tr, _ := body["time_range"].(map[string]any); tr != nil {
 				window, _ = tr["natural"].(string)
 			}
-			return printTimeseries(app, window, payload, rows, false, "the query's dataset and where")
+			return printTimeseries(app, window, payload, rows, false, tf.perBucket, "the query's dataset and where")
 		},
 	}
 	tf.register(cmd)
@@ -660,9 +665,10 @@ func definitionNames(ctx context.Context, app *App) (map[string]string, error) {
 }
 
 // printTimeseries prints the raw payload for json/jsonl and the series rows
-// for table/csv, warning on stderr when every series is zero.
+// for table/csv, warning on stderr when every series is zero. With
+// perBucket it prints one row per time bucket in every format.
 // check says what to look at when every series is zero.
-func printTimeseries(app *App, window string, raw any, rows []map[string]any, withDefinition bool, check string) error {
+func printTimeseries(app *App, window string, raw any, rows []map[string]any, withDefinition, perBucket bool, check string) error {
 	if allZero(rows) {
 		if window == "" {
 			window = "the requested range"
@@ -682,6 +688,9 @@ func printTimeseries(app *App, window string, raw any, rows []map[string]any, wi
 	p, err := app.PrinterFor(format)
 	if err != nil {
 		return err
+	}
+	if perBucket {
+		return printBuckets(app, p, format, rows, withDefinition)
 	}
 	if format != output.FormatTable && format != output.FormatCSV {
 		return p.PrintJSON(raw)
@@ -704,6 +713,62 @@ func printTimeseries(app *App, window string, raw any, rows []map[string]any, wi
 		cols = append([]string{"definition"}, cols...)
 	}
 	return p.PrintRows(cols, rows)
+}
+
+// bucketRows expands series rows into one row per time bucket. A bucket
+// without a parseable timestamp keeps its row, with an empty timestamp.
+func bucketRows(rows []map[string]any, format output.Format, withDefinition bool) []map[string]any {
+	var out []map[string]any
+	for _, r := range rows {
+		pts, _ := r["points"].([]float64)
+		stamps, _ := r["stamps"].([]int64)
+		unit, _ := r["unit"].(map[string]any)
+		for i, v := range pts {
+			b := map[string]any{"series": r["series"], "group": r["group"], "timestamp": ""}
+			if withDefinition {
+				b["definition"] = r["definition"]
+			}
+			if i < len(stamps) && stamps[i] != noStamp {
+				b["timestamp"] = formatBucketTime(stamps[i])
+			}
+			switch format {
+			case output.FormatTable:
+				b["value"] = formatSeriesValue(v, unit)
+			case output.FormatCSV:
+				b["value"] = formatAggValue(v)
+			default:
+				b["value"] = v
+			}
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
+func printBuckets(app *App, p *output.Printer, format output.Format, rows []map[string]any, withDefinition bool) error {
+	out := bucketRows(rows, format, withDefinition)
+	if len(out) == 0 {
+		app.Notef("No buckets.\n")
+		return nil
+	}
+	cols := []string{"series", "group", "timestamp", "value"}
+	if withDefinition {
+		cols = append([]string{"definition"}, cols...)
+	}
+	return p.PrintRows(cols, out)
+}
+
+// noStamp marks a point without a parseable @timestamp.
+const noStamp = math.MinInt64
+
+// formatBucketTime renders epoch milliseconds as RFC3339 UTC, with
+// milliseconds only when they are not zero.
+func formatBucketTime(ms int64) string {
+	t := time.UnixMilli(ms).UTC()
+	if ms%1000 != 0 {
+		return t.Format("2006-01-02T15:04:05.000Z")
+	}
+	return t.Format(time.RFC3339)
 }
 
 func allZero(rows []map[string]any) bool {
@@ -744,10 +809,11 @@ func timeseriesRows(payload any, definition string) []map[string]any {
 			continue
 		}
 		unit := unitConfig(entries, name)
-		row := func(group, stat string, value float64, points []float64) map[string]any {
+		row := func(group, stat string, value float64, series any) map[string]any {
+			points, stamps := seriesPointsAt(series)
 			r := map[string]any{
 				"series": name, "group": group, "stat": strings.ToLower(stat),
-				"value": value, "points": points, "trend": sparkline(points),
+				"value": value, "points": points, "stamps": stamps, "trend": sparkline(points),
 			}
 			if unit != nil {
 				r["unit"] = unit
@@ -764,7 +830,7 @@ func timeseriesRows(payload any, definition string) []map[string]any {
 					continue
 				}
 				stat, _ := gm["stat"].(string)
-				rows = append(rows, row(fmt.Sprint(gm["name"]), stat, toNumber(gm["value"]), seriesPoints(gm["timeseries"])))
+				rows = append(rows, row(fmt.Sprint(gm["name"]), stat, toNumber(gm["value"]), gm["timeseries"]))
 			}
 			continue
 		}
@@ -774,7 +840,7 @@ func timeseriesRows(payload any, definition string) []map[string]any {
 			stat, _ = last["function"].(string)
 			value = toNumber(last["value"])
 		}
-		rows = append(rows, row("", stat, value, seriesPoints(e["series"])))
+		rows = append(rows, row("", stat, value, e["series"]))
 	}
 	return rows
 }
@@ -844,14 +910,37 @@ func sortedKeys(m map[string]any) []string {
 	return keys
 }
 
-func seriesPoints(v any) []float64 {
+// seriesPointsAt returns a series' values and, in parallel, each point's
+// @timestamp in epoch milliseconds (noStamp when missing or unparseable).
+func seriesPointsAt(v any) ([]float64, []int64) {
 	arr, _ := v.([]any)
 	out := make([]float64, 0, len(arr))
+	stamps := make([]int64, 0, len(arr))
 	for _, p := range arr {
 		m, _ := p.(map[string]any)
 		out = append(out, toNumber(m["value"]))
+		stamp := int64(noStamp)
+		switch t := m["@timestamp"].(type) {
+		case string:
+			if n, err := strconv.ParseInt(strings.TrimSpace(t), 10, 64); err == nil {
+				stamp = n
+			}
+		case float64:
+			stamp = int64(t)
+		case json.Number:
+			if n, err := t.Int64(); err == nil {
+				stamp = n
+			}
+		}
+		stamps = append(stamps, stamp)
 	}
-	return out
+	return out, stamps
+}
+
+// seriesPoints returns only a series' values.
+func seriesPoints(v any) []float64 {
+	pts, _ := seriesPointsAt(v)
+	return pts
 }
 
 // timeUnitNanos are the unit_config inputs for type "time", in nanoseconds.
