@@ -317,6 +317,12 @@ func runAskPlan(ctx context.Context, app *App, plan askPlan) error {
 		if len(rows) == 0 && len(resp.GroupsSeries) > 0 {
 			rows = resp.GroupsSeries
 		}
+		// The same table as the bronto search command ask showed.
+		if format, ferr := app.DetectFormat(false); ferr == nil &&
+			(format == output.FormatTable || format == output.FormatCSV) && hasGroupValues(rows) {
+			cols, summary := groupSummaryRows(rows, plan.GroupBy, format == output.FormatTable)
+			return p.PrintRows(cols, summary)
+		}
 		return p.PrintRows(bronto.EventColumns(rows, 0), rows)
 	}
 	events := resp.EventRows()

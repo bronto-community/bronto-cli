@@ -277,6 +277,37 @@ func TestAskYesRunsAggregatePlan(t *testing.T) {
 	}
 }
 
+// A grouped plan's table matches the bronto search command ask showed:
+// group, stat, value, count, not the raw rows' alphabetical columns.
+func TestAskGroupedTableMatchesSearch(t *testing.T) {
+	t.Setenv("BRONTO_CONFIG_DIR", t.TempDir())
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/logs":
+			_, _ = w.Write([]byte(`{"logs":[{"log":"payments-api","collection":"prod","log_id":"11111111-1111-1111-1111-111111111111"}]}`))
+		case "/top-keys":
+			_, _ = w.Write([]byte(`{}`))
+		case "/search":
+			_, _ = w.Write([]byte(`{"groups":[{"group":"[web-1]","stat":"count(*)","value":7,"count":7}]}`))
+		}
+	}))
+	defer api.Close()
+	llm := askLLMServer(t, `{"dataset":"payments-api","since":"1h","query":"","select":["count(*)"],"group_by":["host"],"why":"w"}`, nil, nil)
+	defer llm.Close()
+	t.Setenv("BRONTO_ASK_URL", llm.URL)
+	root := NewRootCmd()
+	var out bytes.Buffer
+	root.SetOut(&out)
+	root.SetErr(&bytes.Buffer{})
+	root.SetArgs([]string{"ask", "count by host", "--yes", "--base-url", api.URL, "--api-key", "k", "-o", "csv"})
+	if err := root.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.SplitN(out.String(), "\n", 2)[0]; got != "group,stat,value,count" {
+		t.Fatalf("header = %q, want group,stat,value,count\n%s", got, out.String())
+	}
+}
+
 // A grouped plan without select must still send one: the API rejects a
 // search with no select (400 "should contain property select").
 func TestAskGroupedPlanDefaultsSelect(t *testing.T) {
