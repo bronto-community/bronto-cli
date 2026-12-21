@@ -30,14 +30,13 @@ jobs:
       - name: Harden Runner
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
-          # Still audit: this job publishes, so a host missing from the list
-          # would stop a release halfway. The list below comes from the
-          # v0.10.0 to v0.12.0 releases plus goreleaser.com (goreleaser-action
-          # since #369). After the next release, compare its egress with this
-          # list, then switch to block (#345). In audit mode the list is
-          # ignored. The tests reach no network since #365, so the Bronto API
-          # and Cognito are not on it.
-          egress-policy: audit
+          # The list comes from the v0.10.0 to v0.13.0 releases plus
+          # goreleaser.com (goreleaser-action since #369). v0.13.0, the last
+          # release in audit mode, reached no host outside it (#345). The
+          # tests reach no network since #365, so the Bronto API and Cognito
+          # are not on it. A host missing here stops a release halfway: check
+          # the StepSecurity insights of the failed run and add it.
+          egress-policy: block
           allowed-endpoints: >
             api.github.com:443
             auth.docker.io:443
