@@ -1,0 +1,77 @@
+name: Release Slack notification
+
+# Posts a published release to a Slack workflow (Workflow Builder, webhook
+# trigger). It can't listen for `release: published`: goreleaser publishes
+# with GITHUB_TOKEN, and events from that token start no workflows. So
+# release.yml calls it once its release job has published, and it can be run
+# by hand to resend a release. The Slack workflow receives these variables,
+# all strings: repository, tag, name, url, author, notes, prerelease.
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: The release tag to announce.
+        type: string
+        required: true
+      soft-fail:
+        description: Report a failed post as a warning instead of failing the run.
+        type: boolean
+        default: false
+    secrets:
+      SLACK_WEBHOOK_URL:
+        required: false
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The release tag to announce, e.g. v0.13.0.
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            api.github.com:443
+            hooks.slack.com:443
+
+      # Read the release from the API rather than the event, so a call from
+      # release.yml and a manual resend send the same thing.
+      - name: Build payload
+        id: payload
+        continue-on-error: ${{ inputs.soft-fail == true }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          # Only checked for presence, never printed.
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+        run: |
+          set -euo pipefail
+          if [ -z "$SLACK_WEBHOOK_URL" ]; then
+            echo "::notice::SLACK_WEBHOOK_URL is not set; skipping the Slack notification."
+            exit 0
+          fi
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --json tagName,name,url,author,body,isPrerelease |
+            jq --arg repo "$GITHUB_REPOSITORY" \
+              '{repository: $repo, tag: .tagName, name: .name, url: .url,
+                author: .author.login, notes: .body,
+                prerelease: (.isPrerelease | tostring)}' \
+              > "$RUNNER_TEMP/slack-payload.json"
+          echo "send=true" >> "$GITHUB_OUTPUT"
+
+      - name: Send release to Slack workflow
+        if: steps.payload.outputs.send == 'true'
+        uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa # v4.1.0
+        continue-on-error: ${{ inputs.soft-fail == true }}
+        with:
+          webhook: ${{ secrets.SLACK_WEBHOOK_URL }}
+          webhook-type: webhook-trigger
+          payload-file-path: ${{ runner.temp }}/slack-payload.json
