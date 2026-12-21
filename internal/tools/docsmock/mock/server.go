@@ -10,6 +10,8 @@
 //	events/<coll>/<name>.jsonl log events per dataset (/search, /context,
 //	                           /top-keys are computed from these)
 //	traces/spans.jsonl         spans in the .traces logset
+//	ask.json                   canned `bronto ask` answers, served as an
+//	                           OpenAI-compatible chat completion at AskPath
 //
 // Everything is read-only: mutations answer plausibly (201 with the body
 // echoed back, 204 for deletes) but change nothing, so every command sees
@@ -147,6 +149,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.requests = append(s.requests, r.Method+" "+path)
 	s.mu.Unlock()
 
+	if path == AskPath && r.Method == http.MethodPost {
+		s.serveAsk(w, r)
+		return
+	}
 	if r.Header.Get("X-BRONTO-API-KEY") != APIKey {
 		writeError(w, http.StatusUnauthorized, "Invalid API key")
 		return

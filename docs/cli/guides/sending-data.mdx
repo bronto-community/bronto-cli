@@ -11,6 +11,10 @@ collector; [Ingest Data into Bronto](https://docs.bronto.io/ingest-data/overview
 the options, and [Quick Ingest](https://docs.bronto.io/getting-started/quick-ingestion)
 covers the same HTTP API that `send` uses.
 
+<Frame caption="Sending one event and a log file to staging/checkout-service">
+  <video src="/cli/tapes/send.webm" poster="/cli/tapes/send.png" aria-label="Sending one event and a log file to staging/checkout-service" autoPlay muted loop playsInline controls />
+</Frame>
+
 An ingestion-only API key is enough for `send`. Every other command that calls the Bronto
 API needs a management key; local commands such as `bronto version` or
 `bronto search --local` need none (see

@@ -56,6 +56,8 @@ make docs-tapes      # re-record the terminal videos (needs vhs and ttyd)
 make docs-check      # everything the docs CI job runs
 ```
 
+A new guide gets a terminal recording unless there's a reason not to, for example it would show real users or credentials, or it is mostly configuration. Tapes live in `docs/tapes/<name>.tape` (input files they read in `docs/tapes/files/`), their text goldens in `docs/tapes/golden/`, and the rendered videos and posters in `docs/cli/tapes/`. Render with `make docs-tapes TAPES=<name>` and check with `make docs-tapes-check TAPES=<name>`; both run against the docs mock, so extend its fixtures in `docs/testdata/mock/` when a tape needs data.
+
 PRs that change user-facing CLI behavior must update the docs in the same PR; the `docs-required` CI job checks this. If a change needs no docs (an internal refactor, a test-only fix), add the `no-docs-needed` label.
 
 ## TDD and lint expectations

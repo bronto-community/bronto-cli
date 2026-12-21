@@ -302,3 +302,39 @@ func TestIntegrations(t *testing.T) {
 		}
 	}
 }
+
+// TestAskCannedAnswer: the chat-completions route answers a known question
+// with its plan from ask.json, needs no Bronto key, and logs an unknown
+// question as unhandled.
+func TestAskCannedAnswer(t *testing.T) {
+	s, rec := newTestServer(t)
+	ask := func(q string) (int, map[string]any) {
+		b, _ := json.Marshal(map[string]any{"model": "m", "messages": []map[string]string{
+			{"role": "system", "content": "sys"}, {"role": "user", "content": q}}})
+		r := httptest.NewRequest(http.MethodPost, AskPath, bytes.NewReader(b))
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		var out map[string]any
+		_ = json.Unmarshal(w.Body.Bytes(), &out)
+		return w.Code, out
+	}
+	code, out := ask("5xx errors by host in checkout in the last hour")
+	if code != http.StatusOK {
+		t.Fatalf("code = %d, body %v", code, out)
+	}
+	choices, _ := out["choices"].([]any)
+	if len(choices) != 1 {
+		t.Fatalf("choices = %v", out["choices"])
+	}
+	content, _ := choices[0].(map[string]any)["message"].(map[string]any)["content"].(string)
+	var plan map[string]any
+	if err := json.Unmarshal([]byte(content), &plan); err != nil || plan["dataset"] != "prod/checkout-service" {
+		t.Fatalf("plan = %q (%v)", content, err)
+	}
+	if code, _ := ask("something nobody asked"); code != http.StatusNotFound {
+		t.Fatalf("unknown question: code = %d, want 404", code)
+	}
+	if len(rec.lines) == 0 || !strings.Contains(rec.lines[len(rec.lines)-1], "unhandled") {
+		t.Fatalf("unknown question not logged as unhandled: %v", rec.lines)
+	}
+}

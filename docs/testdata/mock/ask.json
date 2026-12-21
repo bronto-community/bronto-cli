@@ -1,0 +1,24 @@
+{
+  "answers": [
+    {
+      "question": "5xx errors by host in checkout in the last hour",
+      "plan": {
+        "dataset": "prod/checkout-service",
+        "since": "1h",
+        "query": "status >= 500",
+        "select": ["count(*)"],
+        "group_by": ["host"],
+        "why": "5xx is status >= 500; checkout is prod/checkout-service; counted per host."
+      }
+    },
+    {
+      "question": "slow payment requests from checkout today",
+      "plan": {
+        "dataset": "prod/checkout-service",
+        "since": "24h",
+        "query": "duration_ms > 1000 AND message ~ 'payment'",
+        "why": "slow means duration_ms over 1000; payment matches the message; today is the last 24h."
+      }
+    }
+  ]
+}

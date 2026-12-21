@@ -154,8 +154,8 @@ Embed a recording with:
 `docs/tapes/<name>.tape` renders to `cli/tapes/<name>.webm` and `.png`, and
 to `tapes/golden/<name>.txt`, which CI compares against a mock-mode run.
 Tapes available to embed: `quickstart`, `search`, `tail`, `traces`,
-`resources`, `scripting`. The link check doesn't cover `src`/`poster`, so
-check a new embed in `make docs-dev`.
+`resources`, `scripting`, `dashboards`, `send`, `ask`. The link check
+doesn't cover `src`/`poster`, so check a new embed in `make docs-dev`.
 
 ## Linking to docs.bronto.io
 
