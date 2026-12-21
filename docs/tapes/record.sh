@@ -88,11 +88,20 @@ fi
 work=$(mktemp -d "${TMPDIR:-/tmp}/bronto-tapes.XXXXXX")
 mock_pid=""
 sender_pid=""
+stop_sender() {
+  if [ -n "$sender_pid" ]; then
+    # Let the loop finish its current send and exit by itself: killing the
+    # subshell would leave its pipeline running past the cleanup.
+    touch "$work/stop-sender"
+    wait "$sender_pid" 2>/dev/null || true
+    sender_pid=""
+  fi
+}
 # Invoked by the EXIT trap. Older shellcheck reports that as unreachable
 # code (SC2317), newer as an unused function (SC2329).
 # shellcheck disable=SC2317,SC2329
 cleanup() {
-  if [ -n "$sender_pid" ]; then kill "$sender_pid" 2>/dev/null || true; fi
+  stop_sender
   if [ -n "$mock_pid" ]; then kill "$mock_pid" 2>/dev/null || true; fi
   rm -rf "$work"
 }
@@ -170,19 +179,29 @@ for name in "${args[@]}"; do
   fi
   if [ "$target" = live ] && [ "$name" = tail ]; then
     # tail only shows events newer than its window: trickle one in a second.
-    ( while :; do
+    # stop_sender ends the loop through the stop file.
+    rm -f "$work/stop-sender"
+    ( while [ ! -e "$work/stop-sender" ]; do
         jq -c '(."@raw" | fromjson)' "$repo/docs/testdata/mock/events/prod/checkout-service.jsonl" |
-          while IFS= read -r line; do
+          while IFS= read -r line && [ ! -e "$work/stop-sender" ]; do
             printf '%s\n' "$line" | BRONTO_API_KEY="${BRONTO_IT_INGEST_KEY:-$BRONTO_IT_MGMT_KEY}" \
               bronto send --quiet --collection prod -d checkout-service || true
             sleep 1
           done
       done ) &
     sender_pid=$!
+    # The scene only lasts a few seconds, so wait until the trickled events
+    # are searchable before recording it.
+    echo "record.sh: waiting for live events to become searchable" >&2
+    for _ in $(seq 1 30); do
+      n=$(bronto search -d prod/checkout-service --since 30s -n 1 -o json 2>/dev/null | jq length 2>/dev/null || echo 0)
+      [ "${n:-0}" -gt 0 ] && break
+      sleep 3
+    done
   fi
   echo "record.sh: rendering $name ($target)" >&2
   (cd "$work/render" && vhs -q "$name.tape") || { echo "record.sh: vhs failed for $name" >&2; exit 1; }
-  if [ -n "$sender_pid" ]; then kill "$sender_pid" 2>/dev/null || true; sender_pid=""; fi
+  stop_sender
   if ! "$work/bin/tapegolden" <"$work/render/$name.txt" >"$work/render/$name.golden.txt"; then
     # Keep every frame so the run shows what the screen looked like.
     if [ -n "${DOCS_LIVE_TEXT_DIR:-}" ]; then
@@ -200,6 +219,11 @@ for name in "${args[@]}"; do
     # A live screen may differ from the mock golden, but an error the mock
     # doesn't show (scripting's ambiguous-dataset error is on purpose) means
     # the recording shows a failure.
+    # A tail scene without a single event line recorded nothing to show.
+    if [ "$name" = tail ] && ! grep -q ' UTC ' "$work/render/$name.golden.txt"; then
+      echo "record.sh: tail shows no events; the live events didn't arrive in time" >&2
+      fail=1
+    fi
     unexpected=$(grep '^Error: ' "$work/render/$name.golden.txt" |
       grep -Fxv -f <(grep '^Error: ' "$golden_dir/$name.txt" 2>/dev/null || true) || true)
     if [ -n "$unexpected" ]; then
