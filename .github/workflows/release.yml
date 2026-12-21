@@ -324,6 +324,23 @@ jobs:
       DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
       DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
 
+  # Announces the release in Slack. It can't follow `release: published`,
+  # which a release published with GITHUB_TOKEN doesn't send, so it runs here
+  # once the release job has published. Pre-releases are announced too, with
+  # prerelease set. soft-fail keeps a failed post from failing the release.
+  release-slack:
+    needs: release
+    permissions:
+      contents: read
+    # zizmor wants `$/...` here, but actionlint v1.7.12 (the latest) rejects
+    # that syntax (rhysd/actionlint#711). Switch once actionlint accepts it.
+    uses: ./.github/workflows/release-slack.yml # zizmor: ignore[self-repository]
+    with:
+      tag: ${{ github.ref_name }}
+      soft-fail: true
+    secrets:
+      SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+
   # verify-release installs the release just published the way users do, with
   # the project's own GitHub Action (bronto-community/setup-bronto-cli), on
   # every runner OS/arch the release ships for. That covers the published
