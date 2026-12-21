@@ -399,6 +399,76 @@ jobs:
           [ "$got" = "${TAG#v}" ] || { echo "::error::bronto reports $got, expected ${TAG#v}"; exit 1; }
           bronto ping
 
+      # Checks the manifest the release job submitted to microsoft/winget-pkgs
+      # the way the PR checklist asks: winget validate, then winget install,
+      # then run what it installed (#408). goreleaser submits only for stable
+      # tags with WINGET_TOKEN set; without the bot's branch this skips.
+      - name: Fetch the winget manifest
+        id: winget
+        if: runner.os == 'Windows' && !contains(github.ref_name, '-')
+        shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          $version = $env:TAG.TrimStart('v')
+          $base = "https://raw.githubusercontent.com/bronto-community-bot/winget-pkgs/Bronto.CLI-$version/manifests/b/Bronto/CLI/$version"
+          $dir = Join-Path $env:RUNNER_TEMP 'winget-manifest'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          foreach ($f in 'Bronto.CLI.yaml', 'Bronto.CLI.installer.yaml', 'Bronto.CLI.locale.en-US.yaml') {
+            try {
+              Invoke-WebRequest -Uri "$base/$f" -OutFile (Join-Path $dir $f) -MaximumRetryCount 3 -RetryIntervalSec 10
+            } catch {
+              Write-Host "::notice::No winget manifest for $version on the bot's branch ($f); skipping the winget check."
+              exit 0
+            }
+          }
+          "dir=$dir" >> $env:GITHUB_OUTPUT
+
+      # windows-11-arm has no winget. windows-latest ships an older one that
+      # can't be updated there (Add-AppxPackage fails on the Server image).
+      - name: Install winget
+        if: steps.winget.outputs.dir != '' && matrix.runner == 'windows-11-arm'
+        shell: pwsh
+        run: |
+          Install-Module -Name Microsoft.WinGet.Client -Force -Scope CurrentUser -Repository PSGallery
+          Repair-WinGetPackageManager -AllUsers -Latest -Force
+
+      - name: Validate and install the winget manifest
+        if: steps.winget.outputs.dir != ''
+        shell: pwsh
+        env:
+          MANIFEST_DIR: ${{ steps.winget.outputs.dir }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          winget --version
+          winget settings --enable LocalManifestFiles
+          # An older winget warns that it doesn't know a newer schema header,
+          # and exits non-zero for warnings; a pass with warnings counts.
+          $out = winget validate --manifest $env:MANIFEST_DIR | Out-String
+          Write-Host $out
+          if ($out -notmatch 'Manifest validation succeeded') {
+            Write-Host "::error::winget validate failed"
+            exit 1
+          }
+          if ($out -match 'succeeded with warnings') {
+            Write-Host "::warning::winget validate passed with warnings (see above)"
+          }
+          winget install --manifest $env:MANIFEST_DIR --accept-package-agreements --accept-source-agreements --disable-interactivity
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::error::winget install failed ($LASTEXITCODE)"
+            exit 1
+          }
+          # Run the copy winget installed, not the one setup-bronto-cli put on
+          # PATH. winget's links folder reaches PATH only in new shells.
+          $bronto = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links\bronto.exe'
+          $got = (& $bronto version | ConvertFrom-Json).version
+          if ($got -ne $env:TAG.TrimStart('v')) {
+            Write-Host "::error::winget's bronto reports $got, expected $($env:TAG.TrimStart('v'))"
+            exit 1
+          }
+          Write-Host "winget installed bronto $got"
+          exit 0
+
       # Runs on one Linux leg only: the assets are the same for every
       # runner. Missing assets or provenance fail the release check.
       - name: Install cosign
