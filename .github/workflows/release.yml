@@ -364,7 +364,7 @@ jobs:
 
       - name: Install the released bronto CLI
         id: setup
-        uses: bronto-community/setup-bronto-cli@7c4488a88503e26a475db18d1e5402d03efc5477 # v1.0.1
+        uses: bronto-community/setup-bronto-cli@31e40ae9edc3dc48d3025d49385ecbb56fa30a63 # v1.1.0
         with:
           version: ${{ github.ref_name }}
           # ping reads GET /logs, which needs a management key; an
