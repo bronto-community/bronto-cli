@@ -1,0 +1,12 @@
+name: Checkout errors
+description: 5xx responses from checkout-service, by host
+tags: {team: checkout}
+widgets:
+  - name: 5xx by host
+    type: bar
+    queries:
+      - name: errors
+        dataset: prod/checkout-service
+        select: count(*)
+        where: status >= 500
+        group_by: [host]

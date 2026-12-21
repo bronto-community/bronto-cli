@@ -1,0 +1,26 @@
+> bronto ask "5xx errors by host in checkout in the last hour"
+Generated command:
+
+  bronto search "status >= 500" -d prod/checkout-service --since 1h --select "count(*)" -g host
+
+Why: 5xx is status >= 500; checkout is prod/checkout-service; counted per host.
+Run it? [Y/n]: y
+GROUP  STAT      VALUE  COUNT  TREND
+web-2  count(*)  6      6
+web-3  count(*)  4      4
+web-1  count(*)  3      3
+>
+────────────────────────────────────────────────────────────────────────────────
+> bronto ask "slow payment requests from checkout today" -o json
+{
+  "command": "bronto search \"duration_ms > 1000 AND message ~ 'payment'\" -d prod/checkout-service
+--since 24h",
+  "dataset": "prod/checkout-service",
+  "group_by": null,
+  "query": "duration_ms > 1000 AND message ~ 'payment'",
+  "select": null,
+  "since": "24h",
+  "why": "slow means duration_ms over 1000; payment matches the message; today is the last 24h."
+}
+>
+────────────────────────────────────────────────────────────────────────────────

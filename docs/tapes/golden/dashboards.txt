@@ -1,0 +1,30 @@
+> bronto monitors notifications "High 5xx rate on checkout" --since 7d
+TIME                     STATUS  MONITOR_STATUS  TYPE   DESTINATION        FAILURE_REASON
+2026-07-19 09:21:31 UTC  SENT    ALERT           EMAIL  ada@example.com
+2026-07-19 09:21:31 UTC  SENT    ALERT           EMAIL  grace@example.com
+>
+────────────────────────────────────────────────────────────────────────────────
+> cat checkout-errors.yaml
+name: Checkout errors
+description: 5xx responses from checkout-service, by host
+tags: {team: checkout}
+widgets:
+  - name: 5xx by host
+    type: bar
+    queries:
+      - name: errors
+        dataset: prod/checkout-service
+        select: count(*)
+        where: status >= 500
+        group_by: [host]
+> bronto dashboards validate -f checkout-errors.yaml
+✓ checkout-errors.yaml: dashboard "Checkout errors", 1 widget
+> bronto dashboards apply -f checkout-errors.yaml --dry-run
+dashboard "Checkout errors": create
+    tag managed-by: add bronto-cli
+    tag team: add checkout
+  + widget "5xx by host": create
+      bar, 1 query
+Dry run: apply would make 8 API writes; nothing was changed.
+>
+────────────────────────────────────────────────────────────────────────────────

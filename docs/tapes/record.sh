@@ -127,6 +127,8 @@ if [ "$target" = mock ]; then
   export BRONTO_INGEST_URL="$mock_url/ingest"
   export BRONTO_API_KEY=bronto_docs_example_key
   export BRONTO_REGION=eu
+  # `bronto ask` gets canned answers from the mock (docs/testdata/mock/ask.json).
+  export BRONTO_ASK_URL="$mock_url/v1/chat/completions"
 else
   export BRONTO_API_KEY="$BRONTO_IT_MGMT_KEY"
   export BRONTO_REGION="${BRONTO_IT_REGION:-eu}"
@@ -156,6 +158,9 @@ if [ "$target" = live ] && [ "${DOCS_LIVE_SEED:-1}" = 1 ]; then
 fi
 
 cp "$tapes_dir"/*.tape "$work/render/"
+# Input files the tapes read (a manifest, a log file) sit in the tapes'
+# working directory, so a tape can `cat` or pass them by bare name.
+cp -R "$tapes_dir/files/." "$work/render/"
 fail=0
 for name in "${args[@]}"; do
   tape="$work/render/$name.tape"

@@ -1,0 +1,20 @@
+> bronto send -d staging/checkout-service -m 'deploy finished'
+Sent 1 event.
+> cat app.log
+{"level":"info","host":"web-1","message":"checkout completed","status":200,"duration_ms":84}
+{"level":"info","host":"web-1","message":"checkout completed","status":200,"duration_ms":226}
+{"level":"info","host":"web-1","message":"checkout completed","status":200,"duration_ms":155}
+> cat app.log | bronto send -d staging/checkout-service --tag env=staging
+Sent 3 event(s) in 1 batch(es).
+>
+────────────────────────────────────────────────────────────────────────────────
+> bronto search -d staging/checkout-service -n 3 --fields @time,host,status,duration_ms,message
+Execution time: 12 ms
+@TIME                        HOST   STATUS  DURATION_MS  MESSAGE
+2026-07-19 09:28:07.217 UTC  web-1  200     155          checkout completed
+2026-07-19 09:24:42.878 UTC  web-1  200     226          checkout completed
+2026-07-19 09:21:20.738 UTC  web-1  200     84           checkout completed
+3 results. 10 fields available — 'bronto fields -d staging/checkout-service' lists them; '--select <
+field>' picks a column (repeatable); '-x' expands a row.
+>
+────────────────────────────────────────────────────────────────────────────────
