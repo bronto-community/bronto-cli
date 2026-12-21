@@ -15629,12 +15629,21 @@ components:
 
             evaluation_window and anomaly_algorithm).
           example: PATTERN
+          anyOf:
+            - type: object
+              enum:
+                - PATTERN
+                - USAGE
+                - CHANGE_DETECTION
+                - ANOMALY_DETECTION
+            - type: object
+              description: >-
+                Deploy detection, only for accounts with deploy monitors
+                enabled.
+              enum:
+                - DEPLOY_DETECTION
+              x-internal: true
           default: PATTERN
-          enum:
-            - PATTERN
-            - USAGE
-            - CHANGE_DETECTION
-            - ANOMALY_DETECTION
         compare_to:
           type: string
           description: >
@@ -16024,12 +16033,21 @@ components:
 
             evaluation_window and anomaly_algorithm).
           example: PATTERN
+          anyOf:
+            - type: object
+              enum:
+                - PATTERN
+                - USAGE
+                - CHANGE_DETECTION
+                - ANOMALY_DETECTION
+            - type: object
+              description: >-
+                Deploy detection, only for accounts with deploy monitors
+                enabled.
+              enum:
+                - DEPLOY_DETECTION
+              x-internal: true
           default: PATTERN
-          enum:
-            - PATTERN
-            - USAGE
-            - CHANGE_DETECTION
-            - ANOMALY_DETECTION
         compare_to:
           type: string
           description: >
@@ -17339,12 +17357,21 @@ components:
 
             evaluation_window and anomaly_algorithm).
           example: PATTERN
+          anyOf:
+            - type: object
+              enum:
+                - PATTERN
+                - USAGE
+                - CHANGE_DETECTION
+                - ANOMALY_DETECTION
+            - type: object
+              description: >-
+                Deploy detection, only for accounts with deploy monitors
+                enabled.
+              enum:
+                - DEPLOY_DETECTION
+              x-internal: true
           default: PATTERN
-          enum:
-            - PATTERN
-            - USAGE
-            - CHANGE_DETECTION
-            - ANOMALY_DETECTION
         compare_to:
           type: string
           description: >
@@ -22258,6 +22285,7 @@ components:
       required:
         - candidates
         - computed_at
+        - pending_services
       type: object
       properties:
         computed_at:
@@ -22269,6 +22297,16 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/SloCandidate'
+        pending_services:
+          type: array
+          description: >-
+            Requested services whose scan has not finished yet. Their candidates
+            are not included in this response. Repeat the same request until
+            this list is empty.
+          example:
+            - payments
+          items:
+            type: string
       description: The result of an SLO discovery scan.
     DeriveBadQueryRequest:
       required:
@@ -22828,6 +22866,83 @@ components:
           additionalProperties:
             $ref: '#/components/schemas/TopKeyValue'
           description: a sample list of values
+    MetricSamplePoint:
+      required:
+        - attributes
+        - timestamp
+        - type
+      type: object
+      properties:
+        type:
+          type: string
+          description: The type of the point.
+          enum:
+            - NUMERIC
+            - SUMMARY
+            - HISTOGRAM
+            - EXPONENTIAL_HISTOGRAM
+        timestamp:
+          type: integer
+          description: Time of the point (unix time in milliseconds).
+          format: int64
+        attributes:
+          type: object
+          additionalProperties:
+            type: string
+          description: The attributes of the point.
+        start_aggregation_timestamp:
+          type: integer
+          description: Start of the aggregation window (unix time in milliseconds).
+          format: int64
+        value:
+          type: number
+          description: The value of the point. `NUMERIC` only.
+        count:
+          type: integer
+          description: >-
+            Number of values recorded. `SUMMARY`, `HISTOGRAM` and
+            `EXPONENTIAL_HISTOGRAM` only.
+          format: int64
+        min:
+          type: number
+          description: >-
+            Minimum value recorded. `SUMMARY`, `HISTOGRAM` and
+            `EXPONENTIAL_HISTOGRAM` only.
+        max:
+          type: number
+          description: >-
+            Maximum value recorded. `SUMMARY`, `HISTOGRAM` and
+            `EXPONENTIAL_HISTOGRAM` only.
+        sum:
+          type: number
+          description: >-
+            Sum of the values recorded. `SUMMARY`, `HISTOGRAM` and
+            `EXPONENTIAL_HISTOGRAM` only.
+        bucket_counts:
+          type: array
+          description: Count of the values recorded in each bucket. `HISTOGRAM` only.
+          items:
+            type: integer
+            format: int64
+        explicit_bounds:
+          type: array
+          description: Bucket boundaries. `HISTOGRAM` only.
+          items:
+            type: number
+        scale:
+          type: integer
+          description: Exponential scale of the buckets. `EXPONENTIAL_HISTOGRAM` only.
+        zero_count:
+          type: integer
+          description: Number of zero values recorded. `EXPONENTIAL_HISTOGRAM` only.
+          format: int64
+        negative:
+          $ref: '#/components/schemas/ExponentialHistogramBuckets'
+        positive:
+          $ref: '#/components/schemas/ExponentialHistogramBuckets'
+      description: >
+        A point of a metric. `type`, `timestamp` and `attributes` are always
+        present; the other fields depend on the point type.
     QueryDefinition:
       required:
         - name
@@ -24890,6 +25005,17 @@ components:
             A count representing the number of times a value occurred for the
             key.
           deprecated: true
+    ExponentialHistogramBuckets:
+      type: object
+      properties:
+        offset:
+          type: integer
+          description: Index of the first bucket (can be negative for values less than 1).
+        bucket_counts:
+          type: array
+          items:
+            type: integer
+            format: int64
     Aggregation:
       required:
         - time
