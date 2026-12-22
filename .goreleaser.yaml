@@ -240,10 +240,15 @@ winget:
       - observability
       - logs
     commit_msg_template: "New version: {{ .PackageIdentifier }} version {{ .Version }}"
+    # Paused while the first submission (microsoft/winget-pkgs#513207) waits
+    # for moderator review: new-package PRs are reviewed roughly oldest first,
+    # so each new PR would start at the back of the queue again. Once it is
+    # merged, restore the line below (#176):
+    #   skip_upload: '{{ if index .Env "WINGET_TOKEN" }}auto{{ else }}true{{ end }}'
     # auto = publish on stable tags, skip on pre-releases, like the cask.
     # Without WINGET_TOKEN (a classic PAT; see release.yml) skip winget
     # entirely: the push to the fork would otherwise fail the release.
-    skip_upload: '{{ if index .Env "WINGET_TOKEN" }}auto{{ else }}true{{ end }}'
+    skip_upload: true
     repository:
       # goreleaser pushes to this fork of microsoft/winget-pkgs, then opens a
       # PR upstream. Only a 422 (validation) from the PR call is downgraded to
