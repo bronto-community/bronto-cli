@@ -1,0 +1,12 @@
+# CI-only collector overlay (merged over bronto/collector.yaml by ci-e2e.sh):
+# also writes traces to a local file so the run can be checked without Bronto
+# credentials. Lists replace on merge, so the traces pipeline is spelled out.
+exporters:
+  file/ci:
+    path: /ci-out/traces.jsonl
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [transform/bronto_run_id, batch]
+      exporters: [otlp_http/bronto, file/ci]

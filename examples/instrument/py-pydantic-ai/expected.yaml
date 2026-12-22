@@ -1,0 +1,17 @@
+# What `reference/` must produce for one smoke run (target state of an instrumented agent).
+service_name_prefix: cli-test-instrument-pydantic-ai
+resource_attributes:
+  bronto.instrument.run_id: "<run id>"
+spans:
+  agent_run:            # "invoke_agent ..." / "agent run"
+    min: 1
+  chat:                 # one per model call: tool-call turn + final turn
+    min: 2
+    attributes: [gen_ai.request.model, gen_ai.usage.input_tokens, gen_ai.usage.output_tokens]
+  tool:                 # "execute_tool lookup_order"
+    min: 1
+    attributes: [gen_ai.tool.name]
+logs:
+  min: 1
+  require_trace_id: true
+content_capture: off    # no gen_ai.input.messages / output.messages

@@ -57,6 +57,15 @@ type App struct {
 	// RawOutput is --raw-output/-r: string --jq results print unquoted.
 	RawOutput bool
 
+	// Debug is --debug: API traffic is printed on stderr as it happens.
+	Debug bool
+
+	// notes, when set, prints Notef's notices instead: setup's animated
+	// renderer, which draws them above its live region.
+	notes interface {
+		Note(format string, args ...any)
+	}
+
 	// SecretLookupErr holds a genuine (non-"not found") error from the
 	// keychain/credentials-file lookup — e.g. a corrupt credentials file.
 	// NewApp treats this as "no stored key" (never fails the command over
@@ -230,8 +239,12 @@ func newApp(cmd *cobra.Command, opts appOptions) (*App, error) {
 		return nil, clierr.New("usage_invalid_flags", "--raw-output requires --jq").
 			WithHint("Example: bronto monitors get <id> --jq .id -r")
 	}
+	// Session warnings go to stderr; once setup's animated renderer is
+	// attached to the App they go through it, above its live region.
+	var appRef *App
+	lateWarn := &noticeWriter{w: cmd.ErrOrStderr(), app: &appRef}
 	if havePending {
-		s, serr := loadSession(cmd.Context(), profileOrDefault(cfg.Profile()), pendingSession, cmd.ErrOrStderr())
+		s, serr := loadSession(cmd.Context(), profileOrDefault(cfg.Profile()), pendingSession, lateWarn)
 		switch {
 		case serr == nil:
 			session = s
@@ -251,9 +264,10 @@ func newApp(cmd *cobra.Command, opts appOptions) (*App, error) {
 	// keychain injection above MUST happen before this line.
 	httpClient := api.NewHTTPClient(cfg.APIKey(), version.Version)
 	if tr, ok := httpClient.Transport.(*api.Transport); ok && session != nil {
-		tr.BearerSource = &sessionTokens{profile: profileOrDefault(cfg.Profile()), warn: cmd.ErrOrStderr(), s: session}
+		tr.BearerSource = &sessionTokens{profile: profileOrDefault(cfg.Profile()), warn: lateWarn, s: session}
 	}
-	if debug, _ := cmd.Flags().GetBool("debug"); debug {
+	debugOn, _ := cmd.Flags().GetBool("debug")
+	if debugOn {
 		if tr, ok := httpClient.Transport.(*api.Transport); ok {
 			tr.Base = &api.DebugTransport{Base: tr.Base, W: cmd.ErrOrStderr()}
 		}
@@ -296,7 +310,9 @@ func newApp(cmd *cobra.Command, opts appOptions) (*App, error) {
 		SecretLookupErr: secretLookupErr,
 		Session:         session,
 		Color:           output.ColorEnabled(noColor, ttyNow, os.Getenv),
+		Debug:           debugOn,
 	}
+	appRef = app
 	// A .bronto.toml can pick the profile, which brings that profile's key
 	// and base_url along (possibly production). Say so every time, so a
 	// command never runs against another account unnoticed.
@@ -315,6 +331,10 @@ func (a *App) HasCredential() bool { return a.Config.APIKey() != "" || a.Session
 // describe the result, so they stay unconditional.
 func (a *App) Notef(format string, args ...any) {
 	if a.Quiet {
+		return
+	}
+	if a.notes != nil {
+		a.notes.Note(format, args...)
 		return
 	}
 	_, _ = fmt.Fprintf(a.Stderr, format, args...)
@@ -375,4 +395,20 @@ func levelCellColor(column, value string) string {
 		return levelColor(value)
 	}
 	return ""
+}
+
+// noticeWriter is a stderr writer for warnings raised while the App is
+// still being built: when the finished App has a notes sink (setup's
+// animated renderer), they go through it instead.
+type noticeWriter struct {
+	w   io.Writer
+	app **App
+}
+
+func (n *noticeWriter) Write(p []byte) (int, error) {
+	if a := *n.app; a != nil && a.notes != nil {
+		a.notes.Note("%s", p)
+		return len(p), nil
+	}
+	return n.w.Write(p)
 }

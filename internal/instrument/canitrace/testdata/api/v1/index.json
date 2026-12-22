@@ -1,0 +1,156 @@
+{
+  "schema": "canitrace.recipe-index/1",
+  "rubric": "1",
+  "measured": {
+    "from": "2030-01-02",
+    "to": "2030-01-03"
+  },
+  "packages": {
+    "npm": {
+      "acme-agents": [
+        {
+          "subject": "acme-agents-node",
+          "title": "Acme Agents on Node.js",
+          "family": {
+            "id": "acme-agents",
+            "title": "Acme Agents",
+            "kind": "framework"
+          },
+          "api": "acme.chat_completions",
+          "hint": null,
+          "measured_version": "3.2.1",
+          "range": ">=3.2.1 <4.0.0",
+          "basis": "same-major",
+          "recommended": "OBI",
+          "runs": "sidecar",
+          "in_process": "L2",
+          "percent": 100,
+          "out_of_box": 0,
+          "pre_release": false,
+          "stale_after": "2030-04-02",
+          "href": "subjects/acme-agents-node.json"
+        }
+      ],
+      "sidecar-only-sdk": [
+        {
+          "subject": "sidecar-only-node",
+          "title": "Sidecar-only SDK on Node.js",
+          "family": {
+            "id": "sidecar-only",
+            "title": "Sidecar-only SDK",
+            "kind": "sdk"
+          },
+          "api": "acme.chat_completions",
+          "hint": null,
+          "measured_version": "1.0.0",
+          "range": ">=1.0.0 <2.0.0",
+          "basis": "same-major",
+          "recommended": "OBI",
+          "runs": "sidecar",
+          "in_process": null,
+          "percent": 100,
+          "out_of_box": 0,
+          "pre_release": false,
+          "stale_after": "2030-04-02",
+          "href": "subjects/sidecar-only-node.json"
+        }
+      ]
+    },
+    "pypi": {
+      "gizmo-llm": [
+        {
+          "subject": "gizmo-cloud-python",
+          "title": "Gizmo SDK on Python, Gizmo Cloud",
+          "family": {
+            "id": "gizmo",
+            "title": "Gizmo SDK",
+            "kind": "sdk"
+          },
+          "api": "acme.chat_completions",
+          "hint": "The Gizmo client pointed at Gizmo Cloud (synthetic).",
+          "measured_version": "5.0.0",
+          "range": ">=5.0.0,<6",
+          "basis": "same-major",
+          "recommended": "L3",
+          "runs": "in-process",
+          "in_process": "L3",
+          "percent": 83,
+          "out_of_box": 0,
+          "pre_release": false,
+          "stale_after": "2030-04-02",
+          "href": "subjects/gizmo-cloud-python.json"
+        },
+        {
+          "subject": "gizmo-python",
+          "title": "Gizmo SDK on Python",
+          "family": {
+            "id": "gizmo",
+            "title": "Gizmo SDK",
+            "kind": "sdk"
+          },
+          "api": "acme.chat_completions",
+          "hint": null,
+          "measured_version": "5.0.0",
+          "range": ">=5.0.0,<6",
+          "basis": "same-major",
+          "recommended": "L3",
+          "runs": "in-process",
+          "in_process": "L3",
+          "percent": 83,
+          "out_of_box": 0,
+          "pre_release": false,
+          "stale_after": "2030-04-02",
+          "href": "subjects/gizmo-python.json"
+        }
+      ],
+      "widgetchain": [
+        {
+          "subject": "widgetchain-python",
+          "title": "WidgetChain on Python",
+          "family": {
+            "id": "widgetchain",
+            "title": "WidgetChain",
+            "kind": "framework"
+          },
+          "api": "acme.chat_completions",
+          "hint": null,
+          "measured_version": "0.9.4",
+          "range": ">=0.9.4,<0.10",
+          "basis": "same-major",
+          "recommended": "L3",
+          "runs": "in-process",
+          "in_process": "L3",
+          "percent": 100,
+          "out_of_box": 0,
+          "pre_release": true,
+          "stale_after": "2030-04-02",
+          "href": "subjects/widgetchain-python.json"
+        }
+      ],
+      "widgetchain-core": [
+        {
+          "subject": "widgetchain-python",
+          "title": "WidgetChain on Python",
+          "family": {
+            "id": "widgetchain",
+            "title": "WidgetChain",
+            "kind": "framework"
+          },
+          "api": "acme.chat_completions",
+          "hint": null,
+          "measured_version": "0.9.4",
+          "range": ">=0.9.4,<0.10",
+          "basis": "same-major",
+          "recommended": "L3",
+          "runs": "in-process",
+          "in_process": "L3",
+          "percent": 100,
+          "out_of_box": 0,
+          "pre_release": true,
+          "stale_after": "2030-04-02",
+          "href": "subjects/widgetchain-python.json"
+        }
+      ]
+    }
+  }
+}

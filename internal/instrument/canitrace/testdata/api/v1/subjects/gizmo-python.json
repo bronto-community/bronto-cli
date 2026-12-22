@@ -1,0 +1,225 @@
+{
+  "schema": "canitrace.recipe/1",
+  "subject": {
+    "id": "gizmo-python",
+    "title": "Gizmo SDK on Python",
+    "family": {
+      "id": "gizmo",
+      "title": "Gizmo SDK",
+      "kind": "sdk"
+    },
+    "language": "python",
+    "runtime": {
+      "name": "cpython",
+      "version": "3.99.0"
+    },
+    "package": {
+      "ecosystem": "pypi",
+      "name": "gizmo-llm",
+      "version": "5.0.0"
+    },
+    "api": "acme.chat_completions",
+    "lookup": {
+      "names": [
+        "gizmo-llm"
+      ],
+      "range": ">=5.0.0,<6",
+      "basis": "same-major",
+      "hint": null
+    }
+  },
+  "rubric": {
+    "version": "1",
+    "semconv": "9.9.0"
+  },
+  "scenarios": [
+    "chat.basic/1",
+    "chat.cached/1",
+    "chat.error/1"
+  ],
+  "measured": {
+    "from": "2030-01-02",
+    "to": "2030-01-03"
+  },
+  "stale_after": "2030-04-02",
+  "score": {
+    "axis": "capability",
+    "out_of_box": {
+      "layer": "L0",
+      "capability": {
+        "passed": 0,
+        "scored": 12
+      },
+      "conformance": {
+        "passed": 0,
+        "scored": 12
+      },
+      "percent": 0
+    },
+    "recommended": {
+      "layer": "L3",
+      "capability": {
+        "passed": 10,
+        "scored": 12
+      },
+      "conformance": {
+        "passed": 10,
+        "scored": 12
+      },
+      "percent": 83
+    },
+    "gain": 83,
+    "in_process": null
+  },
+  "verdict": {
+    "layer": "L3",
+    "decided_by": "only",
+    "runner_up": null,
+    "not_compared": []
+  },
+  "recipes": [
+    {
+      "role": "recommended",
+      "layer": "L3",
+      "title": "Contrib layer (synthetic)",
+      "runs": "in-process",
+      "standing": {
+        "layer": "L3",
+        "capability": {
+          "passed": 10,
+          "scored": 12
+        },
+        "conformance": {
+          "passed": 10,
+          "scored": 12
+        },
+        "percent": 83
+      },
+      "measured": {
+        "from": "2030-01-02",
+        "to": "2030-01-03"
+      },
+      "install": {
+        "ecosystem": "pypi",
+        "requires": {
+          "ecosystem": "pypi",
+          "name": "gizmo-llm",
+          "version": "5.0.0"
+        },
+        "packages": [
+          {
+            "name": "example-otel-sdk",
+            "version": "1.2.3",
+            "role": "pipeline",
+            "pre_release": false
+          }
+        ],
+        "command": "pip install 'example-otel-sdk==1.2.3'",
+        "lock": {
+          "format": "requirements-txt",
+          "path": "subjects/fixture/L3/lock",
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+      },
+      "env": [
+        {
+          "name": "OTEL_SERVICE_NAME",
+          "value": null,
+          "origin": "wiring",
+          "substitute": true,
+          "note": "Service name (synthetic note)."
+        },
+        {
+          "name": "OTEL_EXPORTER_OTLP_ENDPOINT",
+          "value": null,
+          "origin": "wiring",
+          "substitute": true,
+          "note": "OTLP endpoint (synthetic note)."
+        }
+      ],
+      "bootstrap": {
+        "needed": true,
+        "file": "telemetry.py",
+        "place": "Imported first by the entry file (synthetic).",
+        "language": "python",
+        "content": "# synthetic\n",
+        "source": {
+          "path": "subjects/gizmo/L3/telemetry.py",
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+      },
+      "start": {
+        "kind": "command",
+        "command": "python {entrypoint}",
+        "replaces": "python {entrypoint}"
+      },
+      "expect": {
+        "summary": "10 of 12 checks pass in every scenario (synthetic).",
+        "get": [
+          {
+            "check": "call.operation_name",
+            "title": "op name (synthetic)",
+            "area": "call"
+          }
+        ],
+        "gaps": [
+          {
+            "check": "usage.cache_read",
+            "title": "cache reads (synthetic)",
+            "area": "usage",
+            "outcome": "missing",
+            "scenarios": [
+              "chat.cached/1"
+            ],
+            "observed": null
+          }
+        ],
+        "content": {
+          "captured": null,
+          "setting": null,
+          "off": null,
+          "scored": false
+        }
+      },
+      "caveats": [],
+      "evidence": [
+        {
+          "scenario": "chat.basic/1",
+          "result_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "bundles": [
+            {
+              "digest": "0000000000000000000000000000000000000000000000000000000000000000",
+              "release": "evidence-2030-01-02"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "layers": [
+    {
+      "layer": "L3",
+      "title": "Contrib layer (synthetic)",
+      "runs": "in-process",
+      "compared": true,
+      "rank": 1,
+      "capability": {
+        "passed": 10,
+        "scored": 12
+      },
+      "conformance": {
+        "passed": 10,
+        "scored": 12
+      },
+      "percent": 83,
+      "lost_on": null,
+      "lacks": [],
+      "page": "subjects/gizmo-python/L3.html"
+    }
+  ],
+  "links": {
+    "page": "subjects/gizmo-python/",
+    "layers": "subjects/gizmo-python/layers.html",
+    "evidence_base": null
+  }
+}

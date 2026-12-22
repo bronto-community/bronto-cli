@@ -8,6 +8,7 @@ import (
 
 	"github.com/bronto-community/bronto-cli/internal/cli"
 	"github.com/bronto-community/bronto-cli/internal/clierr"
+	"github.com/bronto-community/bronto-cli/internal/instrument"
 )
 
 func TestExitStatusNilErrIsZeroNoRender(t *testing.T) {
@@ -57,6 +58,24 @@ func TestExitStatusPluginExitPassesCodeThroughUnrendered(t *testing.T) {
 	code, render := exitStatus(context.Background(), &cli.PluginExit{Code: 7})
 	if code != 7 || render {
 		t.Fatalf("exitStatus(live, PluginExit{7}) = (%d, %v), want (7, false)", code, render)
+	}
+}
+
+// TestExitStatusStatusExitIsUnrendered pins setup verify's check mode: the
+// report is printed already, so 7 (needs attention) and 6 (no data) pass
+// through without an error envelope.
+func TestExitStatusStatusExitIsUnrendered(t *testing.T) {
+	for _, c := range []int{instrument.ExitNeedsAttention, instrument.ExitNoData} {
+		code, render := exitStatus(context.Background(), &cli.StatusExit{Code: c, Status: "x"})
+		if code != c || render {
+			t.Fatalf("exitStatus(StatusExit{%d}) = (%d, %v), want (%d, false)", c, code, render, c)
+		}
+	}
+	if got := errorType(context.Background(), &cli.StatusExit{Code: 6, Status: "no_data"}); got != "status_no_data" {
+		t.Errorf("errorType = %q", got)
+	}
+	if got := errorType(context.Background(), &cli.StatusExit{Code: 7, Status: "needs_attention"}); got != "status_needs_attention" {
+		t.Errorf("errorType = %q", got)
 	}
 }
 

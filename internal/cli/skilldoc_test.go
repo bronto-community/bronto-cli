@@ -231,7 +231,9 @@ func deeperTokenProblems(span codeSpan, cmd *cobra.Command) []string {
 		}
 		if descending {
 			switch {
-			case !cur.HasSubCommands() || (cur.Runnable() && !IsHelpOnlyGroup(cur)):
+			// A runnable group with positional args (setup <agent>) still
+			// descends into a subcommand the word names (setup verify).
+			case !cur.HasSubCommands() || (cur.Runnable() && !IsHelpOnlyGroup(cur) && !hasSubcommandNamed(cur, w)):
 				descending = false
 			case strings.HasPrefix(w, "-"), strings.HasPrefix(w, "<"):
 				descending = false
@@ -414,4 +416,13 @@ func TestSkillDocCoversAllCommands(t *testing.T) {
 			t.Errorf("skill.md never mentions the %q command — agents won't know it exists", name)
 		}
 	}
+}
+
+func hasSubcommandNamed(c *cobra.Command, name string) bool {
+	for _, s := range c.Commands() {
+		if s.Name() == name || s.HasAlias(name) {
+			return true
+		}
+	}
+	return false
 }

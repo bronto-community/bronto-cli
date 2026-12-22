@@ -24,9 +24,12 @@ bronto setup <command> [flags]
 
 | Command | Description |
 | --- | --- |
+| [`bronto setup app`](/cli/reference/commands/setup#bronto-setup-app) | Plan instrumenting an application for Bronto: detect its frameworks and LLM clients, then show the plan |
+| [`bronto setup cluster`](/cli/reference/commands/setup#bronto-setup-cluster) | Add zero-code instrumentation to a Kubernetes cluster: OBI DaemonSet plus a collector |
+| [`bronto setup compose`](/cli/reference/commands/setup#bronto-setup-compose) | Add zero-code instrumentation to a Docker Compose stack: OBI plus a collector |
 | [`bronto setup remove`](/cli/reference/commands/setup#bronto-setup-remove) | Remove Bronto's MCP server and telemetry settings from an agent, after showing the plan |
 | [`bronto setup status`](/cli/reference/commands/setup#bronto-setup-status) | Show each agent's Bronto MCP connection and where its telemetry goes |
-| [`bronto setup verify`](/cli/reference/commands/setup#bronto-setup-verify) | Send a test record with an agent's telemetry settings and wait until it is searchable in Bronto |
+| [`bronto setup verify`](/cli/reference/commands/setup#bronto-setup-verify) | Check that telemetry reaches Bronto: the last setup's services, an agent's test record, or a service's spans |
 
 #### Flags
 
@@ -54,8 +57,268 @@ bronto setup codex --mcp-auth key
 bronto setup codex --content --config tool_result.max_bytes=8192
 bronto setup codex --trial
 bronto setup verify claude-code
+bronto setup app --dry-run
+bronto setup verify --service support-agent --expect genai
 bronto setup status
 bronto setup remove claude-code
+```
+
+## bronto setup app
+
+Detects the languages, agent frameworks and LLM clients in a directory (default: the
+current one) and plans how to make it send traces, metrics and logs to Bronto. With
+--tier auto, code in Python, Node.js, Go, Java, .NET or Ruby, or with an agent framework or
+LLM client, gets the full tier: code changes a coding agent makes by following the
+OpenTelemetry skill for the language (ollygarden/opentelemetry-agent-skills, pinned and
+checksum-verified) under Bronto's export rules, plus Bronto's GenAI playbook for an agent
+framework. The plan (shown, or JSON with --json) is the contract that agent works from.
+Remote repositories (owner/repo) aren't supported yet. Without --dry-run it prints the
+steps for you or your agent, then waits on a terminal for the app's first spans, or its
+first GenAI call when it calls an LLM (--wait, --no-wait). With --agent claude (prototype),
+Claude Code runs headless with the plan, the skill and the playbooks, limited to reading
+the repository and the skill, editing files here, running go mod tidy and go build for Go
+and a pinned copy of the smoke script, and fetching from package registries, GitHub and
+the OpenTelemetry docs. For an app that calls an LLM, the CLI then runs the smoke command
+once with Bronto export and waits for its GenAI calls. For any other app it checks that the
+app still builds (Go, Java, .NET, Ruby) or starts (Python, Node.js; --start names the
+command, as python=... or node=... when there are both); telemetry that arrives is shown
+as information, and bronto setup verify checks it later. The smoke run and the check run
+in a temporary copy, so they leave nothing behind; one that fails runs again on the code
+from before the agent, and failing there too it's not counted. In a git repository the
+agent's changes are committed on a new branch,
+bronto/setup-instrumentation, with your git configuration (if the commit fails they stay
+uncommitted). --agent none prints the agent prompt instead.
+
+When telemetry is already set up there (a collector, OBI or Beyla, the OpenTelemetry
+Operator, an OpenTelemetry SDK, or what an earlier bronto setup added that this machine has
+no record of), applying stops and says what it found (a terminal asks): --existing amend
+changes what is there (an earlier bronto setup is updated in place; the rest is kept and
+gets a step to send to Bronto too; compose adds no second OBI), replace puts Bronto's setup
+in its place (compose removes a foreign OBI; anything else gets a step to remove it), add
+puts Bronto's next to it. A rerun of a setup recorded here updates it in place.
+
+Everything setup adds is recorded per target in last-setup.json next to the CLI's config
+(content hashes, no secrets), and --undo removes exactly that, after showing the plan:
+stops what it started, restores or deletes the files, takes out the lines it added, deletes
+its branch, secret and namespace, and revokes the keys it created. What changed since stops
+it (a terminal asks); --force undoes it all the same.
+
+```sh
+bronto setup app [dir] [flags]
+```
+
+#### Flags
+
+| Flag | Short | Type | Default | Description |
+| --- | --- | --- | --- | --- |
+| `--agent` |  | string |  | carry out the full tier with a coding agent: claude (runs Claude Code headless), or none (print the agent prompt and playbooks) |
+| `--capture-content` |  | bool |  | also send prompts, completions and tool arguments (off by default) |
+| `--existing` |  | string |  | when telemetry is already set up here: amend (change it: update an earlier bronto setup in place, give the rest a step to send to Bronto too), replace (Bronto's setup in its place) or add (Bronto's next to it) |
+| `--force` |  | bool |  | with --undo: also remove what changed since setup added it |
+| `--json` |  | bool |  | print the plan as JSON (the same as -o json) |
+| `--max-budget-usd` |  | float | `3` | with --agent claude: stop the agent after spending this much (default 5 when the agent does both layers) |
+| `--max-turns` |  | int | `30` | with --agent claude: stop the agent after this many turns (default 50 when the agent does both the OpenTelemetry base layer and the GenAI layer) |
+| `--model` |  | string | `sonnet` | with --agent claude: the model |
+| `--no-wait` |  | bool |  | don't wait for data after applying |
+| `--service-name` |  | string |  | service.name for the app (default: the directory name) |
+| `--service-namespace` |  | string |  | service.namespace for the instrumented services (the log collection) |
+| `--smoke` |  | string |  | command that runs the app once (default ./smoke.sh when the directory has one); the agent may run a pinned copy of the script, and bronto runs it after the agent, in a temporary copy, with Bronto export |
+| `--smoke-timeout` |  | duration | `5m0s` | how long the smoke run may take |
+| `--start` |  | stringArray |  | with --agent, for an app without GenAI code and no smoke command: the command that starts the app for the check run, as lang=command (python, node) when it has more than one to start (default: detected, such as npm start or python main.py) |
+| `--tier` |  | string | `auto` | auto, baseline (OBI with GenAI capture plus a collector, no code changes) or full (code instrumentation by a coding agent) |
+| `--undo` |  | bool |  | remove exactly what bronto setup added to this target (from this machine's setup record), after showing the plan |
+| `--wait` |  | duration | `10m0s` | after applying, wait up to this long for data from each service, a GenAI call from those that call an LLM (without --wait, only on a terminal) |
+| `--yes` |  | bool |  | apply the displayed plan without prompting |
+
+Also accepts the [global flags](/cli/reference/commands/global-flags).
+
+#### Examples
+
+```sh
+bronto setup app --dry-run
+bronto setup app ./services/agent --dry-run --json
+bronto setup app --tier baseline --dry-run
+bronto setup app ./services/agent
+bronto setup app --agent none > prompt.md
+bronto setup app --agent claude --smoke ./smoke.sh --yes
+bronto setup app ./services/api --agent claude --start 'npm run serve' --yes
+bronto setup app --agent claude --start python='gunicorn app:app' --start node='npm start' --yes
+bronto setup app --undo
+```
+
+## bronto setup cluster
+
+Lists the cluster's workloads with kubectl, read-only (default: the current context),
+and plans the baseline tier for the namespaces you choose: Helm values for the upstream
+OBI and collector charts (pinned versions), with GenAI capture on, exporting to Bronto.
+OBI instruments every workload in those namespaces; workloads where setup finds an LLM
+client are also checked for GenAI spans. Pass the namespaces with -n (repeatable), or
+--all-namespaces for every namespace but the system ones. Without either, a terminal
+lists the namespaces that have workloads (those with an LLM client marked AI) to pick
+from; elsewhere setup cluster stops with usage\_namespace\_required and lists them. A -n
+namespace with nothing deployed yet (a GitOps pull request may deploy there) only warns.
+
+Applying writes the values into --out (default: here). When that directory is in a git
+repository, such as the GitOps repository behind the cluster, they go to a new local
+branch instead, with a pull request description in the git directory; the working tree
+and current branch stay untouched, and nothing is pushed. --pr opens a pull request on
+GitHub instead: on the repository given (--pr=owner/repo) or the origin of the clone --out
+is in, through the GitHub API (no push, no local commit), on branch
+bronto/instrument-cluster-&lt;context&gt;; rerunning updates that branch and its open pull
+request. The token comes from GH\_TOKEN, GITHUB\_TOKEN or gh auth
+token. --apply also installs them into the cluster: an ingestion-only key
+bronto-ingest-cluster-&lt;context&gt; (created, no expiry unless --key-ttl; --key-from-env uses
+BRONTO\_INGEST\_KEY instead) as secret bronto/bronto-ingest, labelled
+app.kubernetes.io/managed-by=bronto-setup, and both charts with helm, then waits on a
+terminal for the first spans from the workloads (a GenAI call from those that call an
+LLM; --wait, --no-wait). A rerun keeps the key in the secret; --rotate-key replaces it,
+restarts the collector and then revokes the old key. Without --apply no key is created.
+
+On GKE Autopilot, EKS Fargate and OpenShift, OBI's privileged DaemonSet can't run: setup
+cluster stops and says what to do instead.
+
+When telemetry is already set up there (a collector, OBI or Beyla, the OpenTelemetry
+Operator, an OpenTelemetry SDK, or what an earlier bronto setup added that this machine has
+no record of), applying stops and says what it found (a terminal asks): --existing amend
+changes what is there (an earlier bronto setup is updated in place; the rest is kept and
+gets a step to send to Bronto too; compose adds no second OBI), replace puts Bronto's setup
+in its place (compose removes a foreign OBI; anything else gets a step to remove it), add
+puts Bronto's next to it. A rerun of a setup recorded here updates it in place.
+
+Everything setup adds is recorded per target in last-setup.json next to the CLI's config
+(content hashes, no secrets), and --undo removes exactly that, after showing the plan:
+stops what it started, restores or deletes the files, takes out the lines it added, deletes
+its branch, secret and namespace, and revokes the keys it created. What changed since stops
+it (a terminal asks); --force undoes it all the same.
+
+```sh
+bronto setup cluster [context] [flags]
+```
+
+#### Flags
+
+| Flag | Short | Type | Default | Description |
+| --- | --- | --- | --- | --- |
+| `--all-namespaces` |  | bool |  | instrument every namespace but the system ones (instead of -n) |
+| `--apply` |  | bool |  | also install into the cluster with kubectl and helm (key from BRONTO\_INGEST\_KEY) |
+| `--capture-content` |  | bool |  | also send prompts, completions and tool arguments (off by default) |
+| `--existing` |  | string |  | when telemetry is already set up here: amend (change it: update an earlier bronto setup in place, give the rest a step to send to Bronto too), replace (Bronto's setup in its place) or add (Bronto's next to it) |
+| `--force` |  | bool |  | with --undo: also remove what changed since setup added it |
+| `--json` |  | bool |  | print the plan as JSON (the same as -o json) |
+| `--key-from-env` |  | bool |  | use the ingestion key in BRONTO\_INGEST\_KEY instead of creating one; nothing is created or stored in .env |
+| `--key-ttl` |  | string |  | give a new ingestion key this lifetime (90d, 720h; at most 810d); default: no expiry |
+| `--namespace` | `-n` | strings |  | Kubernetes namespace to instrument, every workload in it; repeatable or comma-separated |
+| `--no-wait` |  | bool |  | don't wait for data after applying |
+| `--out` |  | string | `.` | directory to write the Helm values into; inside a git repository they go to a new local branch with a pull request description instead (never pushed) |
+| `--pr` |  | string |  | open a pull request on GitHub: --pr=owner/repo, or --pr alone for the origin of the clone --out is in |
+| `--rotate-key` |  | bool |  | create a new ingestion key even if the one stored for this target still works, roll it out, then revoke the old one |
+| `--service-namespace` |  | string |  | service.namespace for the instrumented services (the log collection) |
+| `--tier` |  | string | `auto` | auto, baseline (OBI with GenAI capture plus a collector, no code changes) or full (code instrumentation by a coding agent) |
+| `--undo` |  | bool |  | remove exactly what bronto setup added to this target (from this machine's setup record), after showing the plan |
+| `--wait` |  | duration | `10m0s` | after applying, wait up to this long for data from each service, a GenAI call from those that call an LLM (without --wait, only on a terminal) |
+| `--yes` |  | bool |  | apply the displayed plan without prompting |
+
+Also accepts the [global flags](/cli/reference/commands/global-flags).
+
+#### Examples
+
+```sh
+bronto setup cluster --dry-run
+bronto setup cluster kind-dev -n shop --dry-run --json
+bronto setup cluster -n shop -n agents --out ~/src/gitops/clusters/prod --yes
+bronto setup cluster prod -n shop --out ~/src/gitops/clusters/prod --pr --yes
+bronto setup cluster prod --all-namespaces --pr=acme/gitops --dry-run
+bronto setup cluster kind-dev -n shop --apply --yes
+BRONTO_INGEST_KEY=... bronto setup cluster kind-dev -n shop --apply --key-from-env --yes
+bronto setup cluster kind-dev --undo
+```
+
+## bronto setup compose
+
+Reads a compose file (default: compose.yaml or docker-compose.yml here) and plans the
+baseline tier: a bronto-obi-&lt;service&gt; sidecar (OpenTelemetry eBPF Instrumentation) next
+to each service, and bronto-collector (exports OTLP/HTTP to Bronto), added to the end of
+the file's services, plus their configuration in bronto/ next to it. OBI records HTTP,
+gRPC, SQL, Redis and Kafka calls, and LLM calls with GenAI capture on: services where
+setup finds an agent framework or LLM client are also checked for GenAI spans. The
+collector and OBI themselves get no sidecar, nor does a one-shot job another service
+waits for (depends\_on condition service\_completed\_successfully, such as a migration).
+A service behind compose profiles gets a sidecar with the same profiles (setup doesn't
+wait for it), and the collector joins every network the instrumented services are on.
+Each sidecar shares its service's PID and
+network namespaces (pid and network\_mode service:&lt;name&gt;), finds its process by port, and
+names it after the service; it runs privileged but needs neither the host's PID namespace
+nor the Docker socket. --shared-obi plans one bronto-obi for every container instead,
+privileged in the host's PID namespace and with the Docker socket mounted. The rest of the
+file stays as it is, comments included; applying again replaces the services an earlier
+run added. The collector reads its ingestion key from BRONTO\_INGEST\_KEY, never from the
+compose file: applying creates an ingestion-only key bronto-ingest-compose-&lt;project&gt;
+(no expiry unless --key-ttl) and stores it in .env next to the file, which it adds to
+.gitignore in a git repository; a rerun reuses it, --rotate-key replaces it (the old
+key is revoked once the stack runs with the new one), and --key-from-env uses yours from
+the shell instead. OBI needs Linux with BTF (Docker Desktop's VM works). --tier auto
+is the baseline; with --tier full, services built from local code with an agent
+framework get code-change steps for a coding agent instead of a sidecar.
+
+After applying, it offers to start the stack (docker compose up -d; --yes starts it,
+--no-up skips it), then waits on a terminal for each service's first spans (a GenAI call
+from those that call an LLM) and prints them as they arrive (--wait, --no-wait; elsewhere
+only with --wait). The wait passes once each service that calls an LLM sent a GenAI call
+and at least one span arrived; a quiet other service is listed, not a failure. Ctrl-C
+stops waiting; bronto setup verify checks the same services later.
+
+When telemetry is already set up there (a collector, OBI or Beyla, the OpenTelemetry
+Operator, an OpenTelemetry SDK, or what an earlier bronto setup added that this machine has
+no record of), applying stops and says what it found (a terminal asks): --existing amend
+changes what is there (an earlier bronto setup is updated in place; the rest is kept and
+gets a step to send to Bronto too; compose adds no second OBI), replace puts Bronto's setup
+in its place (compose removes a foreign OBI; anything else gets a step to remove it), add
+puts Bronto's next to it. A rerun of a setup recorded here updates it in place.
+
+Everything setup adds is recorded per target in last-setup.json next to the CLI's config
+(content hashes, no secrets), and --undo removes exactly that, after showing the plan:
+stops what it started, restores or deletes the files, takes out the lines it added, deletes
+its branch, secret and namespace, and revokes the keys it created. What changed since stops
+it (a terminal asks); --force undoes it all the same.
+
+```sh
+bronto setup compose [file] [flags]
+```
+
+#### Flags
+
+| Flag | Short | Type | Default | Description |
+| --- | --- | --- | --- | --- |
+| `--capture-content` |  | bool |  | also send prompts, completions and tool arguments (off by default) |
+| `--existing` |  | string |  | when telemetry is already set up here: amend (change it: update an earlier bronto setup in place, give the rest a step to send to Bronto too), replace (Bronto's setup in its place) or add (Bronto's next to it) |
+| `--force` |  | bool |  | with --undo: also remove what changed since setup added it |
+| `--json` |  | bool |  | print the plan as JSON (the same as -o json) |
+| `--key-from-env` |  | bool |  | use the ingestion key in BRONTO\_INGEST\_KEY instead of creating one; nothing is created or stored in .env |
+| `--key-ttl` |  | string |  | give a new ingestion key this lifetime (90d, 720h; at most 810d); default: no expiry |
+| `--no-up` |  | bool |  | don't offer to start the stack (docker compose up -d) after applying |
+| `--no-wait` |  | bool |  | don't wait for data after applying |
+| `--rotate-key` |  | bool |  | create a new ingestion key even if the one stored for this target still works, roll it out, then revoke the old one |
+| `--service-namespace` |  | string |  | service.namespace for the instrumented services (the log collection) |
+| `--shared-obi` |  | bool |  | one OBI for every container (host PID namespace, mounts the Docker socket) instead of a sidecar per service |
+| `--tier` |  | string | `auto` | auto, baseline (OBI with GenAI capture plus a collector, no code changes) or full (code instrumentation by a coding agent) |
+| `--undo` |  | bool |  | remove exactly what bronto setup added to this target (from this machine's setup record), after showing the plan |
+| `--wait` |  | duration | `10m0s` | after applying, wait up to this long for data from each service, a GenAI call from those that call an LLM (without --wait, only on a terminal) |
+| `--yes` |  | bool |  | apply the displayed plan without prompting |
+
+Also accepts the [global flags](/cli/reference/commands/global-flags).
+
+#### Examples
+
+```sh
+bronto setup compose --dry-run
+bronto setup compose deploy/docker-compose.yml --dry-run --json
+bronto setup compose
+bronto setup compose --yes --wait 5m
+bronto setup compose --shared-obi --dry-run
+bronto setup compose --rotate-key --yes
+BRONTO_INGEST_KEY=... bronto setup compose --key-from-env --yes
+bronto setup compose --existing add --yes
+bronto setup compose --undo
 ```
 
 ## bronto setup remove
@@ -87,27 +350,47 @@ Also accepts the [global flags](/cli/reference/commands/global-flags).
 
 ## bronto setup verify
 
-Reads the agent's telemetry settings the way the agent does, running its headers helper
-(which reads the key from the OS keychain), sends one OTLP log record with them, then searches
-Bronto until the record appears, and says which collection and dataset it landed in. It
-doesn't run the agent, so also check bronto setup status for settings elsewhere that may take
-precedence.
+With an agent: reads the agent's telemetry settings the way the agent does, running its
+headers helper (which reads the key from the OS keychain), sends one OTLP log record with
+them, then searches Bronto until the record appears, and says which collection and dataset
+it landed in. It doesn't run the agent, so also check bronto setup status for settings
+elsewhere that may take precedence.
+
+With no agent and no flags: checks the services the last bronto setup app, compose or
+cluster instrumented, for the spans they sent since then, and GenAI spans from those
+where it found an agent framework or LLM client. With --service (repeatable, or
+comma-separated) or --run: checks those services' spans instead; --run matches the
+resource attribute bronto.instrument.run\_id. --expect genai also checks for GenAI spans
+(invoke\_agent, chat, execute\_tool) and gen\_ai.request.model and gen\_ai.usage.\*, from
+every service, or only from the --genai-service ones (which implies --expect genai);
+--expect no-content checks that no message content arrived. Prints a report with a fix
+hint for each failed check and exits 0 when healthy, 7 when something needs attention
+and 6 when no data has arrived yet (--wait polls until it does).
 
 ```sh
-bronto setup verify <agent> [flags]
+bronto setup verify [agent] [flags]
 ```
 
 #### Flags
 
 | Flag | Short | Type | Default | Description |
 | --- | --- | --- | --- | --- |
-| `--wait` |  | duration | `2m0s` | how long to wait for the record to be searchable |
+| `--expect` |  | strings |  | also check for: genai (GenAI spans and attributes), no-content (no message content); repeatable |
+| `--genai-service` |  | strings |  | with --service: expect GenAI spans from this one only (implies --expect genai); repeatable |
+| `--run` |  | string |  | check the telemetry tagged with this bronto.instrument.run\_id |
+| `--service` |  | strings |  | check the telemetry of this service.name; repeatable |
+| `--since` |  | string | `1h` | without an agent: how far back to look (default for the last setup: since it ran, at most a day) |
+| `--wait` |  | duration | `2m0s` | how long to wait for the record (without an agent: for any spans; default no wait) to be searchable |
 
 Also accepts the [global flags](/cli/reference/commands/global-flags).
 
 #### Examples
 
 ```sh
+bronto setup verify
 bronto setup verify claude-code
 bronto setup verify codex --wait 5m
+bronto setup verify --service support-agent,research-agent --expect genai
+bronto setup verify --service web,api,support-agent --genai-service support-agent
+bronto setup verify --service support-agent --since 1h -o json
 ```

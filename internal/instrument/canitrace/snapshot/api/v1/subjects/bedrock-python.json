@@ -1,0 +1,525 @@
+{
+  "schema": "canitrace.recipe/1",
+  "subject": {
+    "id": "bedrock-python",
+    "title": "Amazon Bedrock via the AWS SDK for Python (boto3)",
+    "family": {
+      "id": "amazon-bedrock",
+      "title": "Amazon Bedrock",
+      "kind": "sdk"
+    },
+    "language": "python",
+    "runtime": {
+      "name": "python",
+      "version": "3.14.10"
+    },
+    "package": {
+      "ecosystem": "pypi",
+      "name": "boto3",
+      "version": "1.44.23"
+    },
+    "api": "aws.bedrock.converse",
+    "lookup": {
+      "names": [
+        "boto3"
+      ],
+      "range": ">=1.44.23,<2",
+      "basis": "same-major",
+      "hint": null
+    }
+  },
+  "rubric": {
+    "version": "2",
+    "semconv": "genai-0.1.0"
+  },
+  "scenarios": [
+    "chat.basic/1",
+    "chat.cached/1",
+    "chat.error/1",
+    "tool.call/1"
+  ],
+  "measured": {
+    "from": "2026-12-18",
+    "to": "2026-12-18"
+  },
+  "stale_after": "2027-03-18",
+  "score": {
+    "axis": "capability",
+    "out_of_box": {
+      "layer": "L0",
+      "capability": {
+        "passed": 0,
+        "scored": 59
+      },
+      "conformance": {
+        "passed": 0,
+        "scored": 39
+      },
+      "percent": 0
+    },
+    "recommended": {
+      "layer": "L3",
+      "capability": {
+        "passed": 65,
+        "scored": 67
+      },
+      "conformance": {
+        "passed": 37,
+        "scored": 39
+      },
+      "percent": 97
+    },
+    "gain": 97,
+    "in_process": null
+  },
+  "verdict": {
+    "layer": "L3",
+    "decided_by": "conformance",
+    "runner_up": "L3-auto",
+    "not_compared": []
+  },
+  "recipes": [
+    {
+      "role": "recommended",
+      "layer": "L3",
+      "title": "OpenTelemetry instrumentation",
+      "runs": "in-process",
+      "standing": {
+        "layer": "L3",
+        "capability": {
+          "passed": 65,
+          "scored": 67
+        },
+        "conformance": {
+          "passed": 37,
+          "scored": 39
+        },
+        "percent": 97
+      },
+      "measured": {
+        "from": "2026-12-18",
+        "to": "2026-12-18"
+      },
+      "install": {
+        "ecosystem": "pypi",
+        "requires": {
+          "ecosystem": "pypi",
+          "name": "boto3",
+          "version": "1.44.23"
+        },
+        "packages": [
+          {
+            "name": "opentelemetry-exporter-otlp-proto-http",
+            "version": "1.46.1",
+            "role": "pipeline",
+            "pre_release": false
+          },
+          {
+            "name": "opentelemetry-sdk",
+            "version": "1.46.1",
+            "role": "pipeline",
+            "pre_release": false
+          },
+          {
+            "name": "opentelemetry-distro",
+            "version": "0.67b1",
+            "role": "layer",
+            "pre_release": true
+          },
+          {
+            "name": "opentelemetry-instrumentation",
+            "version": "0.67b1",
+            "role": "layer",
+            "pre_release": true,
+            "transitive": true
+          },
+          {
+            "name": "opentelemetry-instrumentation-genai-bedrock",
+            "version": "1.3b0",
+            "role": "layer",
+            "pre_release": true
+          },
+          {
+            "name": "opentelemetry-util-genai",
+            "version": "1.3b0",
+            "role": "layer",
+            "pre_release": true,
+            "transitive": true
+          }
+        ],
+        "command": "pip install 'opentelemetry-exporter-otlp-proto-http==1.46.1' 'opentelemetry-sdk==1.46.1' 'opentelemetry-distro==0.67b1' 'opentelemetry-instrumentation==0.67b1' 'opentelemetry-instrumentation-genai-bedrock==1.3b0' 'opentelemetry-util-genai==1.3b0'",
+        "lock": {
+          "format": "requirements-txt",
+          "path": "subjects/bedrock-python/L3/requirements.txt",
+          "sha256": "67df8d09065fb5fe5abbd89fcd37ca3572915dc7179366889476f7c6629445f8"
+        }
+      },
+      "env": [
+        {
+          "name": "OTEL_EXPORTER_OTLP_PROTOCOL",
+          "value": "http/protobuf",
+          "origin": "layer",
+          "substitute": false,
+          "note": "How OTLP is sent."
+        },
+        {
+          "name": "OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT",
+          "value": "no_content",
+          "origin": "layer",
+          "substitute": false,
+          "note": "Whether prompts and replies are recorded."
+        },
+        {
+          "name": "OTEL_SERVICE_NAME",
+          "value": "canitrace-driver",
+          "origin": "layer",
+          "substitute": true,
+          "note": "Your service's name."
+        },
+        {
+          "name": "OTEL_EXPORTER_OTLP_ENDPOINT",
+          "value": null,
+          "origin": "wiring",
+          "substitute": true,
+          "note": "Where your collector or backend receives OTLP/HTTP."
+        }
+      ],
+      "bootstrap": {
+        "needed": false,
+        "reason": "opentelemetry-instrument sets up the OpenTelemetry SDK, the OTLP exporters and the instrumentation from the environment before your code runs."
+      },
+      "start": {
+        "kind": "command",
+        "command": "opentelemetry-instrument python {entrypoint}",
+        "replaces": "python {entrypoint}"
+      },
+      "expect": {
+        "summary": "18 of 20 checks pass in every scenario: spans (call span is a client span · call span name · failed call has error status); call attributes (finish reasons · operation name · provider name · requested model); token usage (input tokens read from cache · output tokens); errors (error type on a failed call); metrics (call duration metric); duplicates (exactly one call span per model call · each span exported once · at most one HTTP client span per request · metrics recorded once per operation · at most one traceparent header per request); service (service name is the configured one); instrumentation scope (call span has a named instrumentation scope). 2 checks have gaps.",
+        "get": [
+          {
+            "check": "span.kind",
+            "title": "Call span is a client span",
+            "area": "span"
+          },
+          {
+            "check": "span.name",
+            "title": "Call span name",
+            "area": "span"
+          },
+          {
+            "check": "span.status_error",
+            "title": "Failed call has error status",
+            "area": "span"
+          },
+          {
+            "check": "call.finish_reasons",
+            "title": "Finish reasons",
+            "area": "call"
+          },
+          {
+            "check": "call.operation",
+            "title": "Operation name",
+            "area": "call"
+          },
+          {
+            "check": "call.provider",
+            "title": "Provider name",
+            "area": "call"
+          },
+          {
+            "check": "call.request_model",
+            "title": "Requested model",
+            "area": "call"
+          },
+          {
+            "check": "usage.cache_read_input_tokens",
+            "title": "Input tokens read from cache",
+            "area": "usage"
+          },
+          {
+            "check": "usage.output_tokens",
+            "title": "Output tokens",
+            "area": "usage"
+          },
+          {
+            "check": "error.type",
+            "title": "Error type on a failed call",
+            "area": "error"
+          },
+          {
+            "check": "metric.operation_duration",
+            "title": "Call duration metric",
+            "area": "metric"
+          },
+          {
+            "check": "dup.call_span",
+            "title": "Exactly one call span per model call",
+            "area": "dup"
+          },
+          {
+            "check": "dup.export",
+            "title": "Each span exported once",
+            "area": "dup"
+          },
+          {
+            "check": "dup.http_span",
+            "title": "At most one HTTP client span per request",
+            "area": "dup"
+          },
+          {
+            "check": "dup.metric",
+            "title": "Metrics recorded once per operation",
+            "area": "dup"
+          },
+          {
+            "check": "dup.propagation",
+            "title": "At most one traceparent header per request",
+            "area": "dup"
+          },
+          {
+            "check": "resource.service_name",
+            "title": "Service name is the configured one",
+            "area": "resource"
+          },
+          {
+            "check": "scope.name",
+            "title": "Call span has a named instrumentation scope",
+            "area": "scope"
+          }
+        ],
+        "gaps": [
+          {
+            "check": "usage.input_tokens",
+            "title": "Input tokens, cached tokens included",
+            "area": "usage",
+            "outcome": "fail",
+            "scenarios": [
+              "chat.cached/1"
+            ],
+            "observed": "gen_ai.usage.input_tokens=30, expected 1310"
+          },
+          {
+            "check": "metric.token_usage",
+            "title": "Token usage metric",
+            "area": "metric",
+            "outcome": "fail",
+            "scenarios": [
+              "chat.cached/1"
+            ],
+            "observed": "gen_ai.client.token.usage: gen_ai.token.type=input sum 30, expected 1310"
+          }
+        ],
+        "content": {
+          "captured": false,
+          "setting": "OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=no_content",
+          "off": null,
+          "off_env": null,
+          "scored": false,
+          "off_loses": null
+        }
+      },
+      "caveats": [
+        {
+          "kind": "pre-release",
+          "text": "Pre-release packages: opentelemetry-distro 0.67b1, opentelemetry-instrumentation-genai-bedrock 1.3b0. Exact pins install them without --pre."
+        }
+      ],
+      "evidence": [
+        {
+          "scenario": "chat.basic/1",
+          "result_sha256": "5e1acce8ba6667ac723c5a739c2e603cf4e4f82fd7d054953317f9e4689d2c96",
+          "bundles": [
+            {
+              "digest": "6086b1a8fe35ec71cf77dfc0adfc7a1765d5fdeb43740f7e6988ae068fbe0114",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "e8a4f5412ffe65bfb68f7d135f1e494990541987c8b2f5c9cd7b397469893feb",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "1c7002f78fb18fbaec8a73200bd64593c8bacebabb0ea9eed897ccdbb7b9b393",
+              "release": "evidence-2026-12-18"
+            }
+          ]
+        },
+        {
+          "scenario": "chat.cached/1",
+          "result_sha256": "21d463d53084df4ea9acc749703b8cb128f690537cd73cd688948e37a564e084",
+          "bundles": [
+            {
+              "digest": "a575ccbda1c49cb22dcf5acb3b268961924d5fe2043e28e7ab57cffd5b083085",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "b2856b777ad3fa2d66fe308b2d9e2b61d8b3074ee518fe623e0f3b29b8c8cbd9",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "62e2b825e7544d74d91beb0fec3dccefa30bf4f653e037ede7279475cbaa929a",
+              "release": "evidence-2026-12-18"
+            }
+          ]
+        },
+        {
+          "scenario": "chat.error/1",
+          "result_sha256": "904879ad190d999b19550963d3d028a3c9cbfac89665a1914ba4f4dad4e6bd0b",
+          "bundles": [
+            {
+              "digest": "bbe9941aabe06d5d5a6be37854fef0ac4a98ca1f9a05864272260a15e787866c",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "299c011a24e2ba38ea3dd455e6ba4a262dd3181428ee3d2103e3a8bd17e18425",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "6410bd95487848a0266913b8a25b5e1e99c3a1f636e55305d479ec14d2f007b9",
+              "release": "evidence-2026-12-18"
+            }
+          ]
+        },
+        {
+          "scenario": "tool.call/1",
+          "result_sha256": "9876405a7e08dad843c283c9bca188ffacf46d01bcda967d37e22e89e0521c26",
+          "bundles": [
+            {
+              "digest": "5f17600a70753a985ee2f94e4797799ca6bd772393a63f0db3c1ad63d4f88680",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "5bd99f0587e2d4ea62f33279205dd4d2fc7e309ed2f71362790ce6115c39b853",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "c9a3f4bf0245dca515b3701568a7124f0e55872687917c9b258e7f061e26c4ba",
+              "release": "evidence-2026-12-18"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "layers": [
+    {
+      "layer": "L3",
+      "title": "OpenTelemetry instrumentation",
+      "runs": "in-process",
+      "compared": true,
+      "rank": 1,
+      "capability": {
+        "passed": 65,
+        "scored": 67
+      },
+      "conformance": {
+        "passed": 37,
+        "scored": 39
+      },
+      "percent": 97,
+      "lost_on": null,
+      "lacks": [],
+      "page": "subjects/bedrock-python/L3.html"
+    },
+    {
+      "layer": "L3-auto",
+      "title": "OpenTelemetry zero-code bundle",
+      "runs": "in-process",
+      "compared": true,
+      "rank": 2,
+      "capability": {
+        "passed": 65,
+        "scored": 67
+      },
+      "conformance": {
+        "passed": 27,
+        "scored": 39
+      },
+      "percent": 97,
+      "lost_on": "conformance",
+      "lacks": [],
+      "page": "subjects/bedrock-python/L3-auto.html"
+    },
+    {
+      "layer": "OBI",
+      "title": "eBPF instrumentation (OBI)",
+      "runs": "sidecar",
+      "compared": true,
+      "rank": 3,
+      "capability": {
+        "passed": 12,
+        "scored": 67
+      },
+      "conformance": {
+        "passed": 0,
+        "scored": 39
+      },
+      "percent": 18,
+      "lost_on": "capability",
+      "lacks": [
+        "span.kind",
+        "span.name",
+        "span.status_error",
+        "call.finish_reasons",
+        "call.operation",
+        "call.provider",
+        "call.request_model",
+        "usage.cache_read_input_tokens",
+        "usage.input_tokens",
+        "usage.output_tokens",
+        "error.type",
+        "metric.operation_duration",
+        "metric.token_usage",
+        "dup.call_span",
+        "dup.metric",
+        "resource.service_name",
+        "scope.name"
+      ],
+      "page": "subjects/bedrock-python/OBI.html"
+    },
+    {
+      "layer": "L0",
+      "title": "Built in",
+      "runs": "in-process",
+      "compared": true,
+      "rank": 4,
+      "capability": {
+        "passed": 0,
+        "scored": 59
+      },
+      "conformance": {
+        "passed": 0,
+        "scored": 39
+      },
+      "percent": 0,
+      "lost_on": "capability",
+      "lacks": [
+        "span.kind",
+        "span.name",
+        "span.status_error",
+        "call.finish_reasons",
+        "call.operation",
+        "call.provider",
+        "call.request_model",
+        "usage.cache_read_input_tokens",
+        "usage.input_tokens",
+        "usage.output_tokens",
+        "error.type",
+        "metric.operation_duration",
+        "metric.token_usage",
+        "dup.call_span",
+        "dup.export",
+        "dup.http_span",
+        "dup.metric",
+        "dup.propagation",
+        "resource.service_name",
+        "scope.name"
+      ],
+      "page": "subjects/bedrock-python/L0.html"
+    }
+  ],
+  "links": {
+    "page": "subjects/bedrock-python/",
+    "layers": "subjects/bedrock-python/layers.html",
+    "evidence_base": "https://github.com/bronto-community/canitrace/releases/download"
+  }
+}

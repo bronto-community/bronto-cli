@@ -1,0 +1,420 @@
+{
+  "schema": "canitrace.recipe/1",
+  "subject": {
+    "id": "acme-agents-node",
+    "title": "Acme Agents on Node.js",
+    "family": {
+      "id": "acme-agents",
+      "title": "Acme Agents",
+      "kind": "framework"
+    },
+    "language": "javascript",
+    "runtime": {
+      "name": "node",
+      "version": "99.0.0"
+    },
+    "package": {
+      "ecosystem": "npm",
+      "name": "acme-agents",
+      "version": "3.2.1"
+    },
+    "api": "acme.chat_completions",
+    "lookup": {
+      "names": [
+        "acme-agents"
+      ],
+      "range": ">=3.2.1 <4.0.0",
+      "basis": "same-major",
+      "hint": null
+    }
+  },
+  "rubric": {
+    "version": "1",
+    "semconv": "9.9.0"
+  },
+  "scenarios": [
+    "chat.basic/1",
+    "chat.cached/1",
+    "chat.error/1"
+  ],
+  "measured": {
+    "from": "2030-01-02",
+    "to": "2030-01-03"
+  },
+  "stale_after": "2030-04-02",
+  "score": {
+    "axis": "capability",
+    "out_of_box": {
+      "layer": "L0",
+      "capability": {
+        "passed": 0,
+        "scored": 12
+      },
+      "conformance": {
+        "passed": 0,
+        "scored": 12
+      },
+      "percent": 0
+    },
+    "recommended": {
+      "layer": "OBI",
+      "capability": {
+        "passed": 12,
+        "scored": 12
+      },
+      "conformance": {
+        "passed": 12,
+        "scored": 12
+      },
+      "percent": 100
+    },
+    "gain": 100,
+    "in_process": {
+      "layer": "L2",
+      "capability": {
+        "passed": 11,
+        "scored": 12
+      },
+      "conformance": {
+        "passed": 11,
+        "scored": 12
+      },
+      "percent": 92
+    }
+  },
+  "verdict": {
+    "layer": "OBI",
+    "decided_by": "capability",
+    "runner_up": "L2",
+    "not_compared": []
+  },
+  "recipes": [
+    {
+      "role": "recommended",
+      "layer": "OBI",
+      "title": "Sidecar layer (synthetic)",
+      "runs": "sidecar",
+      "standing": {
+        "layer": "OBI",
+        "capability": {
+          "passed": 12,
+          "scored": 12
+        },
+        "conformance": {
+          "passed": 12,
+          "scored": 12
+        },
+        "percent": 100
+      },
+      "measured": {
+        "from": "2030-01-02",
+        "to": "2030-01-03"
+      },
+      "install": {
+        "ecosystem": "npm",
+        "requires": {
+          "ecosystem": "npm",
+          "name": "acme-agents",
+          "version": "3.2.1"
+        },
+        "packages": [
+          {
+            "name": "@example/otel-pipeline",
+            "version": "1.2.3",
+            "role": "pipeline",
+            "pre_release": false
+          },
+          {
+            "name": "@example/otel-exporter-proto",
+            "version": "0.45.6",
+            "role": "pipeline",
+            "pre_release": false
+          }
+        ],
+        "command": "npm install --save-exact @example/otel-pipeline@1.2.3 @example/otel-exporter-proto@0.45.6",
+        "lock": {
+          "format": "npm-package-lock",
+          "path": "subjects/fixture/OBI/lock",
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+      },
+      "env": [
+        {
+          "name": "OTEL_SERVICE_NAME",
+          "value": null,
+          "origin": "wiring",
+          "substitute": true,
+          "note": "Service name (synthetic note)."
+        },
+        {
+          "name": "OTEL_EXPORTER_OTLP_ENDPOINT",
+          "value": null,
+          "origin": "wiring",
+          "substitute": true,
+          "note": "OTLP endpoint (synthetic note)."
+        }
+      ],
+      "bootstrap": {
+        "needed": true,
+        "file": "otel-setup.mjs",
+        "place": "Beside the entry file (synthetic).",
+        "language": "javascript",
+        "content": "// synthetic pipeline only\n",
+        "source": {
+          "path": "subjects/acme/L0/otel-setup.mjs",
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+      },
+      "start": {
+        "kind": "sidecar",
+        "image": "example.invalid/obi:v0.0.1@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+        "platform": "linux",
+        "capabilities": [
+          "BPF"
+        ],
+        "shares": [
+          "pid"
+        ],
+        "config": {
+          "discovery": {
+            "instrument": [
+              {
+                "exe_path": "*node*"
+              }
+            ]
+          }
+        },
+        "app": {
+          "kind": "command",
+          "command": "node {entrypoint}",
+          "replaces": "node {entrypoint}"
+        }
+      },
+      "expect": {
+        "summary": "12 of 12 checks pass in every scenario (synthetic).",
+        "get": [
+          {
+            "check": "call.operation_name",
+            "title": "op name (synthetic)",
+            "area": "call"
+          }
+        ],
+        "gaps": [],
+        "content": {
+          "captured": null,
+          "setting": null,
+          "off": null,
+          "scored": false
+        }
+      },
+      "caveats": [
+        {
+          "kind": "out-of-process",
+          "text": "Runs beside the app in a privileged container (synthetic)."
+        }
+      ],
+      "evidence": [
+        {
+          "scenario": "chat.basic/1",
+          "result_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "bundles": [
+            {
+              "digest": "0000000000000000000000000000000000000000000000000000000000000000",
+              "release": "evidence-2030-01-02"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "role": "in_process",
+      "layer": "L2",
+      "title": "Vendor layer (synthetic)",
+      "runs": "in-process",
+      "standing": {
+        "layer": "L2",
+        "capability": {
+          "passed": 11,
+          "scored": 12
+        },
+        "conformance": {
+          "passed": 11,
+          "scored": 12
+        },
+        "percent": 92
+      },
+      "measured": {
+        "from": "2030-01-02",
+        "to": "2030-01-03"
+      },
+      "install": {
+        "ecosystem": "npm",
+        "requires": {
+          "ecosystem": "npm",
+          "name": "acme-agents",
+          "version": "3.2.1"
+        },
+        "packages": [
+          {
+            "name": "@example/otel-pipeline",
+            "version": "1.2.3",
+            "role": "pipeline",
+            "pre_release": false
+          },
+          {
+            "name": "@example/otel-exporter-proto",
+            "version": "0.45.6",
+            "role": "pipeline",
+            "pre_release": false
+          },
+          {
+            "name": "@acme/agents-otel",
+            "version": "3.2.0",
+            "role": "layer",
+            "pre_release": false
+          },
+          {
+            "name": "@acme/provider-fake",
+            "version": "1.0.0",
+            "role": "app",
+            "pre_release": false
+          }
+        ],
+        "command": "npm install --save-exact @example/otel-pipeline@1.2.3 @example/otel-exporter-proto@0.45.6 @acme/agents-otel@3.2.0",
+        "lock": {
+          "format": "npm-package-lock",
+          "path": "subjects/fixture/L2/lock",
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+      },
+      "env": [
+        {
+          "name": "OTEL_SERVICE_NAME",
+          "value": null,
+          "origin": "wiring",
+          "substitute": true,
+          "note": "Service name (synthetic note)."
+        },
+        {
+          "name": "OTEL_EXPORTER_OTLP_ENDPOINT",
+          "value": null,
+          "origin": "wiring",
+          "substitute": true,
+          "note": "OTLP endpoint (synthetic note)."
+        }
+      ],
+      "bootstrap": {
+        "needed": true,
+        "file": "otel-setup.mjs",
+        "place": "Beside the entry file; the start command loads it (synthetic).",
+        "language": "javascript",
+        "content": "// Synthetic bootstrap for the fixture.\nimport { acmeTelemetry } from \"@acme/agents-otel\";\nacmeTelemetry({ recordContent: true });\n",
+        "source": {
+          "path": "subjects/acme/L2/otel-setup.mjs",
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+      },
+      "start": {
+        "kind": "command",
+        "command": "node --import ./otel-setup.mjs {entrypoint}",
+        "replaces": "node {entrypoint}"
+      },
+      "expect": {
+        "summary": "11 of 12 checks pass in every scenario (synthetic).",
+        "get": [
+          {
+            "check": "call.operation_name",
+            "title": "op name (synthetic)",
+            "area": "call"
+          }
+        ],
+        "gaps": [
+          {
+            "check": "usage.cache_read",
+            "title": "cache reads (synthetic)",
+            "area": "usage",
+            "outcome": "missing",
+            "scenarios": [
+              "chat.cached/1"
+            ],
+            "observed": null
+          }
+        ],
+        "content": {
+          "captured": true,
+          "setting": "acmeTelemetry({ recordContent: true })",
+          "off": "acmeTelemetry({ recordContent: false })",
+          "off_env": [
+            { "name": "ACME_OTEL_CONTENT", "value": "none" },
+            { "name": "ACME_OTEL_REDACT", "value": "1" }
+          ],
+          "off_loses": [{"check": "usage.input_tokens", "title": "Input token count", "passes": 1}, {"check": "usage.output_tokens", "title": "Output token count", "passes": 1}],
+          "scored": false
+        }
+      },
+      "caveats": [
+        {
+          "kind": "duplicate-spans",
+          "text": "Acme's own client spans nest under the agent span (synthetic caveat)."
+        }
+      ],
+      "evidence": [
+        {
+          "scenario": "chat.basic/1",
+          "result_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "bundles": [
+            {
+              "digest": "0000000000000000000000000000000000000000000000000000000000000000",
+              "release": "evidence-2030-01-02"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "layers": [
+    {
+      "layer": "OBI",
+      "title": "Sidecar layer (synthetic)",
+      "runs": "sidecar",
+      "compared": true,
+      "rank": 1,
+      "capability": {
+        "passed": 12,
+        "scored": 12
+      },
+      "conformance": {
+        "passed": 12,
+        "scored": 12
+      },
+      "percent": 100,
+      "lost_on": null,
+      "lacks": [],
+      "page": "subjects/acme-agents-node/OBI.html"
+    },
+    {
+      "layer": "L2",
+      "title": "Vendor layer (synthetic)",
+      "runs": "in-process",
+      "compared": true,
+      "rank": 2,
+      "capability": {
+        "passed": 11,
+        "scored": 12
+      },
+      "conformance": {
+        "passed": 11,
+        "scored": 12
+      },
+      "percent": 92,
+      "lost_on": "capability",
+      "lacks": [],
+      "page": "subjects/acme-agents-node/L2.html"
+    }
+  ],
+  "links": {
+    "page": "subjects/acme-agents-node/",
+    "layers": "subjects/acme-agents-node/layers.html",
+    "evidence_base": null
+  }
+}

@@ -37,6 +37,8 @@ func newSetupCmd() *cobra.Command {
 			"  bronto setup codex --content --config tool_result.max_bytes=8192\n" +
 			"  bronto setup codex --trial\n" +
 			"  bronto setup verify claude-code\n" +
+			"  bronto setup app --dry-run\n" +
+			"  bronto setup verify --service support-agent --expect genai\n" +
 			"  bronto setup status\n" +
 			"  bronto setup remove claude-code",
 		Args: func(cmd *cobra.Command, args []string) error {
@@ -92,7 +94,8 @@ func newSetupCmd() *cobra.Command {
 	}
 	remove.Flags().StringVar(&removeName, "name", "", "MCP server name (default from the MCP URL, e.g. bronto-eu)")
 	remove.Flags().BoolVar(&removeYes, "yes", false, "apply the displayed plan without prompting")
-	cmd.AddCommand(newSetupStatusCmd(), remove, newSetupHeadersCmd(), newSetupVerifyCmd())
+	cmd.AddCommand(newSetupStatusCmd(), remove, newSetupHeadersCmd(), newSetupWebFetchGuardCmd(), newSetupVerifyCmd(),
+		newSetupAppCmd(), newSetupComposeCmd(), newSetupClusterCmd(), newSetupDemoCmd())
 	return cmd
 }
 
@@ -133,7 +136,10 @@ func runSetup(cmd *cobra.Command, agent, name string, yes bool, opts telemetryOp
 			if _, err := fmt.Fprint(app.Stderr, contentQuestion); err != nil {
 				return false, err
 			}
-			line, err := readLine(cmd.InOrStdin())
+			line, err := readLineContext(cmd.Context(), cmd.InOrStdin())
+			if cmd.Context() != nil && cmd.Context().Err() != nil {
+				return false, cmd.Context().Err() // Ctrl-C: exit 130
+			}
 			return err == nil && strings.EqualFold(strings.TrimSpace(line), "y"), nil
 		})
 		if err != nil {
@@ -296,7 +302,7 @@ func confirmReplace(cmd *cobra.Command, app *App, agent, replaces string, yes, f
 	if _, err := fmt.Fprintf(app.Stderr, "%s sends telemetry to %s now. Replace it with Bronto? [y/N]: ", agent, replaces); err != nil {
 		return false, err
 	}
-	line, err := readLine(cmd.InOrStdin())
+	line, err := readLineContext(cmd.Context(), cmd.InOrStdin())
 	if err != nil && !errors.Is(err, io.EOF) {
 		return false, err
 	}

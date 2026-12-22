@@ -1,0 +1,25 @@
+{
+  "name": "cli-test-instrument-ts-vercel-ai-sdk",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "app": "tsx app/main.ts",
+    "reference": "tsx reference/main.ts"
+  },
+  "dependencies": {
+    "@ai-sdk/openai": "4.0.133",
+    "@ai-sdk/otel": "1.0.194",
+    "ai": "7.1.4",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@opentelemetry/api": "1.10.0",
+    "@opentelemetry/exporter-logs-otlp-proto": "0.302.0",
+    "@opentelemetry/exporter-trace-otlp-proto": "0.302.0",
+    "@opentelemetry/sdk-logs": "3.1.2",
+    "@opentelemetry/sdk-node": "0.302.0",
+    "@types/node": "26.6.11",
+    "tsx": "4.23.15",
+    "typescript": "7.0.2"
+  }
+}

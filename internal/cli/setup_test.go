@@ -25,7 +25,7 @@ func fakeKeysAPI(t *testing.T, keys *[]map[string]any, posts *int) *httptest.Ser
 			_ = json.NewEncoder(w).Encode(map[string]any{"api_keys": append([]map[string]any{}, *keys...)})
 		case r.URL.Path == "/api-keys" && r.Method == http.MethodPost:
 			*posts++
-			exp := time.Now().Add(30 * 24 * time.Hour).Unix()
+			exp := timeNow().Add(30 * 24 * time.Hour).Unix()
 			*keys = append(*keys, map[string]any{"id": "k1", "name": "bronto-otel-codex-host", "api_key": "abcdefgh", "roles": []string{"IngestionApi"}, "expires_at": exp})
 			_, _ = fmt.Fprintf(w, `{"api_key":"abcdefgh.secret%d","expires_at":%d}`, *posts, exp)
 		default:
@@ -167,7 +167,7 @@ func writeLegacyClaude(t *testing.T, home, key string) string {
 // keychain and the file gets otelHeadersHelper instead of a key.
 func TestSetupReplacesExpiredKey(t *testing.T) {
 	// The API documents expires_at in seconds; some environments return milliseconds.
-	expired := time.Now().Add(-time.Hour)
+	expired := timeNow().Add(-time.Hour)
 	for unit, exp := range map[string]int64{"seconds": expired.Unix(), "milliseconds": expired.UnixMilli()} {
 		t.Run(unit, func(t *testing.T) {
 			clear(fakeKeychain)
@@ -200,7 +200,7 @@ func TestEpochSeconds(t *testing.T) {
 // changes only the keychain; the helper prints the headers; remove clears both.
 func TestSetupClaudeKeychain(t *testing.T) {
 	clear(fakeKeychain)
-	keys := []map[string]any{{"id": "cur", "name": "bronto-otel-claude-code-host", "api_key": "curcurcu", "roles": []string{"IngestionApi"}, "expires_at": time.Now().Add(time.Hour * 24).Unix()}}
+	keys := []map[string]any{{"id": "cur", "name": "bronto-otel-claude-code-host", "api_key": "curcurcu", "roles": []string{"IngestionApi"}, "expires_at": timeNow().Add(time.Hour * 24).Unix()}}
 	posts := 0
 	srv := fakeKeysAPI(t, &keys, &posts)
 	home := t.TempDir()
