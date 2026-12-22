@@ -1,0 +1,689 @@
+{
+  "schema": "canitrace.recipe/1",
+  "subject": {
+    "id": "pydantic-ai-python",
+    "title": "Pydantic AI (Python)",
+    "family": {
+      "id": "pydantic-ai",
+      "title": "Pydantic AI",
+      "kind": "framework"
+    },
+    "language": "python",
+    "runtime": {
+      "name": "python",
+      "version": "3.14.10"
+    },
+    "package": {
+      "ecosystem": "pypi",
+      "name": "pydantic-ai-slim",
+      "version": "2.80.0"
+    },
+    "api": "openai.chat_completions",
+    "lookup": {
+      "names": [
+        "pydantic-ai-slim",
+        "pydantic-ai"
+      ],
+      "range": ">=2.80.0,<3",
+      "basis": "same-major",
+      "hint": null
+    }
+  },
+  "rubric": {
+    "version": "2",
+    "semconv": "genai-0.1.0"
+  },
+  "scenarios": [
+    "agent.loop/1",
+    "chat.basic/1",
+    "chat.cached/1",
+    "chat.error/1",
+    "tool.call/1"
+  ],
+  "measured": {
+    "from": "2026-12-18",
+    "to": "2026-12-18"
+  },
+  "stale_after": "2027-03-18",
+  "score": {
+    "axis": "capability",
+    "out_of_box": {
+      "layer": "L0",
+      "capability": {
+        "passed": 0,
+        "scored": 98
+      },
+      "conformance": {
+        "passed": 0,
+        "scored": 70
+      },
+      "percent": 0
+    },
+    "recommended": {
+      "layer": "L1",
+      "capability": {
+        "passed": 97,
+        "scored": 108
+      },
+      "conformance": {
+        "passed": 60,
+        "scored": 70
+      },
+      "percent": 90
+    },
+    "gain": 90,
+    "in_process": null
+  },
+  "verdict": {
+    "layer": "L1",
+    "decided_by": "preference",
+    "runner_up": "L2",
+    "not_compared": []
+  },
+  "recipes": [
+    {
+      "role": "recommended",
+      "layer": "L1",
+      "title": "Built in, all options on",
+      "runs": "in-process",
+      "standing": {
+        "layer": "L1",
+        "capability": {
+          "passed": 97,
+          "scored": 108
+        },
+        "conformance": {
+          "passed": 60,
+          "scored": 70
+        },
+        "percent": 90
+      },
+      "measured": {
+        "from": "2026-12-18",
+        "to": "2026-12-18"
+      },
+      "install": {
+        "ecosystem": "pypi",
+        "requires": {
+          "ecosystem": "pypi",
+          "name": "pydantic-ai-slim",
+          "version": "2.80.0"
+        },
+        "packages": [
+          {
+            "name": "opentelemetry-exporter-otlp-proto-http",
+            "version": "1.45.3",
+            "role": "pipeline",
+            "pre_release": false
+          },
+          {
+            "name": "opentelemetry-sdk",
+            "version": "1.45.3",
+            "role": "pipeline",
+            "pre_release": false
+          },
+          {
+            "name": "openai",
+            "version": "3.65.0",
+            "role": "app",
+            "pre_release": false
+          }
+        ],
+        "command": "pip install 'opentelemetry-exporter-otlp-proto-http==1.45.3' 'opentelemetry-sdk==1.45.3'",
+        "lock": {
+          "format": "requirements-txt",
+          "path": "subjects/pydantic-ai-python/L1/requirements.txt",
+          "sha256": "0c9cc7f587e679fb80f1e968ac832a228d3bd5b25e93a96e617d9fc48d8e7a8a"
+        }
+      },
+      "env": [
+        {
+          "name": "OTEL_SERVICE_NAME",
+          "value": null,
+          "origin": "wiring",
+          "substitute": true,
+          "note": "Your service's name."
+        },
+        {
+          "name": "OTEL_EXPORTER_OTLP_ENDPOINT",
+          "value": null,
+          "origin": "wiring",
+          "substitute": true,
+          "note": "Where your collector or backend receives OTLP/HTTP."
+        }
+      ],
+      "bootstrap": {
+        "needed": true,
+        "file": "telemetry.py",
+        "place": "Next to your entry point. Import it before anything else: import telemetry",
+        "language": "python",
+        "content": "\"\"\"OpenTelemetry for this application, and Pydantic AI's own instrumentation on every agent.\n\nTraces, metrics and logs are exported over OTLP/HTTP. Import it first in your entry point (`import\ntelemetry`). The exporters read where to send from OTEL_EXPORTER_OTLP_ENDPOINT, and the service name\ncomes from OTEL_SERVICE_NAME. The logs API and SDK are still in their private modules in\nOpenTelemetry Python 1.45.\n\"\"\"\n\nfrom opentelemetry import metrics, trace\nfrom opentelemetry._logs import set_logger_provider\nfrom opentelemetry.exporter.otlp.proto.http._log_exporter import OTLPLogExporter\nfrom opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter\nfrom opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter\nfrom opentelemetry.sdk._logs import LoggerProvider\nfrom opentelemetry.sdk._logs.export import BatchLogRecordProcessor\nfrom opentelemetry.sdk.metrics import MeterProvider\nfrom opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader\nfrom opentelemetry.sdk.resources import Resource\nfrom opentelemetry.sdk.trace import TracerProvider\nfrom opentelemetry.sdk.trace.export import BatchSpanProcessor\nfrom pydantic_ai import Agent\nfrom pydantic_ai.models.instrumented import InstrumentationSettings\n\nresource = Resource.create()\n\ntracer_provider = TracerProvider(resource=resource)\ntracer_provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter()))\ntrace.set_tracer_provider(tracer_provider)\n\nreader = PeriodicExportingMetricReader(OTLPMetricExporter())\nmeter_provider = MeterProvider(resource=resource, metric_readers=[reader])\nmetrics.set_meter_provider(meter_provider)\n\nlogger_provider = LoggerProvider(resource=resource)\nlogger_provider.add_log_record_processor(BatchLogRecordProcessor(OTLPLogExporter()))\nset_logger_provider(logger_provider)\n\nAgent.instrument_all(\n    InstrumentationSettings(tracer_provider=tracer_provider, meter_provider=meter_provider)\n)\n",
+        "source": {
+          "path": "subjects/pydantic-ai-python/L1/telemetry.py",
+          "sha256": "ed7018d9d9f613b4c4e051e511bd001ed883ebac2265913da74589dc11f14798"
+        }
+      },
+      "start": {
+        "kind": "command",
+        "command": "python {entrypoint}",
+        "replaces": "python {entrypoint}"
+      },
+      "expect": {
+        "summary": "31 of 38 checks pass in every scenario: spans (call span is a client span · call span name · failed call has error status); call attributes (finish reasons · operation name · provider name · requested model · response id · model that answered); token usage (input tokens read from cache · input tokens, cached tokens included · output tokens); metrics (token usage metric); agent span (exactly one root agent span · agent name · agent operation name · agent span is an internal span · agent span name · calls and tools run under one agent span); tool spans (tool call id from the model · one tool span per tool call · tool name · tool operation name · tool span is an internal span · tool span name); duplicates (exactly one call span per model call · each span exported once · at most one HTTP client span per request · at most one traceparent header per request); service (service name is the configured one); instrumentation scope (call span has a named instrumentation scope). 7 checks have gaps.",
+        "get": [
+          {
+            "check": "span.kind",
+            "title": "Call span is a client span",
+            "area": "span"
+          },
+          {
+            "check": "span.name",
+            "title": "Call span name",
+            "area": "span"
+          },
+          {
+            "check": "span.status_error",
+            "title": "Failed call has error status",
+            "area": "span"
+          },
+          {
+            "check": "call.finish_reasons",
+            "title": "Finish reasons",
+            "area": "call"
+          },
+          {
+            "check": "call.operation",
+            "title": "Operation name",
+            "area": "call"
+          },
+          {
+            "check": "call.provider",
+            "title": "Provider name",
+            "area": "call"
+          },
+          {
+            "check": "call.request_model",
+            "title": "Requested model",
+            "area": "call"
+          },
+          {
+            "check": "call.response_id",
+            "title": "Response id",
+            "area": "call"
+          },
+          {
+            "check": "call.response_model",
+            "title": "Model that answered",
+            "area": "call"
+          },
+          {
+            "check": "usage.cache_read_input_tokens",
+            "title": "Input tokens read from cache",
+            "area": "usage"
+          },
+          {
+            "check": "usage.input_tokens",
+            "title": "Input tokens, cached tokens included",
+            "area": "usage"
+          },
+          {
+            "check": "usage.output_tokens",
+            "title": "Output tokens",
+            "area": "usage"
+          },
+          {
+            "check": "metric.token_usage",
+            "title": "Token usage metric",
+            "area": "metric"
+          },
+          {
+            "check": "agent.count",
+            "title": "Exactly one root agent span",
+            "area": "agent"
+          },
+          {
+            "check": "agent.name",
+            "title": "Agent name",
+            "area": "agent"
+          },
+          {
+            "check": "agent.operation",
+            "title": "Agent operation name",
+            "area": "agent"
+          },
+          {
+            "check": "agent.span_kind",
+            "title": "Agent span is an internal span",
+            "area": "agent"
+          },
+          {
+            "check": "agent.span_name",
+            "title": "Agent span name",
+            "area": "agent"
+          },
+          {
+            "check": "agent.tree",
+            "title": "Calls and tools run under one agent span",
+            "area": "agent"
+          },
+          {
+            "check": "tool.call_id",
+            "title": "Tool call id from the model",
+            "area": "tool"
+          },
+          {
+            "check": "tool.count",
+            "title": "One tool span per tool call",
+            "area": "tool"
+          },
+          {
+            "check": "tool.name",
+            "title": "Tool name",
+            "area": "tool"
+          },
+          {
+            "check": "tool.operation",
+            "title": "Tool operation name",
+            "area": "tool"
+          },
+          {
+            "check": "tool.span_kind",
+            "title": "Tool span is an internal span",
+            "area": "tool"
+          },
+          {
+            "check": "tool.span_name",
+            "title": "Tool span name",
+            "area": "tool"
+          },
+          {
+            "check": "dup.call_span",
+            "title": "Exactly one call span per model call",
+            "area": "dup"
+          },
+          {
+            "check": "dup.export",
+            "title": "Each span exported once",
+            "area": "dup"
+          },
+          {
+            "check": "dup.http_span",
+            "title": "At most one HTTP client span per request",
+            "area": "dup"
+          },
+          {
+            "check": "dup.propagation",
+            "title": "At most one traceparent header per request",
+            "area": "dup"
+          },
+          {
+            "check": "resource.service_name",
+            "title": "Service name is the configured one",
+            "area": "resource"
+          },
+          {
+            "check": "scope.name",
+            "title": "Call span has a named instrumentation scope",
+            "area": "scope"
+          }
+        ],
+        "gaps": [
+          {
+            "check": "error.type",
+            "title": "Error type on a failed call",
+            "area": "error",
+            "outcome": "missing",
+            "scenarios": [
+              "chat.error/1"
+            ],
+            "observed": null
+          },
+          {
+            "check": "metric.operation_duration",
+            "title": "Call duration metric",
+            "area": "metric",
+            "outcome": "missing",
+            "scenarios": [
+              "agent.loop/1",
+              "chat.basic/1",
+              "chat.cached/1",
+              "chat.error/1",
+              "tool.call/1"
+            ],
+            "observed": null
+          },
+          {
+            "check": "metric.tool_duration",
+            "title": "Tool duration metric",
+            "area": "metric",
+            "outcome": "missing",
+            "scenarios": [
+              "agent.loop/1"
+            ],
+            "observed": null
+          },
+          {
+            "check": "agent.input_tokens",
+            "title": "Agent input tokens, over all calls",
+            "area": "agent",
+            "outcome": "missing",
+            "scenarios": [
+              "agent.loop/1"
+            ],
+            "observed": null
+          },
+          {
+            "check": "agent.output_tokens",
+            "title": "Agent output tokens, over all calls",
+            "area": "agent",
+            "outcome": "missing",
+            "scenarios": [
+              "agent.loop/1"
+            ],
+            "observed": null
+          },
+          {
+            "check": "tool.type",
+            "title": "Tool type",
+            "area": "tool",
+            "outcome": "missing",
+            "scenarios": [
+              "agent.loop/1"
+            ],
+            "observed": null
+          },
+          {
+            "check": "dup.metric",
+            "title": "Metrics recorded once per operation",
+            "area": "dup",
+            "outcome": "missing",
+            "scenarios": [
+              "chat.error/1"
+            ],
+            "observed": null
+          }
+        ],
+        "content": {
+          "captured": true,
+          "setting": "InstrumentationSettings(include_content=True)",
+          "off": "InstrumentationSettings(include_content=False)",
+          "off_env": null,
+          "scored": false,
+          "off_loses": null
+        }
+      },
+      "caveats": [],
+      "evidence": [
+        {
+          "scenario": "agent.loop/1",
+          "result_sha256": "c46000f45be976636a3335c19802b5a2349305bd67f05db33e6292be3c8a5789",
+          "bundles": [
+            {
+              "digest": "098423fc62380fa6e121c0aed3c11cf27ce765fe5cf0e88e248758f776eac0ed",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "13da9f8c1a9874114d124b83a1f1b6c3a883c76597f6cceadb3a668bc4a04f37",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "0b0d9450bf8e564dbc92b4cac0d752099825e37303809b8a728a5badc853770f",
+              "release": "evidence-2026-12-18"
+            }
+          ]
+        },
+        {
+          "scenario": "chat.basic/1",
+          "result_sha256": "b2989ec5c8889f508063b8f576a8593ac91ec1f6e250b072358c3cab525b210a",
+          "bundles": [
+            {
+              "digest": "3f87580a179667eaeea716dadb73813909ed9d585c519a948fdbbef8bb2eff6f",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "55069f73fd62f64968f33cd57ff1d137a3eb7a14ba81d136a9df8bea2190a688",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "7e08993263996600e32cb2e2b57f4e5cb57c99dd372840af90f0443a070dee11",
+              "release": "evidence-2026-12-18"
+            }
+          ]
+        },
+        {
+          "scenario": "chat.cached/1",
+          "result_sha256": "16121e7884a1ea18aad376be1528a0d3f07da7a8193cd43944aae13250b294e2",
+          "bundles": [
+            {
+              "digest": "151f414e7a1513173f0de145917357679997702d58f8db8ad34bcb9e6a20506a",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "8bd2ac7087b507b54726978ea755206b1e5288052d739b5995748c19a95468b2",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "00fafd2a72b91e2735a7e214ea907eb4d82e8c818227b86d81550473b9ab28df",
+              "release": "evidence-2026-12-18"
+            }
+          ]
+        },
+        {
+          "scenario": "chat.error/1",
+          "result_sha256": "642886edae73fd4e9b880be0f48184cdbaab18203d69f378c2d491752a558c32",
+          "bundles": [
+            {
+              "digest": "ea1a1649d512bb8e5b0f8dd1a56825ba09ff2d1a7168461af0ac2e79709475a8",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "ec2d43f239a450299d1adb165d4f4ee48330e16e18c0eceb33805adbfb5f4d5b",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "53f3a079f2405bdfae954ad919921b1ceed36357c9c8ece53aafe266dad23ec3",
+              "release": "evidence-2026-12-18"
+            }
+          ]
+        },
+        {
+          "scenario": "tool.call/1",
+          "result_sha256": "3b9bbe95bf0239622233b661f104e04cab97277dfa125fa3d54906ce78bd7dad",
+          "bundles": [
+            {
+              "digest": "9334b7a1467fdf8113cdd45508358339b32f57cf1fecbd74d002a8d626882607",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "e8f4497a2519f54c41c38d2a504fdd90870e41fcd6fe3b0b5332481ffbff454b",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "befbdc404cb5dbac235dbdb3f0b9512a30a4e9ffc61429fa81910184f5a4e342",
+              "release": "evidence-2026-12-18"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "layers": [
+    {
+      "layer": "L1",
+      "title": "Built in, all options on",
+      "runs": "in-process",
+      "compared": true,
+      "rank": 1,
+      "capability": {
+        "passed": 97,
+        "scored": 108
+      },
+      "conformance": {
+        "passed": 60,
+        "scored": 70
+      },
+      "percent": 90,
+      "lost_on": null,
+      "lacks": [],
+      "page": "subjects/pydantic-ai-python/L1.html"
+    },
+    {
+      "layer": "L2",
+      "title": "Vendor instrumentation",
+      "runs": "in-process",
+      "compared": true,
+      "rank": 2,
+      "capability": {
+        "passed": 97,
+        "scored": 108
+      },
+      "conformance": {
+        "passed": 60,
+        "scored": 70
+      },
+      "percent": 90,
+      "lost_on": "preference",
+      "lacks": [],
+      "page": "subjects/pydantic-ai-python/L2.html"
+    },
+    {
+      "layer": "OBI",
+      "title": "eBPF instrumentation (OBI)",
+      "runs": "sidecar",
+      "compared": true,
+      "rank": 3,
+      "capability": {
+        "passed": 87,
+        "scored": 108
+      },
+      "conformance": {
+        "passed": 57,
+        "scored": 70
+      },
+      "percent": 81,
+      "lost_on": "capability",
+      "lacks": [
+        "agent.count",
+        "agent.name",
+        "agent.operation",
+        "agent.span_kind",
+        "agent.span_name",
+        "agent.tree",
+        "tool.call_id",
+        "tool.count",
+        "tool.name",
+        "tool.operation",
+        "tool.span_kind",
+        "tool.span_name",
+        "scope.name"
+      ],
+      "page": "subjects/pydantic-ai-python/OBI.html"
+    },
+    {
+      "layer": "L3-auto",
+      "title": "OpenTelemetry zero-code bundle",
+      "runs": "in-process",
+      "compared": true,
+      "rank": 4,
+      "capability": {
+        "passed": 15,
+        "scored": 108
+      },
+      "conformance": {
+        "passed": 0,
+        "scored": 70
+      },
+      "percent": 14,
+      "lost_on": "capability",
+      "lacks": [
+        "span.kind",
+        "span.name",
+        "span.status_error",
+        "call.finish_reasons",
+        "call.operation",
+        "call.provider",
+        "call.request_model",
+        "call.response_id",
+        "call.response_model",
+        "usage.cache_read_input_tokens",
+        "usage.input_tokens",
+        "usage.output_tokens",
+        "metric.token_usage",
+        "agent.count",
+        "agent.name",
+        "agent.operation",
+        "agent.span_kind",
+        "agent.span_name",
+        "agent.tree",
+        "tool.call_id",
+        "tool.count",
+        "tool.name",
+        "tool.operation",
+        "tool.span_kind",
+        "tool.span_name",
+        "dup.call_span",
+        "dup.metric",
+        "resource.service_name",
+        "scope.name"
+      ],
+      "page": "subjects/pydantic-ai-python/L3-auto.html"
+    },
+    {
+      "layer": "L0",
+      "title": "Built in",
+      "runs": "in-process",
+      "compared": true,
+      "rank": 5,
+      "capability": {
+        "passed": 0,
+        "scored": 98
+      },
+      "conformance": {
+        "passed": 0,
+        "scored": 70
+      },
+      "percent": 0,
+      "lost_on": "capability",
+      "lacks": [
+        "span.kind",
+        "span.name",
+        "span.status_error",
+        "call.finish_reasons",
+        "call.operation",
+        "call.provider",
+        "call.request_model",
+        "call.response_id",
+        "call.response_model",
+        "usage.cache_read_input_tokens",
+        "usage.input_tokens",
+        "usage.output_tokens",
+        "metric.token_usage",
+        "agent.count",
+        "agent.name",
+        "agent.operation",
+        "agent.span_kind",
+        "agent.span_name",
+        "agent.tree",
+        "tool.call_id",
+        "tool.count",
+        "tool.name",
+        "tool.operation",
+        "tool.span_kind",
+        "tool.span_name",
+        "dup.call_span",
+        "dup.export",
+        "dup.http_span",
+        "dup.metric",
+        "dup.propagation",
+        "resource.service_name",
+        "scope.name"
+      ],
+      "page": "subjects/pydantic-ai-python/L0.html"
+    }
+  ],
+  "links": {
+    "page": "subjects/pydantic-ai-python/",
+    "layers": "subjects/pydantic-ai-python/layers.html",
+    "evidence_base": "https://github.com/bronto-community/canitrace/releases/download"
+  }
+}

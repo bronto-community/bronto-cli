@@ -511,8 +511,8 @@ func runInstrument(cmd *cobra.Command, f instrumentFlags, t instrument.Target, d
 	if t.Kind == instrument.KindCompose {
 		composeFilesFor, composeWarn = composeFiles(t.Location)
 	}
-	// canitrace recipes for the code an agent instruments (none while the
-	// embedded snapshot is empty).
+	// canitrace recipes for the code an agent instruments (the embedded
+	// snapshot, or BRONTO_CANITRACE_DIR).
 	var recipes *canitrace.Catalog
 	if t.Kind == instrument.KindApp || t.Kind == instrument.KindCompose {
 		if recipes, err = canitrace.Default(); err != nil {

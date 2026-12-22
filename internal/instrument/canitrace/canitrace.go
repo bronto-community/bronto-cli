@@ -9,7 +9,8 @@
 // uses are decoded; unknown fields are ignored, so additive changes to the
 // schemas don't break it.
 //
-// The CLI embeds a snapshot of that data in snapshot/. While it is empty
+// The CLI embeds a snapshot of that data in snapshot/, filled by make
+// canitrace-snapshot from the release pinned in snapshot.pin. Without it
 // (only its README), every lookup misses and setup behaves as without
 // canitrace. BRONTO_CANITRACE_DIR points at a local copy instead, for
 // trying data that isn't embedded yet.

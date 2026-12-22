@@ -1,0 +1,719 @@
+{
+  "schema": "canitrace.recipe/1",
+  "subject": {
+    "id": "anthropic-python",
+    "title": "Anthropic Python SDK",
+    "family": {
+      "id": "anthropic",
+      "title": "Anthropic SDK",
+      "kind": "sdk"
+    },
+    "language": "python",
+    "runtime": {
+      "name": "python",
+      "version": "3.14.10"
+    },
+    "package": {
+      "ecosystem": "pypi",
+      "name": "anthropic",
+      "version": "2.20.0"
+    },
+    "api": "anthropic.messages",
+    "lookup": {
+      "names": [
+        "anthropic"
+      ],
+      "range": ">=2.20.0,<3",
+      "basis": "same-major",
+      "hint": null
+    }
+  },
+  "rubric": {
+    "version": "2",
+    "semconv": "genai-0.1.0"
+  },
+  "scenarios": [
+    "agent.loop/1",
+    "chat.basic/1",
+    "chat.cached/1",
+    "chat.error/1",
+    "tool.call/1"
+  ],
+  "measured": {
+    "from": "2026-12-18",
+    "to": "2026-12-18"
+  },
+  "stale_after": "2027-03-18",
+  "score": {
+    "axis": "capability",
+    "out_of_box": {
+      "layer": "L0",
+      "capability": {
+        "passed": 79,
+        "scored": 108
+      },
+      "conformance": {
+        "passed": 46,
+        "scored": 70
+      },
+      "percent": 73
+    },
+    "recommended": {
+      "layer": "L3",
+      "capability": {
+        "passed": 92,
+        "scored": 108
+      },
+      "conformance": {
+        "passed": 57,
+        "scored": 70
+      },
+      "percent": 85
+    },
+    "gain": 12,
+    "in_process": null
+  },
+  "verdict": {
+    "layer": "L3",
+    "decided_by": "capability",
+    "runner_up": "OBI",
+    "not_compared": []
+  },
+  "recipes": [
+    {
+      "role": "recommended",
+      "layer": "L3",
+      "title": "OpenTelemetry instrumentation",
+      "runs": "in-process",
+      "standing": {
+        "layer": "L3",
+        "capability": {
+          "passed": 92,
+          "scored": 108
+        },
+        "conformance": {
+          "passed": 57,
+          "scored": 70
+        },
+        "percent": 85
+      },
+      "measured": {
+        "from": "2026-12-18",
+        "to": "2026-12-18"
+      },
+      "install": {
+        "ecosystem": "pypi",
+        "requires": {
+          "ecosystem": "pypi",
+          "name": "anthropic",
+          "version": "2.20.0"
+        },
+        "packages": [
+          {
+            "name": "opentelemetry-exporter-otlp-proto-http",
+            "version": "1.46.1",
+            "role": "pipeline",
+            "pre_release": false
+          },
+          {
+            "name": "opentelemetry-sdk",
+            "version": "1.46.1",
+            "role": "pipeline",
+            "pre_release": false
+          },
+          {
+            "name": "opentelemetry-distro",
+            "version": "0.67b1",
+            "role": "layer",
+            "pre_release": true
+          },
+          {
+            "name": "opentelemetry-instrumentation",
+            "version": "0.67b1",
+            "role": "layer",
+            "pre_release": true,
+            "transitive": true
+          },
+          {
+            "name": "opentelemetry-instrumentation-genai-anthropic",
+            "version": "1.3b0",
+            "role": "layer",
+            "pre_release": true
+          },
+          {
+            "name": "opentelemetry-util-genai",
+            "version": "1.3b0",
+            "role": "layer",
+            "pre_release": true,
+            "transitive": true
+          }
+        ],
+        "command": "pip install 'opentelemetry-exporter-otlp-proto-http==1.46.1' 'opentelemetry-sdk==1.46.1' 'opentelemetry-distro==0.67b1' 'opentelemetry-instrumentation==0.67b1' 'opentelemetry-instrumentation-genai-anthropic==1.3b0' 'opentelemetry-util-genai==1.3b0'",
+        "lock": {
+          "format": "requirements-txt",
+          "path": "subjects/anthropic-python/L3/requirements.txt",
+          "sha256": "db5216fad34b79691ebed45a50b9029096aecb4e1836616e3e209c09c7da49ab"
+        }
+      },
+      "env": [
+        {
+          "name": "ANTHROPIC_OPEN_TELEMETRY",
+          "value": "false",
+          "origin": "layer",
+          "substitute": false,
+          "note": "Whether the SDK's own tracing is on."
+        },
+        {
+          "name": "OTEL_EXPORTER_OTLP_PROTOCOL",
+          "value": "http/protobuf",
+          "origin": "layer",
+          "substitute": false,
+          "note": "How OTLP is sent."
+        },
+        {
+          "name": "OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT",
+          "value": "no_content",
+          "origin": "layer",
+          "substitute": false,
+          "note": "Whether prompts and replies are recorded."
+        },
+        {
+          "name": "OTEL_SERVICE_NAME",
+          "value": "canitrace-driver",
+          "origin": "layer",
+          "substitute": true,
+          "note": "Your service's name."
+        },
+        {
+          "name": "OTEL_EXPORTER_OTLP_ENDPOINT",
+          "value": null,
+          "origin": "wiring",
+          "substitute": true,
+          "note": "Where your collector or backend receives OTLP/HTTP."
+        }
+      ],
+      "bootstrap": {
+        "needed": false,
+        "reason": "opentelemetry-instrument sets up the OpenTelemetry SDK, the OTLP exporters and the instrumentation from the environment before your code runs."
+      },
+      "start": {
+        "kind": "command",
+        "command": "opentelemetry-instrument python {entrypoint}",
+        "replaces": "python {entrypoint}"
+      },
+      "expect": {
+        "summary": "22 of 38 checks pass in every scenario: spans (call span is a client span · call span name · failed call has error status); call attributes (finish reasons · operation name · provider name · requested model · response id · model that answered); token usage (input tokens read from cache · input tokens, cached tokens included · output tokens); errors (error type on a failed call); metrics (call duration metric · token usage metric); duplicates (exactly one call span per model call · each span exported once · at most one HTTP client span per request · metrics recorded once per operation · at most one traceparent header per request); service (service name is the configured one); instrumentation scope (call span has a named instrumentation scope). 16 checks have gaps.",
+        "get": [
+          {
+            "check": "span.kind",
+            "title": "Call span is a client span",
+            "area": "span"
+          },
+          {
+            "check": "span.name",
+            "title": "Call span name",
+            "area": "span"
+          },
+          {
+            "check": "span.status_error",
+            "title": "Failed call has error status",
+            "area": "span"
+          },
+          {
+            "check": "call.finish_reasons",
+            "title": "Finish reasons",
+            "area": "call"
+          },
+          {
+            "check": "call.operation",
+            "title": "Operation name",
+            "area": "call"
+          },
+          {
+            "check": "call.provider",
+            "title": "Provider name",
+            "area": "call"
+          },
+          {
+            "check": "call.request_model",
+            "title": "Requested model",
+            "area": "call"
+          },
+          {
+            "check": "call.response_id",
+            "title": "Response id",
+            "area": "call"
+          },
+          {
+            "check": "call.response_model",
+            "title": "Model that answered",
+            "area": "call"
+          },
+          {
+            "check": "usage.cache_read_input_tokens",
+            "title": "Input tokens read from cache",
+            "area": "usage"
+          },
+          {
+            "check": "usage.input_tokens",
+            "title": "Input tokens, cached tokens included",
+            "area": "usage"
+          },
+          {
+            "check": "usage.output_tokens",
+            "title": "Output tokens",
+            "area": "usage"
+          },
+          {
+            "check": "error.type",
+            "title": "Error type on a failed call",
+            "area": "error"
+          },
+          {
+            "check": "metric.operation_duration",
+            "title": "Call duration metric",
+            "area": "metric"
+          },
+          {
+            "check": "metric.token_usage",
+            "title": "Token usage metric",
+            "area": "metric"
+          },
+          {
+            "check": "dup.call_span",
+            "title": "Exactly one call span per model call",
+            "area": "dup"
+          },
+          {
+            "check": "dup.export",
+            "title": "Each span exported once",
+            "area": "dup"
+          },
+          {
+            "check": "dup.http_span",
+            "title": "At most one HTTP client span per request",
+            "area": "dup"
+          },
+          {
+            "check": "dup.metric",
+            "title": "Metrics recorded once per operation",
+            "area": "dup"
+          },
+          {
+            "check": "dup.propagation",
+            "title": "At most one traceparent header per request",
+            "area": "dup"
+          },
+          {
+            "check": "resource.service_name",
+            "title": "Service name is the configured one",
+            "area": "resource"
+          },
+          {
+            "check": "scope.name",
+            "title": "Call span has a named instrumentation scope",
+            "area": "scope"
+          }
+        ],
+        "gaps": [
+          {
+            "check": "metric.tool_duration",
+            "title": "Tool duration metric",
+            "area": "metric",
+            "outcome": "missing",
+            "scenarios": [
+              "agent.loop/1"
+            ],
+            "observed": null
+          },
+          {
+            "check": "agent.count",
+            "title": "Exactly one root agent span",
+            "area": "agent",
+            "outcome": "missing",
+            "scenarios": [
+              "agent.loop/1"
+            ],
+            "observed": null
+          },
+          {
+            "check": "agent.input_tokens",
+            "title": "Agent input tokens, over all calls",
+            "area": "agent",
+            "outcome": "missing",
+            "scenarios": [
+              "agent.loop/1"
+            ],
+            "observed": null
+          },
+          {
+            "check": "agent.name",
+            "title": "Agent name",
+            "area": "agent",
+            "outcome": "missing",
+            "scenarios": [
+              "agent.loop/1"
+            ],
+            "observed": null
+          },
+          {
+            "check": "agent.operation",
+            "title": "Agent operation name",
+            "area": "agent",
+            "outcome": "missing",
+            "scenarios": [
+              "agent.loop/1"
+            ],
+            "observed": null
+          },
+          {
+            "check": "agent.output_tokens",
+            "title": "Agent output tokens, over all calls",
+            "area": "agent",
+            "outcome": "missing",
+            "scenarios": [
+              "agent.loop/1"
+            ],
+            "observed": null
+          },
+          {
+            "check": "agent.span_kind",
+            "title": "Agent span is an internal span",
+            "area": "agent",
+            "outcome": "missing",
+            "scenarios": [
+              "agent.loop/1"
+            ],
+            "observed": null
+          },
+          {
+            "check": "agent.span_name",
+            "title": "Agent span name",
+            "area": "agent",
+            "outcome": "missing",
+            "scenarios": [
+              "agent.loop/1"
+            ],
+            "observed": null
+          },
+          {
+            "check": "agent.tree",
+            "title": "Calls and tools run under one agent span",
+            "area": "agent",
+            "outcome": "missing",
+            "scenarios": [
+              "agent.loop/1"
+            ],
+            "observed": null
+          },
+          {
+            "check": "tool.call_id",
+            "title": "Tool call id from the model",
+            "area": "tool",
+            "outcome": "missing",
+            "scenarios": [
+              "agent.loop/1"
+            ],
+            "observed": null
+          },
+          {
+            "check": "tool.count",
+            "title": "One tool span per tool call",
+            "area": "tool",
+            "outcome": "missing",
+            "scenarios": [
+              "agent.loop/1"
+            ],
+            "observed": null
+          },
+          {
+            "check": "tool.name",
+            "title": "Tool name",
+            "area": "tool",
+            "outcome": "missing",
+            "scenarios": [
+              "agent.loop/1"
+            ],
+            "observed": null
+          },
+          {
+            "check": "tool.operation",
+            "title": "Tool operation name",
+            "area": "tool",
+            "outcome": "missing",
+            "scenarios": [
+              "agent.loop/1"
+            ],
+            "observed": null
+          },
+          {
+            "check": "tool.span_kind",
+            "title": "Tool span is an internal span",
+            "area": "tool",
+            "outcome": "missing",
+            "scenarios": [
+              "agent.loop/1"
+            ],
+            "observed": null
+          },
+          {
+            "check": "tool.span_name",
+            "title": "Tool span name",
+            "area": "tool",
+            "outcome": "missing",
+            "scenarios": [
+              "agent.loop/1"
+            ],
+            "observed": null
+          },
+          {
+            "check": "tool.type",
+            "title": "Tool type",
+            "area": "tool",
+            "outcome": "missing",
+            "scenarios": [
+              "agent.loop/1"
+            ],
+            "observed": null
+          }
+        ],
+        "content": {
+          "captured": false,
+          "setting": "OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=no_content",
+          "off": null,
+          "off_env": null,
+          "scored": false,
+          "off_loses": null
+        }
+      },
+      "caveats": [
+        {
+          "kind": "pre-release",
+          "text": "Pre-release packages: opentelemetry-distro 0.67b1, opentelemetry-instrumentation-genai-anthropic 1.3b0. Exact pins install them without --pre."
+        },
+        {
+          "kind": "pre-release",
+          "text": "Pre-release API: agent.loop runs client.beta.messages.tool_runner, which the SDK marks beta. Expect changes between releases."
+        }
+      ],
+      "evidence": [
+        {
+          "scenario": "agent.loop/1",
+          "result_sha256": "271d967eecee9803ccb2874cb0caf725f42f286d6643c99d8172c93bc7cb29c2",
+          "bundles": [
+            {
+              "digest": "962aec19a0d3fb6379218ecdff632df5a66002622bb8a6e27fb021f6f397f1fd",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "628a68a2d0b920279c0ab23de4a5672aded139469ba1a0d87c0a76d0cdcce980",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "6389df918f413191bbd3965fd8bd1839bff5c3aedef93b7515f3a83c078bd8e7",
+              "release": "evidence-2026-12-18"
+            }
+          ]
+        },
+        {
+          "scenario": "chat.basic/1",
+          "result_sha256": "45490304872dea645c56fe65b14cf44a240622074bd264088f75a47af6956d3a",
+          "bundles": [
+            {
+              "digest": "bc6c069d6c61a1fde318f298f78841759414a6451e1e2f00de0b5e8f0c8fa10f",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "5663ea3e95be12a61862b25025437d501539a25602edc5e0bcd82c6f8e3a1f23",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "5a778d159f5ac9635fc205f93b7b2ad99a68bfcbb27eb0ba68b267eba432c58c",
+              "release": "evidence-2026-12-18"
+            }
+          ]
+        },
+        {
+          "scenario": "chat.cached/1",
+          "result_sha256": "7a8d17cd132c6f94f32505a5ddf90cc5b9581b66930d80d91394f88144f1d4b5",
+          "bundles": [
+            {
+              "digest": "37c6f6a5db8d5f1e9097f7de72ce42de75e228f34f171046ac8a705cc593aa39",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "0c33b6e65b380a6663dcd70249188feaa7e40a17b08188a1b688e60851d57bc5",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "be55715031d06ec60dd88fd254b328d8e28c87b83da7e8cddf50d041947b6dd8",
+              "release": "evidence-2026-12-18"
+            }
+          ]
+        },
+        {
+          "scenario": "chat.error/1",
+          "result_sha256": "6627389365c86fffc3204840622e59f856db9d8aebba9fa70defc56cf6a7a5a8",
+          "bundles": [
+            {
+              "digest": "cbf02bfee020913f88b5a61b3ab8d504d0e1e259d8f01bcc43732d218384ff52",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "84b8bfd42d2280826d8c546d9ef22703b418897cd2231719d1917354dc2ffa89",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "f91504da28253a60673092c936944f1d663f949b187a6975a3b1650802ea4538",
+              "release": "evidence-2026-12-18"
+            }
+          ]
+        },
+        {
+          "scenario": "tool.call/1",
+          "result_sha256": "b796e318a8858748a35ffbd093521b8c51cae4934e21f3df211fc1b1c03e60dd",
+          "bundles": [
+            {
+              "digest": "1ba641919a838687b7d2e735f1734869ef3ea4e233f606618523e45d1768b69d",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "b9122878f6718cffb9a6f7249c1896194b6a8a721274a96aa434e5a536303d2e",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "f3997da33a405aefdb6e88bf3e1310d6f9591b92ac07fc923f38f24b0b38ade9",
+              "release": "evidence-2026-12-18"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "layers": [
+    {
+      "layer": "L3",
+      "title": "OpenTelemetry instrumentation",
+      "runs": "in-process",
+      "compared": true,
+      "rank": 1,
+      "capability": {
+        "passed": 92,
+        "scored": 108
+      },
+      "conformance": {
+        "passed": 57,
+        "scored": 70
+      },
+      "percent": 85,
+      "lost_on": null,
+      "lacks": [],
+      "page": "subjects/anthropic-python/L3.html"
+    },
+    {
+      "layer": "OBI",
+      "title": "eBPF instrumentation (OBI)",
+      "runs": "sidecar",
+      "compared": true,
+      "rank": 2,
+      "capability": {
+        "passed": 90,
+        "scored": 108
+      },
+      "conformance": {
+        "passed": 62,
+        "scored": 70
+      },
+      "percent": 83,
+      "lost_on": "capability",
+      "lacks": [
+        "span.name",
+        "metric.operation_duration",
+        "dup.call_span",
+        "dup.metric",
+        "scope.name"
+      ],
+      "page": "subjects/anthropic-python/OBI.html"
+    },
+    {
+      "layer": "L0",
+      "title": "Built in",
+      "runs": "in-process",
+      "compared": true,
+      "rank": 3,
+      "capability": {
+        "passed": 79,
+        "scored": 108
+      },
+      "conformance": {
+        "passed": 46,
+        "scored": 70
+      },
+      "percent": 73,
+      "lost_on": "capability",
+      "lacks": [
+        "span.name",
+        "call.finish_reasons",
+        "metric.operation_duration",
+        "metric.token_usage",
+        "dup.metric"
+      ],
+      "page": "subjects/anthropic-python/L0.html"
+    },
+    {
+      "layer": "L1",
+      "title": "Built in, all options on",
+      "runs": "in-process",
+      "compared": true,
+      "rank": 4,
+      "capability": {
+        "passed": 79,
+        "scored": 108
+      },
+      "conformance": {
+        "passed": 46,
+        "scored": 70
+      },
+      "percent": 73,
+      "lost_on": "capability",
+      "lacks": [
+        "span.name",
+        "call.finish_reasons",
+        "metric.operation_duration",
+        "metric.token_usage",
+        "dup.metric"
+      ],
+      "page": "subjects/anthropic-python/L1.html"
+    },
+    {
+      "layer": "L3-auto",
+      "title": "OpenTelemetry zero-code bundle",
+      "runs": "in-process",
+      "compared": true,
+      "rank": 5,
+      "capability": {
+        "passed": 79,
+        "scored": 108
+      },
+      "conformance": {
+        "passed": 46,
+        "scored": 70
+      },
+      "percent": 73,
+      "lost_on": "capability",
+      "lacks": [
+        "span.name",
+        "call.finish_reasons",
+        "metric.operation_duration",
+        "metric.token_usage",
+        "dup.metric"
+      ],
+      "page": "subjects/anthropic-python/L3-auto.html"
+    }
+  ],
+  "links": {
+    "page": "subjects/anthropic-python/",
+    "layers": "subjects/anthropic-python/layers.html",
+    "evidence_base": "https://github.com/bronto-community/canitrace/releases/download"
+  }
+}

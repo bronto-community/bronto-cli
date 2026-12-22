@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/bronto-community/bronto-cli/internal/instrument/canitrace"
 )
@@ -86,15 +87,15 @@ func TestPlanAttachesRecipe(t *testing.T) {
 	}
 }
 
-// Without canitrace data (the repository's empty snapshot) the plan is
-// exactly what it was before recipes existed: the golden plans pin that.
+// Without canitrace data (no catalog, or one without an index) the plan
+// is exactly what it was before recipes existed: the golden plans pin that.
 func TestPlanWithoutRecipesUnchanged(t *testing.T) {
 	d, _ := AppDetector{}.Detect(context.Background(), Target{Kind: KindApp, Location: "testdata/app-pydantic"})
-	empty, err := canitrace.Embedded()
+	empty, err := canitrace.Open(fstest.MapFS{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, cat := range map[string]*canitrace.Catalog{"nil": nil, "embedded": empty} {
+	for name, cat := range map[string]*canitrace.Catalog{"nil": nil, "no index": empty} {
 		p, err := DefaultPlanner{}.Plan(context.Background(), d, Options{Tier: TierAuto, Endpoint: testEndpoint, Recipes: cat})
 		if err != nil {
 			t.Fatal(err)

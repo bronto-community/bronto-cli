@@ -274,7 +274,8 @@ setup. When the canitrace data embedded in the CLI has an in-process recipe
 for a component's package (`internal/instrument/canitrace`; matched by
 ecosystem, `pypi` or `npm`, and the manifest's dependency name), its
 `agent_edit` step gets `recipe`. Without a match the field is absent. The
-CLI's embedded data is empty for now, so no plan has it yet.
+embedded data is a pinned canitrace data release
+(`internal/instrument/canitrace/snapshot.pin`).
 
 `recipe` is a reference, not the recipe itself: `source` (`canitrace`),
 `subject` (canitrace's subject id), `title`, `package` (`ecosystem`, `name`:

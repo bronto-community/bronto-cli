@@ -1,0 +1,426 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:canitrace:schema:recipe:1",
+  "title": "canitrace recipe, version 1",
+  "description": "(ADR-0027) what one subject gets out of the box, the recommended setup and how to apply it, derived at build time from the catalogue, the locks and the committed results. Published as api/v1/subjects/<id>.json. Nothing in it is written by hand except subject.family, subject.lookup.hint and the lookup.also names in subject.lookup.names. Frozen on 2026-12-22 under the compatibility promise of ADR-0034 (ADR-0037). ADR-0031 adds an optional avoid list to a recipe once combinations of setups are measured. Every property says in x-contract whether it is public, covered by the compatibility promise of api/v1, or internal, free to change within version 1 (ADR-0034).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "subject", "rubric", "scenarios", "measured", "stale_after", "score", "verdict", "recipes", "layers", "links"],
+  "properties": {
+    "schema": { "x-contract": "public", "const": "canitrace.recipe/1" },
+    "subject": {
+      "x-contract": "public",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "title", "family", "language", "runtime", "package", "api", "lookup"],
+      "properties": {
+        "id": { "x-contract": "public", "$ref": "#/$defs/slug" },
+        "title": { "x-contract": "public", "type": "string", "minLength": 1, "maxLength": 100 },
+        "family": {
+          "x-contract": "public",
+          "description": "Catalogue data: the row of the start page.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "title", "kind"],
+          "properties": {
+            "id": { "x-contract": "public", "$ref": "#/$defs/slug" },
+            "title": { "x-contract": "public", "type": "string", "minLength": 1, "maxLength": 60 },
+            "kind": { "x-contract": "public", "enum": ["sdk", "framework"] }
+          }
+        },
+        "language": { "x-contract": "public", "$ref": "#/$defs/slug" },
+        "runtime": {
+          "x-contract": "public",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["name", "version"],
+          "properties": {
+            "name": { "x-contract": "public", "$ref": "#/$defs/slug" },
+            "version": { "x-contract": "public", "$ref": "#/$defs/version" }
+          }
+        },
+        "package": { "x-contract": "public", "$ref": "#/$defs/package" },
+        "api": { "x-contract": "public", "type": "string", "pattern": "^[a-z0-9]+(\\.[a-z0-9_]+)+$" },
+        "lookup": { "x-contract": "public", "$ref": "#/$defs/lookup" }
+      }
+    },
+    "rubric": {
+      "x-contract": "public",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "semconv"],
+      "properties": {
+        "version": { "x-contract": "public", "type": "string", "pattern": "^[1-9][0-9]*$" },
+        "semconv": { "x-contract": "public", "$ref": "#/$defs/version" }
+      }
+    },
+    "scenarios": {
+      "x-contract": "public",
+      "description": "The scenarios every count is summed over: id/version, sorted.",
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string", "pattern": "^[a-z][a-z0-9_.]*/[1-9][0-9]*$" }
+    },
+    "measured": { "x-contract": "public", "$ref": "#/$defs/dates" },
+    "stale_after": { "x-contract": "public", "description": "measured.from plus 90 days: after this date the measurement counts as stale (ADR-0035). Documents carry no build time, so a reader compares it with its own date.", "$ref": "#/$defs/date" },
+    "score": {
+      "x-contract": "public",
+      "description": "The score ring (ADR-0027 section 2). Capability only; conformance is carried for display, never in the ring.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["axis", "out_of_box", "recommended", "gain", "in_process"],
+      "properties": {
+        "axis": { "x-contract": "public", "const": "capability" },
+        "out_of_box": { "x-contract": "public", "description": "L0; null when L0 is not measured on every scenario.", "oneOf": [{ "$ref": "#/$defs/standing" }, { "type": "null" }] },
+        "recommended": { "x-contract": "public", "description": "The verdict winner; null when there is no verdict.", "oneOf": [{ "$ref": "#/$defs/standing" }, { "type": "null" }] },
+        "gain": { "x-contract": "public", "description": "recommended.percent minus out_of_box.percent (0 when either is null). Never negative.", "type": "integer", "minimum": 0, "maximum": 100 },
+        "in_process": { "x-contract": "public", "description": "The best layer that runs inside the process, when the winner does not; null otherwise or when none passes a check.", "oneOf": [{ "$ref": "#/$defs/standing" }, { "type": "null" }] }
+      }
+    },
+    "verdict": {
+      "x-contract": "public",
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["layer", "decided_by", "runner_up", "not_compared"],
+          "properties": {
+            "layer": { "x-contract": "public", "$ref": "#/$defs/layer" },
+            "decided_by": { "x-contract": "internal", "enum": ["capability", "conformance", "preference", "only"] },
+            "runner_up": { "x-contract": "internal", "oneOf": [{ "$ref": "#/$defs/layer" }, { "type": "null" }] },
+            "not_compared": { "x-contract": "internal", "type": "array", "items": { "$ref": "#/$defs/layer" } }
+          }
+        }
+      ]
+    },
+    "recipes": {
+      "x-contract": "public",
+      "description": "The recommended layer's recipe first; then, when it runs outside the process, the best in-process one. Empty when there is no verdict.",
+      "type": "array",
+      "maxItems": 2,
+      "items": { "$ref": "#/$defs/recipe" }
+    },
+    "layers": {
+      "x-contract": "public",
+      "description": "Every measured layer, compared ones by rank first.",
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/layer_summary" }
+    },
+    "links": {
+      "x-contract": "public",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["page", "layers", "evidence_base"],
+      "properties": {
+        "page": { "x-contract": "public", "$ref": "#/$defs/relative" },
+        "layers": { "x-contract": "public", "$ref": "#/$defs/relative" },
+        "evidence_base": {
+          "x-contract": "public",
+          "description": "Where evidence bundles are downloaded from (ADR-0024): <evidence_base>/<release>/<digest>.tar.gz. Null when the site was built without --evidence-url.",
+          "oneOf": [{ "type": "string", "pattern": "^https://[^\\s]+[^/]$" }, { "type": "null" }]
+        }
+      }
+    }
+  },
+  "$defs": {
+    "slug": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$" },
+    "version": { "type": "string", "pattern": "^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$" },
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "date": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+    "dates": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["from", "to"],
+      "properties": { "from": { "x-contract": "public", "$ref": "#/$defs/date" }, "to": { "x-contract": "public", "$ref": "#/$defs/date" } }
+    },
+    "relative": { "description": "A path relative to the site root.", "type": "string", "pattern": "^[a-z0-9][a-zA-Z0-9._/-]*$" },
+    "repo_path": { "description": "A path in the canitrace repository; the digest pins the content measured.", "type": "string", "pattern": "^(subjects|src)/[A-Za-z0-9._/-]+$" },
+    "layer": { "enum": ["L0", "L1", "L2", "L3", "L3-auto", "OBI"] },
+    "check": { "type": "string", "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$" },
+    "area": { "enum": ["call", "usage", "span", "metric", "error", "agent", "tool", "dup", "resource", "scope"] },
+    "package": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ecosystem", "name", "version"],
+      "properties": {
+        "ecosystem": { "x-contract": "public", "enum": ["pypi", "npm", "maven", "oci"] },
+        "name": { "x-contract": "public", "type": "string", "pattern": "^[A-Za-z0-9@][A-Za-z0-9@/._:-]{0,213}$" },
+        "version": { "x-contract": "public", "$ref": "#/$defs/version" }
+      }
+    },
+    "lookup": {
+      "description": "How a project's dependency leads here. range and basis are computed; hint and also are catalogue data.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["names", "range", "basis", "hint"],
+      "properties": {
+        "names": {
+          "x-contract": "public",
+          "description": "Normalised names that lead to this subject: the subject's package first, then lookup.also.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string" }
+        },
+        "range": { "x-contract": "public", "description": "PEP 440 specifier (pypi), npm range (npm) or Maven version range (maven): from the measured version up to the next major (next minor below 1.0).", "type": "string", "minLength": 1 },
+        "basis": { "x-contract": "public", "enum": ["same-major", "same-minor"] },
+        "hint": { "x-contract": "public", "description": "How to tell this subject from others behind the same package, or null.", "oneOf": [{ "type": "string", "minLength": 1, "maxLength": 200 }, { "type": "null" }] }
+      }
+    },
+    "count": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["passed", "scored"],
+      "properties": { "passed": { "x-contract": "public", "type": "integer", "minimum": 0 }, "scored": { "x-contract": "public", "type": "integer", "minimum": 0 } }
+    },
+    "standing": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["layer", "capability", "conformance", "percent"],
+      "properties": {
+        "layer": { "x-contract": "public", "$ref": "#/$defs/layer" },
+        "capability": { "x-contract": "public", "$ref": "#/$defs/count" },
+        "conformance": { "x-contract": "public", "$ref": "#/$defs/count" },
+        "percent": { "x-contract": "public", "description": "Capability, rounded half up; 100 only when all pass, 0 only when none does.", "type": "integer", "minimum": 0, "maximum": 100 }
+      }
+    },
+    "layer_summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["layer", "title", "runs", "compared", "rank", "capability", "conformance", "percent", "lost_on", "lacks", "page"],
+      "properties": {
+        "layer": { "x-contract": "public", "$ref": "#/$defs/layer" },
+        "title": { "x-contract": "public", "type": "string", "minLength": 1, "maxLength": 80 },
+        "runs": { "x-contract": "public", "enum": ["in-process", "sidecar"] },
+        "compared": { "x-contract": "public", "type": "boolean" },
+        "rank": { "x-contract": "public", "oneOf": [{ "type": "integer", "minimum": 1 }, { "type": "null" }] },
+        "capability": { "x-contract": "public", "$ref": "#/$defs/count" },
+        "conformance": { "x-contract": "public", "$ref": "#/$defs/count" },
+        "percent": { "x-contract": "public", "type": "integer", "minimum": 0, "maximum": 100 },
+        "lost_on": { "x-contract": "internal", "description": "The verdict step on which it ranks below the winner; null for the winner and layers not compared.", "oneOf": [{ "enum": ["capability", "conformance", "preference"] }, { "type": "null" }] },
+        "lacks": { "x-contract": "internal", "description": "Checks the winner passes in some scenario where this layer does not.", "type": "array", "items": { "$ref": "#/$defs/check" } },
+        "page": { "x-contract": "public", "$ref": "#/$defs/relative" }
+      }
+    },
+    "install_package": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "version", "role", "pre_release"],
+      "properties": {
+        "name": { "x-contract": "public", "type": "string", "pattern": "^[A-Za-z0-9@][A-Za-z0-9@/._:-]{0,213}$" },
+        "version": { "x-contract": "public", "$ref": "#/$defs/version" },
+        "role": { "x-contract": "public", "description": "app: other packages the measured application had (e.g. langchain-openai), not to install, versions for comparison; pipeline: the application's OpenTelemetry SDK, the same in every layer (a per-runtime list in the catalogue); layer: what this layer adds. install.command installs pipeline and layer only.", "enum": ["app", "pipeline", "layer"] },
+        "pre_release": { "x-contract": "public", "type": "boolean" },
+        "extras": { "x-contract": "public", "description": "Extras the requirement names (PyPI), installed with it: name[a,b]==version. Left out when there are none.", "type": "array", "minItems": 1, "items": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$" } },
+        "transitive": { "x-contract": "public", "description": "true: not one of the layer's direct requirements but an OpenTelemetry package they brought into the layer's lock, pinned at the version measured because its version decides the telemetry and the direct requirements' ranges admit others (e.g. opentelemetry-util-genai under an instrumentation-genai package). Role layer; install it like the others. Left out for direct requirements.", "const": true }
+      }
+    },
+    "env": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "value", "origin", "substitute"],
+      "properties": {
+        "name": { "x-contract": "public", "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$" },
+        "value": { "x-contract": "public", "description": "The value measured; null for wiring the user supplies.", "oneOf": [{ "type": "string" }, { "type": "null" }] },
+        "origin": { "x-contract": "public", "description": "layer: the layer's configuration (manifest). wiring: set by the sandbox, the user supplies their own.", "enum": ["layer", "wiring"] },
+        "substitute": { "x-contract": "public", "description": "The value is the harness's; replace it with the project's own (e.g. the service name).", "type": "boolean" },
+        "note": { "x-contract": "public", "type": "string", "maxLength": 200 }
+      }
+    },
+    "source": {
+      "description": "Where a derived value came from and its digest as recorded in the run manifests.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "sha256"],
+      "properties": { "path": { "x-contract": "internal", "$ref": "#/$defs/repo_path" }, "sha256": { "x-contract": "internal", "$ref": "#/$defs/sha256" } }
+    },
+    "bootstrap": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["needed", "reason"],
+          "properties": { "needed": { "x-contract": "public", "const": false }, "reason": { "x-contract": "public", "type": "string", "minLength": 1, "maxLength": 300 } }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["needed", "file", "place", "language", "content", "source"],
+          "properties": {
+            "needed": { "x-contract": "public", "const": true },
+            "file": { "x-contract": "public", "description": "Suggested file name in the project.", "type": "string", "pattern": "^[A-Za-z0-9_.-]+$" },
+            "place": { "x-contract": "public", "type": "string", "minLength": 1, "maxLength": 200 },
+            "language": { "x-contract": "public", "$ref": "#/$defs/slug" },
+            "content": { "x-contract": "public", "description": "The file exactly as measured.", "type": "string", "minLength": 1 },
+            "source": { "x-contract": "internal", "$ref": "#/$defs/source" }
+          }
+        }
+      ]
+    },
+    "start": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "command", "replaces"],
+          "properties": {
+            "kind": { "x-contract": "public", "const": "command" },
+            "command": { "x-contract": "public", "description": "With {entrypoint} for the project's own entry file.", "type": "string", "minLength": 1 },
+            "replaces": { "x-contract": "public", "type": "string", "minLength": 1 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "image", "platform", "capabilities", "shares", "config", "app"],
+          "properties": {
+            "kind": { "x-contract": "public", "const": "sidecar" },
+            "image": { "x-contract": "public", "description": "Reference with digest.", "type": "string", "pattern": "^[a-z0-9./_-]+:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$" },
+            "platform": { "x-contract": "public", "const": "linux" },
+            "capabilities": { "x-contract": "public", "type": "array", "items": { "type": "string", "pattern": "^[A-Z_]+$" } },
+            "shares": { "x-contract": "public", "description": "Namespaces shared with the application's container.", "type": "array", "items": { "enum": ["pid"] } },
+            "config": { "x-contract": "public", "description": "The sidecar's configuration as measured, without the harness's timing and gate keys and without its OTLP endpoints, which are wiring.", "type": "object" },
+            "app": {
+              "x-contract": "public",
+              "description": "How the unchanged application runs next to it: the layer it is measured with (L0), started as that layer starts.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind", "command", "replaces"],
+              "properties": {
+                "kind": { "x-contract": "public", "const": "command" },
+                "command": { "x-contract": "public", "type": "string", "minLength": 1 },
+                "replaces": { "x-contract": "public", "type": "string", "minLength": 1 }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "gap": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["check", "title", "area", "outcome", "scenarios", "observed"],
+      "properties": {
+        "check": { "x-contract": "public", "$ref": "#/$defs/check" },
+        "title": { "x-contract": "public", "type": "string" },
+        "area": { "x-contract": "public", "$ref": "#/$defs/area" },
+        "outcome": { "x-contract": "public", "enum": ["fail", "missing", "flaky", "error"] },
+        "scenarios": { "x-contract": "public", "type": "array", "minItems": 1, "items": { "type": "string" } },
+        "observed": { "x-contract": "public", "oneOf": [{ "type": "string" }, { "type": "null" }] }
+      }
+    },
+    "recipe": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["role", "layer", "title", "runs", "standing", "measured", "install", "env", "bootstrap", "start", "expect", "caveats", "evidence"],
+      "properties": {
+        "role": { "x-contract": "public", "enum": ["recommended", "in_process"] },
+        "layer": { "x-contract": "public", "$ref": "#/$defs/layer" },
+        "title": { "x-contract": "public", "type": "string", "minLength": 1, "maxLength": 80 },
+        "runs": { "x-contract": "public", "enum": ["in-process", "sidecar"] },
+        "standing": { "x-contract": "public", "$ref": "#/$defs/standing" },
+        "measured": { "x-contract": "public", "$ref": "#/$defs/dates" },
+        "install": {
+          "x-contract": "public",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["ecosystem", "requires", "packages", "command", "lock"],
+          "properties": {
+            "ecosystem": { "x-contract": "public", "enum": ["pypi", "npm", "maven"] },
+            "requires": { "x-contract": "public", "$ref": "#/$defs/package" },
+            "packages": { "x-contract": "public", "type": "array", "items": { "$ref": "#/$defs/install_package" } },
+            "command": { "x-contract": "public", "type": "string", "minLength": 1 },
+            "lock": {
+              "x-contract": "internal",
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["format", "path", "sha256"],
+              "properties": {
+                "format": { "x-contract": "internal", "enum": ["requirements-txt", "npm-package-lock", "gradle-lockfile"] },
+                "path": { "x-contract": "internal", "$ref": "#/$defs/repo_path" },
+                "sha256": { "x-contract": "internal", "$ref": "#/$defs/sha256" }
+              }
+            }
+          }
+        },
+        "env": { "x-contract": "public", "type": "array", "items": { "$ref": "#/$defs/env" } },
+        "bootstrap": { "x-contract": "public", "$ref": "#/$defs/bootstrap" },
+        "start": { "x-contract": "public", "$ref": "#/$defs/start" },
+        "expect": {
+          "x-contract": "public",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["summary", "get", "gaps", "content"],
+          "properties": {
+            "summary": { "x-contract": "public", "description": "One generated sentence from the rubric titles.", "type": "string", "minLength": 1 },
+            "get": {
+              "x-contract": "public",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["check", "title", "area"],
+                "properties": { "check": { "x-contract": "public", "$ref": "#/$defs/check" }, "title": { "x-contract": "public", "type": "string" }, "area": { "x-contract": "public", "$ref": "#/$defs/area" } }
+              }
+            },
+            "gaps": { "x-contract": "public", "type": "array", "items": { "$ref": "#/$defs/gap" } },
+            "content": {
+              "x-contract": "public",
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["captured", "setting", "off", "scored"],
+              "properties": {
+                "captured": { "x-contract": "public", "description": "From the configuration; null when no setting says.", "oneOf": [{ "type": "boolean" }, { "type": "null" }] },
+                "setting": { "x-contract": "public", "oneOf": [{ "type": "string" }, { "type": "null" }] },
+                "off": { "x-contract": "public", "description": "When captured: the setting that turns recording off, which an agent applies in place of setting (ADR-0029, amendment of 2026-12-15); null otherwise.", "oneOf": [{ "type": "string", "minLength": 1 }, { "type": "null" }] },
+                "off_env": { "x-contract": "public", "description": "When captured and off is environment variables: every variable to set, with its value; an agent sets all of them. Null when off is code or nothing is captured.", "oneOf": [{ "type": "array", "minItems": 1, "items": { "type": "object", "additionalProperties": false, "required": ["name", "value"], "properties": { "name": { "x-contract": "public", "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$" }, "value": { "x-contract": "public", "type": "string" } } } }, { "type": "null" }] },
+                "off_loses": { "x-contract": "internal", "description": "When captured: the checks the off setting is expected to lose, with the capability passes each had as measured; the eval's score guard lowers the recipe's target by exactly these. Null when none.", "oneOf": [{ "type": "array", "minItems": 1, "items": { "type": "object", "additionalProperties": false, "required": ["check", "title", "passes"], "properties": { "check": { "x-contract": "internal", "$ref": "#/$defs/check" }, "title": { "x-contract": "internal", "type": "string" }, "passes": { "x-contract": "internal", "type": "integer", "minimum": 0 } } } }, { "type": "null" }] },
+                "scored": { "x-contract": "public", "description": "Whether the rubric scores message content. False for rubric 1.", "type": "boolean" }
+              },
+              "if": { "properties": { "captured": { "const": true } } },
+              "then": { "properties": { "off": { "type": "string" } } }
+            }
+          }
+        },
+        "caveats": {
+          "x-contract": "public",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "text"],
+            "properties": {
+              "kind": { "x-contract": "public", "enum": ["pre-release", "out-of-process", "instrumentation-declined", "duplicate-spans", "assumed-version", "content-off"] },
+              "text": { "x-contract": "public", "type": "string", "minLength": 1, "maxLength": 400 }
+            }
+          }
+        },
+        "evidence": {
+          "x-contract": "public",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["scenario", "result_sha256", "bundles"],
+            "properties": {
+              "scenario": { "x-contract": "public", "type": "string" },
+              "result_sha256": { "x-contract": "public", "$ref": "#/$defs/sha256" },
+              "bundles": {
+                "x-contract": "public",
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["digest", "release"],
+                  "properties": { "digest": { "x-contract": "public", "$ref": "#/$defs/sha256" }, "release": { "x-contract": "public", "type": "string", "pattern": "^evidence-[0-9]{4}-[0-9]{2}-[0-9]{2}(-[0-9a-f])?$" } }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,9 @@
+# The canitrace data release embedded in snapshot/api/v1, from
+# https://github.com/bronto-community/canitrace/releases.
+#
+# To update: set tag to the new data-* release and sha256 to the digest of
+# its canitrace-api-v1.tar.gz, then run `make canitrace-snapshot` and commit
+# this file with the refreshed snapshot. The target verifies the download
+# against the sha256 here, never against the release's own .sha256 file.
+tag=data-2026-12-22-7878460
+sha256=f893730947fda8f6feeae575d7439df2f2d1088d81ba24ef2cf7ccde41b3b01b

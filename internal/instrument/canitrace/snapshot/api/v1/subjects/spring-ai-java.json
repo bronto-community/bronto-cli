@@ -1,0 +1,1248 @@
+{
+  "schema": "canitrace.recipe/1",
+  "subject": {
+    "id": "spring-ai-java",
+    "title": "Spring AI on Java",
+    "family": {
+      "id": "spring-ai",
+      "title": "Spring AI",
+      "kind": "framework"
+    },
+    "language": "java",
+    "runtime": {
+      "name": "java",
+      "version": "25.0.5.1_2"
+    },
+    "package": {
+      "ecosystem": "maven",
+      "name": "org.springframework.ai:spring-ai-starter-model-openai",
+      "version": "2.1.0"
+    },
+    "api": "openai.chat_completions",
+    "lookup": {
+      "names": [
+        "org.springframework.ai:spring-ai-starter-model-openai"
+      ],
+      "range": "[2.1.0,3)",
+      "basis": "same-major",
+      "hint": null
+    }
+  },
+  "rubric": {
+    "version": "2",
+    "semconv": "genai-0.1.0"
+  },
+  "scenarios": [
+    "agent.loop/1",
+    "chat.basic/1",
+    "chat.cached/1",
+    "chat.error/1",
+    "tool.call/1"
+  ],
+  "measured": {
+    "from": "2026-12-18",
+    "to": "2026-12-18"
+  },
+  "stale_after": "2027-03-18",
+  "score": {
+    "axis": "capability",
+    "out_of_box": {
+      "layer": "L0",
+      "capability": {
+        "passed": 81,
+        "scored": 108
+      },
+      "conformance": {
+        "passed": 27,
+        "scored": 70
+      },
+      "percent": 75
+    },
+    "recommended": {
+      "layer": "OBI",
+      "capability": {
+        "passed": 82,
+        "scored": 108
+      },
+      "conformance": {
+        "passed": 56,
+        "scored": 70
+      },
+      "percent": 76
+    },
+    "gain": 1,
+    "in_process": {
+      "layer": "L0",
+      "capability": {
+        "passed": 81,
+        "scored": 108
+      },
+      "conformance": {
+        "passed": 27,
+        "scored": 70
+      },
+      "percent": 75
+    }
+  },
+  "verdict": {
+    "layer": "OBI",
+    "decided_by": "capability",
+    "runner_up": "L0",
+    "not_compared": []
+  },
+  "recipes": [
+    {
+      "role": "recommended",
+      "layer": "OBI",
+      "title": "eBPF instrumentation (OBI)",
+      "runs": "sidecar",
+      "standing": {
+        "layer": "OBI",
+        "capability": {
+          "passed": 82,
+          "scored": 108
+        },
+        "conformance": {
+          "passed": 56,
+          "scored": 70
+        },
+        "percent": 76
+      },
+      "measured": {
+        "from": "2026-12-18",
+        "to": "2026-12-18"
+      },
+      "install": {
+        "ecosystem": "maven",
+        "requires": {
+          "ecosystem": "maven",
+          "name": "org.springframework.ai:spring-ai-starter-model-openai",
+          "version": "2.1.0"
+        },
+        "packages": [
+          {
+            "name": "org.springframework.boot:spring-boot-starter-opentelemetry",
+            "version": "4.2.0",
+            "role": "pipeline",
+            "pre_release": false
+          }
+        ],
+        "command": "implementation(\"org.springframework.boot:spring-boot-starter-opentelemetry:4.2.0\")",
+        "lock": {
+          "format": "gradle-lockfile",
+          "path": "subjects/spring-ai-java/L0/gradle.lockfile",
+          "sha256": "06c2641b1123997e741e6ca4025517755277b5652e36982e3601b03495153ff8"
+        }
+      },
+      "env": [
+        {
+          "name": "OTEL_SERVICE_NAME",
+          "value": null,
+          "origin": "wiring",
+          "substitute": true,
+          "note": "Your service's name."
+        },
+        {
+          "name": "OTEL_EXPORTER_OTLP_ENDPOINT",
+          "value": null,
+          "origin": "wiring",
+          "substitute": true,
+          "note": "Where your collector or backend receives OTLP/HTTP."
+        }
+      ],
+      "bootstrap": {
+        "needed": true,
+        "file": "application.properties",
+        "place": "In src/main/resources/application.properties, merged into the one already there, or in the directory the application starts in. Spring Boot reads both.",
+        "language": "java",
+        "content": "# OpenTelemetry for this Spring Boot application: Spring Boot's OpenTelemetry starter exports\n# traces and metrics over OTLP. The endpoint and the service name come from\n# OTEL_EXPORTER_OTLP_ENDPOINT and OTEL_SERVICE_NAME, which Spring Boot maps.\n#\n# Spring Boot samples 10% of traces by default; record every one.\nmanagement.tracing.sampling.probability=1.0\n",
+        "source": {
+          "path": "subjects/spring-ai-java/application.properties",
+          "sha256": "7bdbcd1f292be89bf1784832b451ecc01c294be9280c8209fdcc8b095d9ebac3"
+        }
+      },
+      "start": {
+        "kind": "sidecar",
+        "image": "otel/ebpf-instrument:v1.0.1@sha256:a400abf1dabc2edae346adcb607e8e7b0f4f9885158906e27faaa9f33543cafe",
+        "platform": "linux",
+        "capabilities": [
+          "BPF",
+          "DAC_READ_SEARCH",
+          "NET_RAW",
+          "PERFMON",
+          "SYS_PTRACE"
+        ],
+        "shares": [
+          "pid"
+        ],
+        "config": {
+          "discovery": {
+            "exclude_otel_instrumented_services": false,
+            "instrument": [
+              {
+                "exe_path": "*java*"
+              }
+            ]
+          },
+          "ebpf": {
+            "buffer_sizes": {
+              "http": 65536
+            },
+            "payload_extraction": {
+              "http": {
+                "genai": {
+                  "anthropic": {
+                    "enabled": true
+                  },
+                  "bedrock": {
+                    "enabled": true
+                  },
+                  "gemini": {
+                    "enabled": true
+                  },
+                  "openai": {
+                    "enabled": true
+                  }
+                }
+              }
+            }
+          },
+          "otel_metrics_export": {
+            "protocol": "http/protobuf"
+          },
+          "otel_traces_export": {
+            "instrumentations": [
+              "http",
+              "genai"
+            ],
+            "protocol": "http/protobuf"
+          }
+        },
+        "app": {
+          "kind": "command",
+          "command": "java -jar {entrypoint}",
+          "replaces": "java -jar {entrypoint}"
+        }
+      },
+      "expect": {
+        "summary": "23 of 38 checks pass in every scenario: spans (call span is a client span · call span name · failed call has error status); call attributes (finish reasons · operation name · provider name · requested model · response id · model that answered); token usage (input tokens read from cache · input tokens, cached tokens included · output tokens); errors (error type on a failed call); metrics (call duration metric); tool spans (one tool span per tool call · tool operation name · tool span is an internal span · tool span name); duplicates (each span exported once · at most one HTTP client span per request · metrics recorded once per operation · at most one traceparent header per request); service (service name is the configured one). 15 checks have gaps.",
+        "get": [
+          {
+            "check": "span.kind",
+            "title": "Call span is a client span",
+            "area": "span"
+          },
+          {
+            "check": "span.name",
+            "title": "Call span name",
+            "area": "span"
+          },
+          {
+            "check": "span.status_error",
+            "title": "Failed call has error status",
+            "area": "span"
+          },
+          {
+            "check": "call.finish_reasons",
+            "title": "Finish reasons",
+            "area": "call"
+          },
+          {
+            "check": "call.operation",
+            "title": "Operation name",
+            "area": "call"
+          },
+          {
+            "check": "call.provider",
+            "title": "Provider name",
+            "area": "call"
+          },
+          {
+            "check": "call.request_model",
+            "title": "Requested model",
+            "area": "call"
+          },
+          {
+            "check": "call.response_id",
+            "title": "Response id",
+            "area": "call"
+          },
+          {
+            "check": "call.response_model",
+            "title": "Model that answered",
+            "area": "call"
+          },
+          {
+            "check": "usage.cache_read_input_tokens",
+            "title": "Input tokens read from cache",
+            "area": "usage"
+          },
+          {
+            "check": "usage.input_tokens",
+            "title": "Input tokens, cached tokens included",
+            "area": "usage"
+          },
+          {
+            "check": "usage.output_tokens",
+            "title": "Output tokens",
+            "area": "usage"
+          },
+          {
+            "check": "error.type",
+            "title": "Error type on a failed call",
+            "area": "error"
+          },
+          {
+            "check": "metric.operation_duration",
+            "title": "Call duration metric",
+            "area": "metric"
+          },
+          {
+            "check": "tool.count",
+            "title": "One tool span per tool call",
+            "area": "tool"
+          },
+          {
+            "check": "tool.operation",
+            "title": "Tool operation name",
+            "area": "tool"
+          },
+          {
+            "check": "tool.span_kind",
+            "title": "Tool span is an internal span",
+            "area": "tool"
+          },
+          {
+            "check": "tool.span_name",
+            "title": "Tool span name",
+            "area": "tool"
+          },
+          {
+            "check": "dup.export",
+            "title": "Each span exported once",
+            "area": "dup"
+          },
+          {
+            "check": "dup.http_span",
+            "title": "At most one HTTP client span per request",
+            "area": "dup"
+          },
+          {
+            "check": "dup.metric",
+            "title": "Metrics recorded once per operation",
+            "area": "dup"
+          },
+          {
+            "check": "dup.propagation",
+            "title": "At most one traceparent header per request",
+            "area": "dup"
+          },
+          {
+            "check": "resource.service_name",
+            "title": "Service name is the configured one",
+            "area": "resource"
+          }
+        ],
+        "gaps": [
+          {
+            "check": "metric.token_usage",
+            "title": "Token usage metric",
+            "area": "metric",
+            "outcome": "fail",
+            "scenarios": [
+              "agent.loop/1"
+            ],
+            "observed": "gen_ai.client.token.usage: gen_ai.token.type=input sum 700, expected 350"
+          },
+          {
+            "check": "metric.token_usage",
+            "title": "Token usage metric",
+            "area": "metric",
+            "outcome": "fail",
+            "scenarios": [
+              "chat.basic/1"
+            ],
+            "observed": "gen_ai.client.token.usage: gen_ai.token.type=input sum 46, expected 23"
+          },
+          {
+            "check": "metric.token_usage",
+            "title": "Token usage metric",
+            "area": "metric",
+            "outcome": "fail",
+            "scenarios": [
+              "chat.cached/1"
+            ],
+            "observed": "gen_ai.client.token.usage: gen_ai.token.type=input sum 2620, expected 1310"
+          },
+          {
+            "check": "metric.token_usage",
+            "title": "Token usage metric",
+            "area": "metric",
+            "outcome": "fail",
+            "scenarios": [
+              "tool.call/1"
+            ],
+            "observed": "gen_ai.client.token.usage: gen_ai.token.type=input sum 310, expected 155"
+          },
+          {
+            "check": "metric.tool_duration",
+            "title": "Tool duration metric",
+            "area": "metric",
+            "outcome": "missing",
+            "scenarios": [
+              "agent.loop/1"
+            ],
+            "observed": null
+          },
+          {
+            "check": "agent.count",
+            "title": "Exactly one root agent span",
+            "area": "agent",
+            "outcome": "missing",
+            "scenarios": [
+              "agent.loop/1"
+            ],
+            "observed": null
+          },
+          {
+            "check": "agent.input_tokens",
+            "title": "Agent input tokens, over all calls",
+            "area": "agent",
+            "outcome": "missing",
+            "scenarios": [
+              "agent.loop/1"
+            ],
+            "observed": null
+          },
+          {
+            "check": "agent.name",
+            "title": "Agent name",
+            "area": "agent",
+            "outcome": "missing",
+            "scenarios": [
+              "agent.loop/1"
+            ],
+            "observed": null
+          },
+          {
+            "check": "agent.operation",
+            "title": "Agent operation name",
+            "area": "agent",
+            "outcome": "missing",
+            "scenarios": [
+              "agent.loop/1"
+            ],
+            "observed": null
+          },
+          {
+            "check": "agent.output_tokens",
+            "title": "Agent output tokens, over all calls",
+            "area": "agent",
+            "outcome": "missing",
+            "scenarios": [
+              "agent.loop/1"
+            ],
+            "observed": null
+          },
+          {
+            "check": "agent.span_kind",
+            "title": "Agent span is an internal span",
+            "area": "agent",
+            "outcome": "missing",
+            "scenarios": [
+              "agent.loop/1"
+            ],
+            "observed": null
+          },
+          {
+            "check": "agent.span_name",
+            "title": "Agent span name",
+            "area": "agent",
+            "outcome": "missing",
+            "scenarios": [
+              "agent.loop/1"
+            ],
+            "observed": null
+          },
+          {
+            "check": "agent.tree",
+            "title": "Calls and tools run under one agent span",
+            "area": "agent",
+            "outcome": "missing",
+            "scenarios": [
+              "agent.loop/1"
+            ],
+            "observed": null
+          },
+          {
+            "check": "tool.call_id",
+            "title": "Tool call id from the model",
+            "area": "tool",
+            "outcome": "missing",
+            "scenarios": [
+              "agent.loop/1"
+            ],
+            "observed": null
+          },
+          {
+            "check": "tool.name",
+            "title": "Tool name",
+            "area": "tool",
+            "outcome": "missing",
+            "scenarios": [
+              "agent.loop/1"
+            ],
+            "observed": null
+          },
+          {
+            "check": "tool.type",
+            "title": "Tool type",
+            "area": "tool",
+            "outcome": "missing",
+            "scenarios": [
+              "agent.loop/1"
+            ],
+            "observed": null
+          },
+          {
+            "check": "dup.call_span",
+            "title": "Exactly one call span per model call",
+            "area": "dup",
+            "outcome": "fail",
+            "scenarios": [
+              "agent.loop/1"
+            ],
+            "observed": "6 spans for 3 calls"
+          },
+          {
+            "check": "dup.call_span",
+            "title": "Exactly one call span per model call",
+            "area": "dup",
+            "outcome": "fail",
+            "scenarios": [
+              "chat.basic/1",
+              "chat.cached/1",
+              "chat.error/1"
+            ],
+            "observed": "2 spans for 1 call"
+          },
+          {
+            "check": "dup.call_span",
+            "title": "Exactly one call span per model call",
+            "area": "dup",
+            "outcome": "fail",
+            "scenarios": [
+              "tool.call/1"
+            ],
+            "observed": "4 spans for 2 calls"
+          },
+          {
+            "check": "scope.name",
+            "title": "Call span has a named instrumentation scope",
+            "area": "scope",
+            "outcome": "fail",
+            "scenarios": [
+              "agent.loop/1",
+              "chat.basic/1",
+              "chat.cached/1",
+              "chat.error/1",
+              "tool.call/1"
+            ],
+            "observed": "no scope name on \"chat mock-chat\"; otel.scope.name on the resource"
+          }
+        ],
+        "content": {
+          "captured": null,
+          "setting": null,
+          "off": null,
+          "off_env": null,
+          "scored": false,
+          "off_loses": null
+        }
+      },
+      "caveats": [
+        {
+          "kind": "out-of-process",
+          "text": "Runs as a privileged container next to your application, on Linux only, sharing its PID namespace. You change the deployment, not the code."
+        },
+        {
+          "kind": "duplicate-spans",
+          "text": "More than one span per model call in some scenarios (2 spans for 1 call; 4 spans for 2 calls; 6 spans for 3 calls)."
+        }
+      ],
+      "evidence": [
+        {
+          "scenario": "agent.loop/1",
+          "result_sha256": "db2dd994fd1038e2835b247fec73e55f55288a9ba52f0a050ec64c988cb58dfb",
+          "bundles": [
+            {
+              "digest": "0b19cb913be8baa8677d29dc6eaf7439042ca88a263d72e85c935ec8d063f58d",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "92bb1bc7af8dd482e9f2bc4b67a331e6e443a98e5b309a1339a09abe4ac3c675",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "9ae425f9ccf3c099ba93bc8baed9c8264978812bac2097f2a10848cf2a5da494",
+              "release": "evidence-2026-12-18"
+            }
+          ]
+        },
+        {
+          "scenario": "chat.basic/1",
+          "result_sha256": "ad8ff9446a33f7f64e7cda2a3b3780cca0c3d0b049747e63aea14bdfaa5f2d45",
+          "bundles": [
+            {
+              "digest": "6730923aebed22533351bb1ee2e54e681365b4824f32e6343bd63ff9c860cc40",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "182a56d740567f18961ebae0c6e3c6e7cbdebfc440e6444dcbc9cf198539acdb",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "e414c59c021afea992785a684c7f584398c48585792afaa003a0885000006790",
+              "release": "evidence-2026-12-18"
+            }
+          ]
+        },
+        {
+          "scenario": "chat.cached/1",
+          "result_sha256": "52d0e176f309d977915d75c7dac552204c5ee618125665c550fa023160643c72",
+          "bundles": [
+            {
+              "digest": "99709ab17222ba8c79992918ce3170cd9c3eac221be6c45b717da90f78bc5a85",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "76f6dc5fd7b9dcd84a91973df31c2656d30f962a16d3ee0cf789a141fbee6599",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "672369b84600d550bae4a5c4f705f60885ab55eb9ef47bee159c03999cd9563a",
+              "release": "evidence-2026-12-18"
+            }
+          ]
+        },
+        {
+          "scenario": "chat.error/1",
+          "result_sha256": "1ded5b7844f505035782b82b25f7fe722f14e1cfc3794ff137a12287b6fffa8c",
+          "bundles": [
+            {
+              "digest": "62661c664c830f5e656ced9fe6d866c028ef37ba4505302a24b5bd1e0aec1829",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "7da06d42342d846beebfd2bf087d07c91d0be3b06a6ac2eba7bb3658ab94d8eb",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "dc6424672f5b0d4e02ad4c63451412bce3b5e9d2c802f0b9936dbef7889cfb89",
+              "release": "evidence-2026-12-18"
+            }
+          ]
+        },
+        {
+          "scenario": "tool.call/1",
+          "result_sha256": "c246f26b1c5cc920998917b855ad220b7321b9a14148060e6cab6e26e17658c5",
+          "bundles": [
+            {
+              "digest": "15fa0b59756890acfc5bb8dc13aac62305684dec6f470833c90955333d693e92",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "eae7c6cc6b7265e738f524ec1cc021f356dab6802c1f0e9e8cf9951a9a1467d5",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "b19641e4e4517b8849cfaf57d15ecc1c15e96cee1e03b8adfea49ebd0f060299",
+              "release": "evidence-2026-12-18"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "role": "in_process",
+      "layer": "L0",
+      "title": "Built in",
+      "runs": "in-process",
+      "standing": {
+        "layer": "L0",
+        "capability": {
+          "passed": 81,
+          "scored": 108
+        },
+        "conformance": {
+          "passed": 27,
+          "scored": 70
+        },
+        "percent": 75
+      },
+      "measured": {
+        "from": "2026-12-18",
+        "to": "2026-12-18"
+      },
+      "install": {
+        "ecosystem": "maven",
+        "requires": {
+          "ecosystem": "maven",
+          "name": "org.springframework.ai:spring-ai-starter-model-openai",
+          "version": "2.1.0"
+        },
+        "packages": [
+          {
+            "name": "org.springframework.boot:spring-boot-starter-opentelemetry",
+            "version": "4.2.0",
+            "role": "pipeline",
+            "pre_release": false
+          }
+        ],
+        "command": "implementation(\"org.springframework.boot:spring-boot-starter-opentelemetry:4.2.0\")",
+        "lock": {
+          "format": "gradle-lockfile",
+          "path": "subjects/spring-ai-java/L0/gradle.lockfile",
+          "sha256": "06c2641b1123997e741e6ca4025517755277b5652e36982e3601b03495153ff8"
+        }
+      },
+      "env": [
+        {
+          "name": "OTEL_SERVICE_NAME",
+          "value": null,
+          "origin": "wiring",
+          "substitute": true,
+          "note": "Your service's name."
+        },
+        {
+          "name": "OTEL_EXPORTER_OTLP_ENDPOINT",
+          "value": null,
+          "origin": "wiring",
+          "substitute": true,
+          "note": "Where your collector or backend receives OTLP/HTTP."
+        }
+      ],
+      "bootstrap": {
+        "needed": true,
+        "file": "application.properties",
+        "place": "In src/main/resources/application.properties, merged into the one already there, or in the directory the application starts in. Spring Boot reads both.",
+        "language": "java",
+        "content": "# OpenTelemetry for this Spring Boot application: Spring Boot's OpenTelemetry starter exports\n# traces and metrics over OTLP. The endpoint and the service name come from\n# OTEL_EXPORTER_OTLP_ENDPOINT and OTEL_SERVICE_NAME, which Spring Boot maps.\n#\n# Spring Boot samples 10% of traces by default; record every one.\nmanagement.tracing.sampling.probability=1.0\n",
+        "source": {
+          "path": "subjects/spring-ai-java/application.properties",
+          "sha256": "7bdbcd1f292be89bf1784832b451ecc01c294be9280c8209fdcc8b095d9ebac3"
+        }
+      },
+      "start": {
+        "kind": "command",
+        "command": "java -jar {entrypoint}",
+        "replaces": "java -jar {entrypoint}"
+      },
+      "expect": {
+        "summary": "22 of 38 checks pass in every scenario: spans (call span name · failed call has error status); call attributes (operation name · provider name · requested model · response id · model that answered); token usage (input tokens read from cache · input tokens, cached tokens included · output tokens); metrics (token usage metric); tool spans (one tool span per tool call · tool operation name · tool span is an internal span · tool span name); duplicates (exactly one call span per model call · each span exported once · at most one HTTP client span per request · metrics recorded once per operation · at most one traceparent header per request); service (service name is the configured one); instrumentation scope (call span has a named instrumentation scope). 16 checks have gaps.",
+        "get": [
+          {
+            "check": "span.name",
+            "title": "Call span name",
+            "area": "span"
+          },
+          {
+            "check": "span.status_error",
+            "title": "Failed call has error status",
+            "area": "span"
+          },
+          {
+            "check": "call.operation",
+            "title": "Operation name",
+            "area": "call"
+          },
+          {
+            "check": "call.provider",
+            "title": "Provider name",
+            "area": "call"
+          },
+          {
+            "check": "call.request_model",
+            "title": "Requested model",
+            "area": "call"
+          },
+          {
+            "check": "call.response_id",
+            "title": "Response id",
+            "area": "call"
+          },
+          {
+            "check": "call.response_model",
+            "title": "Model that answered",
+            "area": "call"
+          },
+          {
+            "check": "usage.cache_read_input_tokens",
+            "title": "Input tokens read from cache",
+            "area": "usage"
+          },
+          {
+            "check": "usage.input_tokens",
+            "title": "Input tokens, cached tokens included",
+            "area": "usage"
+          },
+          {
+            "check": "usage.output_tokens",
+            "title": "Output tokens",
+            "area": "usage"
+          },
+          {
+            "check": "metric.token_usage",
+            "title": "Token usage metric",
+            "area": "metric"
+          },
+          {
+            "check": "tool.count",
+            "title": "One tool span per tool call",
+            "area": "tool"
+          },
+          {
+            "check": "tool.operation",
+            "title": "Tool operation name",
+            "area": "tool"
+          },
+          {
+            "check": "tool.span_kind",
+            "title": "Tool span is an internal span",
+            "area": "tool"
+          },
+          {
+            "check": "tool.span_name",
+            "title": "Tool span name",
+            "area": "tool"
+          },
+          {
+            "check": "dup.call_span",
+            "title": "Exactly one call span per model call",
+            "area": "dup"
+          },
+          {
+            "check": "dup.export",
+            "title": "Each span exported once",
+            "area": "dup"
+          },
+          {
+            "check": "dup.http_span",
+            "title": "At most one HTTP client span per request",
+            "area": "dup"
+          },
+          {
+            "check": "dup.metric",
+            "title": "Metrics recorded once per operation",
+            "area": "dup"
+          },
+          {
+            "check": "dup.propagation",
+            "title": "At most one traceparent header per request",
+            "area": "dup"
+          },
+          {
+            "check": "resource.service_name",
+            "title": "Service name is the configured one",
+            "area": "resource"
+          },
+          {
+            "check": "scope.name",
+            "title": "Call span has a named instrumentation scope",
+            "area": "scope"
+          }
+        ],
+        "gaps": [
+          {
+            "check": "span.kind",
+            "title": "Call span is a client span",
+            "area": "span",
+            "outcome": "fail",
+            "scenarios": [
+              "agent.loop/1",
+              "tool.call/1"
+            ],
+            "observed": "turn 1: \"INTERNAL\", expected \"CLIENT\""
+          },
+          {
+            "check": "span.kind",
+            "title": "Call span is a client span",
+            "area": "span",
+            "outcome": "fail",
+            "scenarios": [
+              "chat.basic/1",
+              "chat.cached/1",
+              "chat.error/1"
+            ],
+            "observed": "\"INTERNAL\", expected \"CLIENT\""
+          },
+          {
+            "check": "call.finish_reasons",
+            "title": "Finish reasons",
+            "area": "call",
+            "outcome": "fail",
+            "scenarios": [
+              "agent.loop/1",
+              "tool.call/1"
+            ],
+            "observed": "turn 1: gen_ai.response.finish_reasons=\"[\\\"TOOL_CALLS\\\"]\", expected [\"tool_calls\"]"
+          },
+          {
+            "check": "call.finish_reasons",
+            "title": "Finish reasons",
+            "area": "call",
+            "outcome": "fail",
+            "scenarios": [
+              "chat.basic/1",
+              "chat.cached/1"
+            ],
+            "observed": "gen_ai.response.finish_reasons=\"[\\\"STOP\\\"]\", expected [\"stop\"]"
+          },
+          {
+            "check": "error.type",
+            "title": "Error type on a failed call",
+            "area": "error",
+            "outcome": "missing",
+            "scenarios": [
+              "chat.error/1"
+            ],
+            "observed": null
+          },
+          {
+            "check": "metric.operation_duration",
+            "title": "Call duration metric",
+            "area": "metric",
+            "outcome": "missing",
+            "scenarios": [
+              "agent.loop/1",
+              "chat.basic/1",
+              "chat.cached/1",
+              "chat.error/1",
+              "tool.call/1"
+            ],
+            "observed": null
+          },
+          {
+            "check": "metric.tool_duration",
+            "title": "Tool duration metric",
+            "area": "metric",
+            "outcome": "missing",
+            "scenarios": [
+              "agent.loop/1"
+            ],
+            "observed": null
+          },
+          {
+            "check": "agent.count",
+            "title": "Exactly one root agent span",
+            "area": "agent",
+            "outcome": "missing",
+            "scenarios": [
+              "agent.loop/1"
+            ],
+            "observed": null
+          },
+          {
+            "check": "agent.input_tokens",
+            "title": "Agent input tokens, over all calls",
+            "area": "agent",
+            "outcome": "missing",
+            "scenarios": [
+              "agent.loop/1"
+            ],
+            "observed": null
+          },
+          {
+            "check": "agent.name",
+            "title": "Agent name",
+            "area": "agent",
+            "outcome": "missing",
+            "scenarios": [
+              "agent.loop/1"
+            ],
+            "observed": null
+          },
+          {
+            "check": "agent.operation",
+            "title": "Agent operation name",
+            "area": "agent",
+            "outcome": "missing",
+            "scenarios": [
+              "agent.loop/1"
+            ],
+            "observed": null
+          },
+          {
+            "check": "agent.output_tokens",
+            "title": "Agent output tokens, over all calls",
+            "area": "agent",
+            "outcome": "missing",
+            "scenarios": [
+              "agent.loop/1"
+            ],
+            "observed": null
+          },
+          {
+            "check": "agent.span_kind",
+            "title": "Agent span is an internal span",
+            "area": "agent",
+            "outcome": "missing",
+            "scenarios": [
+              "agent.loop/1"
+            ],
+            "observed": null
+          },
+          {
+            "check": "agent.span_name",
+            "title": "Agent span name",
+            "area": "agent",
+            "outcome": "missing",
+            "scenarios": [
+              "agent.loop/1"
+            ],
+            "observed": null
+          },
+          {
+            "check": "agent.tree",
+            "title": "Calls and tools run under one agent span",
+            "area": "agent",
+            "outcome": "missing",
+            "scenarios": [
+              "agent.loop/1"
+            ],
+            "observed": null
+          },
+          {
+            "check": "tool.call_id",
+            "title": "Tool call id from the model",
+            "area": "tool",
+            "outcome": "missing",
+            "scenarios": [
+              "agent.loop/1"
+            ],
+            "observed": null
+          },
+          {
+            "check": "tool.name",
+            "title": "Tool name",
+            "area": "tool",
+            "outcome": "missing",
+            "scenarios": [
+              "agent.loop/1"
+            ],
+            "observed": null
+          },
+          {
+            "check": "tool.type",
+            "title": "Tool type",
+            "area": "tool",
+            "outcome": "missing",
+            "scenarios": [
+              "agent.loop/1"
+            ],
+            "observed": null
+          }
+        ],
+        "content": {
+          "captured": null,
+          "setting": null,
+          "off": null,
+          "off_env": null,
+          "scored": false,
+          "off_loses": null
+        }
+      },
+      "caveats": [],
+      "evidence": [
+        {
+          "scenario": "agent.loop/1",
+          "result_sha256": "2fb0dc132b520dde550d91d61f0ec9d71af24ad5e07fdfe10a6a90535901a63e",
+          "bundles": [
+            {
+              "digest": "f110dab8ec4f84b6e70f28b6408fadcb4049404a8a45861a12d3e7d9653c1980",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "027f1f89a95fc374c30784b3ab04b3340966099674dff642d233ffc76470565b",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "6e402586b59ce30f23d4242e69525133abcf42fe2cc6e6df867a15f45fd6406f",
+              "release": "evidence-2026-12-18"
+            }
+          ]
+        },
+        {
+          "scenario": "chat.basic/1",
+          "result_sha256": "830c7d5253fed9b46a9fc6ccaa879173e0982938d23d2fd27f3e111fef66fe6c",
+          "bundles": [
+            {
+              "digest": "0823fabea8a99da21f51a80408501c322b25bbb686064947247c45ef772acd96",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "5cc5725327dea98cf4db869c9e536a4d92c40e570979f5b1624540fbc1d74e28",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "5a7fc2b6e2107ef5128831c8b263a2b668d3230c4da1a437dededa5d2c296a98",
+              "release": "evidence-2026-12-18"
+            }
+          ]
+        },
+        {
+          "scenario": "chat.cached/1",
+          "result_sha256": "2d08690939d881d89bb48d0b31f82ac9269a8ddfc4f0f44fa4ab723a9cbbc920",
+          "bundles": [
+            {
+              "digest": "598135efb7e9f41e3298b515a91ab749bb0ab24b9baa344e70058b309102bc78",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "29bd43cf13e4527a04568c8e6c4021a7f8b4b39194950825f71d86e7e1e64c36",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "b824d1ec9a6baf7f5f8b708911f0ebbe242172898f1198080a60578e58793880",
+              "release": "evidence-2026-12-18"
+            }
+          ]
+        },
+        {
+          "scenario": "chat.error/1",
+          "result_sha256": "ff55600e21ae1ae84a0d291ec4fa2de12bb6318ee9b2164d7ffb7d1ecc686392",
+          "bundles": [
+            {
+              "digest": "092266fd11aa0d2740bb02d6cdd5255b8a016297bc82cb608d4871b45ea29e1e",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "bec2e4d900c5660287c3bc9fc0463006b4a48b2f56bc980e04dd1a956f2510dd",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "66cef4b94e910e226e1e4284912e6c019e86e627155a94643d553c62a852a71e",
+              "release": "evidence-2026-12-18"
+            }
+          ]
+        },
+        {
+          "scenario": "tool.call/1",
+          "result_sha256": "21b8086adfb21324d6e22b28d965382a50e484db40d929c1ca2a6c410c5c58e1",
+          "bundles": [
+            {
+              "digest": "ca2547d9471f81c6f41d46c050f913ac7848cbd1db9d5829d862cbd0bea39b70",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "a2c2c78fbe18b901f49ef768f448d4dc9f0775ad3b19fc442761834c2f72671c",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "4fabb3e12d7c34143904bcba7c07a1c1bef97c4451d4253eab9b2125741d295e",
+              "release": "evidence-2026-12-18"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "layers": [
+    {
+      "layer": "OBI",
+      "title": "eBPF instrumentation (OBI)",
+      "runs": "sidecar",
+      "compared": true,
+      "rank": 1,
+      "capability": {
+        "passed": 82,
+        "scored": 108
+      },
+      "conformance": {
+        "passed": 56,
+        "scored": 70
+      },
+      "percent": 76,
+      "lost_on": null,
+      "lacks": [],
+      "page": "subjects/spring-ai-java/OBI.html"
+    },
+    {
+      "layer": "L0",
+      "title": "Built in",
+      "runs": "in-process",
+      "compared": true,
+      "rank": 2,
+      "capability": {
+        "passed": 81,
+        "scored": 108
+      },
+      "conformance": {
+        "passed": 27,
+        "scored": 70
+      },
+      "percent": 75,
+      "lost_on": "capability",
+      "lacks": [
+        "span.kind",
+        "call.finish_reasons",
+        "error.type",
+        "metric.operation_duration"
+      ],
+      "page": "subjects/spring-ai-java/L0.html"
+    },
+    {
+      "layer": "L1",
+      "title": "Built in, all options on",
+      "runs": "in-process",
+      "compared": true,
+      "rank": 3,
+      "capability": {
+        "passed": 81,
+        "scored": 108
+      },
+      "conformance": {
+        "passed": 27,
+        "scored": 70
+      },
+      "percent": 75,
+      "lost_on": "capability",
+      "lacks": [
+        "span.kind",
+        "call.finish_reasons",
+        "error.type",
+        "metric.operation_duration"
+      ],
+      "page": "subjects/spring-ai-java/L1.html"
+    },
+    {
+      "layer": "L3-auto",
+      "title": "OpenTelemetry zero-code bundle",
+      "runs": "in-process",
+      "compared": true,
+      "rank": 4,
+      "capability": {
+        "passed": 81,
+        "scored": 108
+      },
+      "conformance": {
+        "passed": 27,
+        "scored": 70
+      },
+      "percent": 75,
+      "lost_on": "capability",
+      "lacks": [
+        "span.kind",
+        "call.finish_reasons",
+        "error.type",
+        "metric.operation_duration"
+      ],
+      "page": "subjects/spring-ai-java/L3-auto.html"
+    }
+  ],
+  "links": {
+    "page": "subjects/spring-ai-java/",
+    "layers": "subjects/spring-ai-java/layers.html",
+    "evidence_base": "https://github.com/bronto-community/canitrace/releases/download"
+  }
+}

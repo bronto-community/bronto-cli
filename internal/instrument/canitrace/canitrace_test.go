@@ -129,8 +129,9 @@ func TestEmptyCatalogs(t *testing.T) {
 	}
 }
 
-// The repository ships no canitrace data: the embedded snapshot is only
-// its README until canitrace is published.
+// The embedded snapshot (make canitrace-snapshot) must be usable: every
+// subject its index names loads and resolves. A snapshot holding only its
+// README is empty, and that is fine too.
 func TestEmbeddedSnapshot(t *testing.T) {
 	c, err := Embedded()
 	if err != nil {

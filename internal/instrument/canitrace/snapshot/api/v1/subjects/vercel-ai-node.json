@@ -1,0 +1,701 @@
+{
+  "schema": "canitrace.recipe/1",
+  "subject": {
+    "id": "vercel-ai-node",
+    "title": "Vercel AI SDK on Node.js",
+    "family": {
+      "id": "vercel-ai",
+      "title": "Vercel AI SDK",
+      "kind": "framework"
+    },
+    "language": "javascript",
+    "runtime": {
+      "name": "node",
+      "version": "26.14.0"
+    },
+    "package": {
+      "ecosystem": "npm",
+      "name": "ai",
+      "version": "7.1.4"
+    },
+    "api": "openai.chat_completions",
+    "lookup": {
+      "names": [
+        "ai"
+      ],
+      "range": ">=7.1.4 <8.0.0",
+      "basis": "same-major",
+      "hint": null
+    }
+  },
+  "rubric": {
+    "version": "2",
+    "semconv": "genai-0.1.0"
+  },
+  "scenarios": [
+    "agent.loop/1",
+    "chat.basic/1",
+    "chat.cached/1",
+    "chat.error/1",
+    "tool.call/1"
+  ],
+  "measured": {
+    "from": "2026-12-18",
+    "to": "2026-12-18"
+  },
+  "stale_after": "2027-03-18",
+  "score": {
+    "axis": "capability",
+    "out_of_box": {
+      "layer": "L0",
+      "capability": {
+        "passed": 0,
+        "scored": 98
+      },
+      "conformance": {
+        "passed": 0,
+        "scored": 70
+      },
+      "percent": 0
+    },
+    "recommended": {
+      "layer": "L2",
+      "capability": {
+        "passed": 99,
+        "scored": 108
+      },
+      "conformance": {
+        "passed": 61,
+        "scored": 70
+      },
+      "percent": 92
+    },
+    "gain": 92,
+    "in_process": null
+  },
+  "verdict": {
+    "layer": "L2",
+    "decided_by": "capability",
+    "runner_up": "OBI",
+    "not_compared": []
+  },
+  "recipes": [
+    {
+      "role": "recommended",
+      "layer": "L2",
+      "title": "Vendor instrumentation",
+      "runs": "in-process",
+      "standing": {
+        "layer": "L2",
+        "capability": {
+          "passed": 99,
+          "scored": 108
+        },
+        "conformance": {
+          "passed": 61,
+          "scored": 70
+        },
+        "percent": 92
+      },
+      "measured": {
+        "from": "2026-12-18",
+        "to": "2026-12-18"
+      },
+      "install": {
+        "ecosystem": "npm",
+        "requires": {
+          "ecosystem": "npm",
+          "name": "ai",
+          "version": "7.1.4"
+        },
+        "packages": [
+          {
+            "name": "@opentelemetry/api",
+            "version": "1.10.0",
+            "role": "pipeline",
+            "pre_release": false
+          },
+          {
+            "name": "@opentelemetry/exporter-logs-otlp-proto",
+            "version": "0.302.0",
+            "role": "pipeline",
+            "pre_release": false
+          },
+          {
+            "name": "@opentelemetry/exporter-metrics-otlp-proto",
+            "version": "0.302.0",
+            "role": "pipeline",
+            "pre_release": false
+          },
+          {
+            "name": "@opentelemetry/exporter-trace-otlp-proto",
+            "version": "0.302.0",
+            "role": "pipeline",
+            "pre_release": false
+          },
+          {
+            "name": "@opentelemetry/sdk-logs",
+            "version": "3.1.2",
+            "role": "pipeline",
+            "pre_release": false
+          },
+          {
+            "name": "@opentelemetry/sdk-metrics",
+            "version": "3.1.2",
+            "role": "pipeline",
+            "pre_release": false
+          },
+          {
+            "name": "@opentelemetry/sdk-node",
+            "version": "0.302.0",
+            "role": "pipeline",
+            "pre_release": false
+          },
+          {
+            "name": "@ai-sdk/otel",
+            "version": "1.0.195",
+            "role": "layer",
+            "pre_release": false
+          },
+          {
+            "name": "@ai-sdk/openai",
+            "version": "4.0.133",
+            "role": "app",
+            "pre_release": false
+          }
+        ],
+        "command": "npm install --save-exact @opentelemetry/api@1.10.0 @opentelemetry/exporter-logs-otlp-proto@0.302.0 @opentelemetry/exporter-metrics-otlp-proto@0.302.0 @opentelemetry/exporter-trace-otlp-proto@0.302.0 @opentelemetry/sdk-logs@3.1.2 @opentelemetry/sdk-metrics@3.1.2 @opentelemetry/sdk-node@0.302.0 @ai-sdk/otel@1.0.195",
+        "lock": {
+          "format": "npm-package-lock",
+          "path": "subjects/vercel-ai-node/L2/package-lock.json",
+          "sha256": "d7040157b182c50980dfbd8b8dd4819043bda5afe1b5890d1f1657b317e78e5f"
+        }
+      },
+      "env": [
+        {
+          "name": "OTEL_SERVICE_NAME",
+          "value": null,
+          "origin": "wiring",
+          "substitute": true,
+          "note": "Your service's name."
+        },
+        {
+          "name": "OTEL_EXPORTER_OTLP_ENDPOINT",
+          "value": null,
+          "origin": "wiring",
+          "substitute": true,
+          "note": "Where your collector or backend receives OTLP/HTTP."
+        }
+      ],
+      "bootstrap": {
+        "needed": true,
+        "file": "telemetry.mjs",
+        "place": "Next to your entry point. The start command loads it.",
+        "language": "javascript",
+        "content": "// OpenTelemetry for this application, and the AI SDK's OpenTelemetry integration: traces,\n// metrics and logs, exported over OTLP/HTTP.\n//\n// Load it before your application: node --import ./telemetry.mjs <your entry point>. The exporters\n// read where to send from OTEL_EXPORTER_OTLP_ENDPOINT, and the service name comes from\n// OTEL_SERVICE_NAME.\n\nimport { OpenTelemetry } from \"@ai-sdk/otel\";\nimport { OTLPLogExporter } from \"@opentelemetry/exporter-logs-otlp-proto\";\nimport { OTLPMetricExporter } from \"@opentelemetry/exporter-metrics-otlp-proto\";\nimport { OTLPTraceExporter } from \"@opentelemetry/exporter-trace-otlp-proto\";\nimport { BatchLogRecordProcessor } from \"@opentelemetry/sdk-logs\";\nimport { PeriodicExportingMetricReader } from \"@opentelemetry/sdk-metrics\";\nimport { NodeSDK } from \"@opentelemetry/sdk-node\";\nimport { registerTelemetry } from \"ai\";\n\nconst sdk = new NodeSDK({\n  traceExporter: new OTLPTraceExporter(),\n  metricReaders: [new PeriodicExportingMetricReader({ exporter: new OTLPMetricExporter() })],\n  logRecordProcessors: [new BatchLogRecordProcessor({ exporter: new OTLPLogExporter() })],\n});\nsdk.start();\n\nregisterTelemetry(new OpenTelemetry());\n\n// A short-lived program would end before the exporters' timers fire and lose what it recorded:\n// export it when the event loop empties, or on SIGTERM or SIGINT, waiting at most 5 seconds.\nlet stopping;\nfunction shutdown() {\n  stopping ??= new Promise((resolve) => {\n    const timer = setTimeout(resolve, 5000);\n    sdk\n      .shutdown()\n      .catch(() => {})\n      .finally(() => {\n        clearTimeout(timer);\n        resolve();\n      });\n  });\n  return stopping;\n}\nprocess.once(\"beforeExit\", shutdown);\nfor (const [signal, code] of [[\"SIGTERM\", 143], [\"SIGINT\", 130]]) {\n  process.once(signal, () => shutdown().then(() => process.exit(code)));\n}\n",
+        "source": {
+          "path": "subjects/vercel-ai-node/L2/telemetry.mjs",
+          "sha256": "fb06ec58ed8cf3788bcf2927e3d2485f78277159b43f431ee38536384c14c4a0"
+        }
+      },
+      "start": {
+        "kind": "command",
+        "command": "node --import ./telemetry.mjs {entrypoint}",
+        "replaces": "node {entrypoint}"
+      },
+      "expect": {
+        "summary": "33 of 38 checks pass in every scenario: spans (call span is a client span · call span name · failed call has error status); call attributes (operation name · provider name · requested model · response id · model that answered); token usage (input tokens read from cache · input tokens, cached tokens included · output tokens); metrics (call duration metric); agent span (exactly one root agent span · agent input tokens, over all calls · agent name · agent operation name · agent output tokens, over all calls · agent span is an internal span · calls and tools run under one agent span); tool spans (tool call id from the model · one tool span per tool call · tool name · tool operation name · tool span is an internal span · tool span name · tool type); duplicates (exactly one call span per model call · each span exported once · at most one HTTP client span per request · metrics recorded once per operation · at most one traceparent header per request); service (service name is the configured one); instrumentation scope (call span has a named instrumentation scope). 5 checks have gaps.",
+        "get": [
+          {
+            "check": "span.kind",
+            "title": "Call span is a client span",
+            "area": "span"
+          },
+          {
+            "check": "span.name",
+            "title": "Call span name",
+            "area": "span"
+          },
+          {
+            "check": "span.status_error",
+            "title": "Failed call has error status",
+            "area": "span"
+          },
+          {
+            "check": "call.operation",
+            "title": "Operation name",
+            "area": "call"
+          },
+          {
+            "check": "call.provider",
+            "title": "Provider name",
+            "area": "call"
+          },
+          {
+            "check": "call.request_model",
+            "title": "Requested model",
+            "area": "call"
+          },
+          {
+            "check": "call.response_id",
+            "title": "Response id",
+            "area": "call"
+          },
+          {
+            "check": "call.response_model",
+            "title": "Model that answered",
+            "area": "call"
+          },
+          {
+            "check": "usage.cache_read_input_tokens",
+            "title": "Input tokens read from cache",
+            "area": "usage"
+          },
+          {
+            "check": "usage.input_tokens",
+            "title": "Input tokens, cached tokens included",
+            "area": "usage"
+          },
+          {
+            "check": "usage.output_tokens",
+            "title": "Output tokens",
+            "area": "usage"
+          },
+          {
+            "check": "metric.operation_duration",
+            "title": "Call duration metric",
+            "area": "metric"
+          },
+          {
+            "check": "agent.count",
+            "title": "Exactly one root agent span",
+            "area": "agent"
+          },
+          {
+            "check": "agent.input_tokens",
+            "title": "Agent input tokens, over all calls",
+            "area": "agent"
+          },
+          {
+            "check": "agent.name",
+            "title": "Agent name",
+            "area": "agent"
+          },
+          {
+            "check": "agent.operation",
+            "title": "Agent operation name",
+            "area": "agent"
+          },
+          {
+            "check": "agent.output_tokens",
+            "title": "Agent output tokens, over all calls",
+            "area": "agent"
+          },
+          {
+            "check": "agent.span_kind",
+            "title": "Agent span is an internal span",
+            "area": "agent"
+          },
+          {
+            "check": "agent.tree",
+            "title": "Calls and tools run under one agent span",
+            "area": "agent"
+          },
+          {
+            "check": "tool.call_id",
+            "title": "Tool call id from the model",
+            "area": "tool"
+          },
+          {
+            "check": "tool.count",
+            "title": "One tool span per tool call",
+            "area": "tool"
+          },
+          {
+            "check": "tool.name",
+            "title": "Tool name",
+            "area": "tool"
+          },
+          {
+            "check": "tool.operation",
+            "title": "Tool operation name",
+            "area": "tool"
+          },
+          {
+            "check": "tool.span_kind",
+            "title": "Tool span is an internal span",
+            "area": "tool"
+          },
+          {
+            "check": "tool.span_name",
+            "title": "Tool span name",
+            "area": "tool"
+          },
+          {
+            "check": "tool.type",
+            "title": "Tool type",
+            "area": "tool"
+          },
+          {
+            "check": "dup.call_span",
+            "title": "Exactly one call span per model call",
+            "area": "dup"
+          },
+          {
+            "check": "dup.export",
+            "title": "Each span exported once",
+            "area": "dup"
+          },
+          {
+            "check": "dup.http_span",
+            "title": "At most one HTTP client span per request",
+            "area": "dup"
+          },
+          {
+            "check": "dup.metric",
+            "title": "Metrics recorded once per operation",
+            "area": "dup"
+          },
+          {
+            "check": "dup.propagation",
+            "title": "At most one traceparent header per request",
+            "area": "dup"
+          },
+          {
+            "check": "resource.service_name",
+            "title": "Service name is the configured one",
+            "area": "resource"
+          },
+          {
+            "check": "scope.name",
+            "title": "Call span has a named instrumentation scope",
+            "area": "scope"
+          }
+        ],
+        "gaps": [
+          {
+            "check": "call.finish_reasons",
+            "title": "Finish reasons",
+            "area": "call",
+            "outcome": "fail",
+            "scenarios": [
+              "agent.loop/1",
+              "tool.call/1"
+            ],
+            "observed": "turn 1: gen_ai.response.finish_reasons=[\"tool-calls\"], expected [\"tool_calls\"]"
+          },
+          {
+            "check": "error.type",
+            "title": "Error type on a failed call",
+            "area": "error",
+            "outcome": "missing",
+            "scenarios": [
+              "chat.error/1"
+            ],
+            "observed": null
+          },
+          {
+            "check": "metric.token_usage",
+            "title": "Token usage metric",
+            "area": "metric",
+            "outcome": "missing",
+            "scenarios": [
+              "agent.loop/1",
+              "chat.basic/1",
+              "chat.cached/1",
+              "tool.call/1"
+            ],
+            "observed": null
+          },
+          {
+            "check": "metric.tool_duration",
+            "title": "Tool duration metric",
+            "area": "metric",
+            "outcome": "missing",
+            "scenarios": [
+              "agent.loop/1"
+            ],
+            "observed": null
+          },
+          {
+            "check": "agent.span_name",
+            "title": "Agent span name",
+            "area": "agent",
+            "outcome": "fail",
+            "scenarios": [
+              "agent.loop/1"
+            ],
+            "observed": "\"invoke_agent mock-chat\", expected \"invoke_agent weather_agent\""
+          }
+        ],
+        "content": {
+          "captured": true,
+          "setting": "telemetry: { recordInputs: true, recordOutputs: true }",
+          "off": "telemetry: { recordInputs: false, recordOutputs: false }",
+          "off_env": null,
+          "scored": false,
+          "off_loses": null
+        }
+      },
+      "caveats": [],
+      "evidence": [
+        {
+          "scenario": "agent.loop/1",
+          "result_sha256": "5c974f605a31014472839c711b6d70e17dc267b97c5f55f40662c261ebd73d3b",
+          "bundles": [
+            {
+              "digest": "b5e155fcdccc25efde104101205ee678dcd1eee9c8ffc0397bb657f60b2a49a8",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "e4a246a3c47fcb88588feeb5c7e5940379892db14e2a7b6d71469a34a8e0711f",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "19475d802e8a259d267a4757eda6b4d62573462dc804b1f3438fd2d2c7db0311",
+              "release": "evidence-2026-12-18"
+            }
+          ]
+        },
+        {
+          "scenario": "chat.basic/1",
+          "result_sha256": "533848ee0f68348459a2db4062a97a76c539327e92c1917c97b86aeef44cdf0f",
+          "bundles": [
+            {
+              "digest": "1f3c117ef681c2805f5dae5eebd162fba7cbe8bd894a4a6ffafb0d2d1c0eedad",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "78817e3bad4a9db056c0cd759384ab2cfa0ce408700cb62321cb066b4dc443d8",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "0f80e748780706ca887e2081048f4fe6ce0bd51f53defd29ef14703116911e14",
+              "release": "evidence-2026-12-18"
+            }
+          ]
+        },
+        {
+          "scenario": "chat.cached/1",
+          "result_sha256": "61bf3c64f1d4b56d223b9f94d2ea5765833d3ae4928886f17f76140bc73b7113",
+          "bundles": [
+            {
+              "digest": "651161c4d47be973bdc11d164bea23b41a08a6be6c56521d3c1820f0794cd61b",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "f67ce90188a10579ecbfdb8437964f7b95ecf4d453180be4f2242e42621ff0c6",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "0d48589a7dba53fe4c6a99d8fb941785d72a3b3176a0406a613f6f6369ef43c4",
+              "release": "evidence-2026-12-18"
+            }
+          ]
+        },
+        {
+          "scenario": "chat.error/1",
+          "result_sha256": "9ec2be6061e70a16c17b287ecbbc424cb1a4c14ba486a7ee16bc90f171f49d75",
+          "bundles": [
+            {
+              "digest": "0f5177b8b7575de5a95532e447c1e37c59fc334bc8617206210d86b4e8d10802",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "3c9ee167e52e45ac92ea21be8b347531d2c57f1064bcbd61b73c43e71b8a47c6",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "8caf375f09cd62b9f0af806f39e454565150d6305139394c2a0b62e299086335",
+              "release": "evidence-2026-12-18"
+            }
+          ]
+        },
+        {
+          "scenario": "tool.call/1",
+          "result_sha256": "cc40ac3819ae7072b26db02cc3f82c3779fc71028b06a8b36fbc456566f445af",
+          "bundles": [
+            {
+              "digest": "84e57dbf4dc0fc48c768f12c73ceb0a8affbc3716327613d328b91501e3d0a5e",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "2f6f68d4965b0b75d4b04f1174e0ee0101b1a842039759d8f0d533804b362925",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "6637a63fdbc19b99747ab0d0378996911c3b0725f9b8395cb2f5a4adbc061201",
+              "release": "evidence-2026-12-18"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "layers": [
+    {
+      "layer": "L2",
+      "title": "Vendor instrumentation",
+      "runs": "in-process",
+      "compared": true,
+      "rank": 1,
+      "capability": {
+        "passed": 99,
+        "scored": 108
+      },
+      "conformance": {
+        "passed": 61,
+        "scored": 70
+      },
+      "percent": 92,
+      "lost_on": null,
+      "lacks": [],
+      "page": "subjects/vercel-ai-node/L2.html"
+    },
+    {
+      "layer": "OBI",
+      "title": "eBPF instrumentation (OBI)",
+      "runs": "sidecar",
+      "compared": true,
+      "rank": 2,
+      "capability": {
+        "passed": 87,
+        "scored": 108
+      },
+      "conformance": {
+        "passed": 57,
+        "scored": 70
+      },
+      "percent": 81,
+      "lost_on": "capability",
+      "lacks": [
+        "agent.count",
+        "agent.input_tokens",
+        "agent.name",
+        "agent.operation",
+        "agent.output_tokens",
+        "agent.span_kind",
+        "agent.tree",
+        "tool.call_id",
+        "tool.count",
+        "tool.name",
+        "tool.operation",
+        "tool.span_kind",
+        "tool.span_name",
+        "tool.type",
+        "scope.name"
+      ],
+      "page": "subjects/vercel-ai-node/OBI.html"
+    },
+    {
+      "layer": "L3-auto",
+      "title": "OpenTelemetry zero-code bundle",
+      "runs": "in-process",
+      "compared": true,
+      "rank": 3,
+      "capability": {
+        "passed": 15,
+        "scored": 108
+      },
+      "conformance": {
+        "passed": 0,
+        "scored": 70
+      },
+      "percent": 14,
+      "lost_on": "capability",
+      "lacks": [
+        "span.kind",
+        "span.name",
+        "span.status_error",
+        "call.finish_reasons",
+        "call.operation",
+        "call.provider",
+        "call.request_model",
+        "call.response_id",
+        "call.response_model",
+        "usage.cache_read_input_tokens",
+        "usage.input_tokens",
+        "usage.output_tokens",
+        "metric.operation_duration",
+        "agent.count",
+        "agent.input_tokens",
+        "agent.name",
+        "agent.operation",
+        "agent.output_tokens",
+        "agent.span_kind",
+        "agent.tree",
+        "tool.call_id",
+        "tool.count",
+        "tool.name",
+        "tool.operation",
+        "tool.span_kind",
+        "tool.span_name",
+        "tool.type",
+        "dup.call_span",
+        "dup.metric",
+        "resource.service_name",
+        "scope.name"
+      ],
+      "page": "subjects/vercel-ai-node/L3-auto.html"
+    },
+    {
+      "layer": "L0",
+      "title": "Built in",
+      "runs": "in-process",
+      "compared": true,
+      "rank": 4,
+      "capability": {
+        "passed": 0,
+        "scored": 98
+      },
+      "conformance": {
+        "passed": 0,
+        "scored": 70
+      },
+      "percent": 0,
+      "lost_on": "capability",
+      "lacks": [
+        "span.kind",
+        "span.name",
+        "span.status_error",
+        "call.finish_reasons",
+        "call.operation",
+        "call.provider",
+        "call.request_model",
+        "call.response_id",
+        "call.response_model",
+        "usage.cache_read_input_tokens",
+        "usage.input_tokens",
+        "usage.output_tokens",
+        "metric.operation_duration",
+        "agent.count",
+        "agent.input_tokens",
+        "agent.name",
+        "agent.operation",
+        "agent.output_tokens",
+        "agent.span_kind",
+        "agent.tree",
+        "tool.call_id",
+        "tool.count",
+        "tool.name",
+        "tool.operation",
+        "tool.span_kind",
+        "tool.span_name",
+        "tool.type",
+        "dup.call_span",
+        "dup.export",
+        "dup.http_span",
+        "dup.metric",
+        "dup.propagation",
+        "resource.service_name",
+        "scope.name"
+      ],
+      "page": "subjects/vercel-ai-node/L0.html"
+    }
+  ],
+  "links": {
+    "page": "subjects/vercel-ai-node/",
+    "layers": "subjects/vercel-ai-node/layers.html",
+    "evidence_base": "https://github.com/bronto-community/canitrace/releases/download"
+  }
+}

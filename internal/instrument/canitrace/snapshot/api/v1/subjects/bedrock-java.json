@@ -1,0 +1,546 @@
+{
+  "schema": "canitrace.recipe/1",
+  "subject": {
+    "id": "bedrock-java",
+    "title": "Amazon Bedrock via the AWS SDK for Java 2.x",
+    "family": {
+      "id": "amazon-bedrock",
+      "title": "Amazon Bedrock",
+      "kind": "sdk"
+    },
+    "language": "java",
+    "runtime": {
+      "name": "java",
+      "version": "25.0.5.1_2"
+    },
+    "package": {
+      "ecosystem": "maven",
+      "name": "software.amazon.awssdk:bedrockruntime",
+      "version": "2.60.4"
+    },
+    "api": "aws.bedrock.converse",
+    "lookup": {
+      "names": [
+        "software.amazon.awssdk:bedrockruntime"
+      ],
+      "range": "[2.60.4,3)",
+      "basis": "same-major",
+      "hint": null
+    }
+  },
+  "rubric": {
+    "version": "2",
+    "semconv": "genai-0.1.0"
+  },
+  "scenarios": [
+    "chat.basic/1",
+    "chat.cached/1",
+    "chat.error/1",
+    "tool.call/1"
+  ],
+  "measured": {
+    "from": "2026-12-18",
+    "to": "2026-12-18"
+  },
+  "stale_after": "2027-03-18",
+  "score": {
+    "axis": "capability",
+    "out_of_box": {
+      "layer": "L0",
+      "capability": {
+        "passed": 0,
+        "scored": 59
+      },
+      "conformance": {
+        "passed": 0,
+        "scored": 39
+      },
+      "percent": 0
+    },
+    "recommended": {
+      "layer": "L3",
+      "capability": {
+        "passed": 63,
+        "scored": 67
+      },
+      "conformance": {
+        "passed": 35,
+        "scored": 39
+      },
+      "percent": 94
+    },
+    "gain": 94,
+    "in_process": null
+  },
+  "verdict": {
+    "layer": "L3",
+    "decided_by": "preference",
+    "runner_up": "L3-auto",
+    "not_compared": []
+  },
+  "recipes": [
+    {
+      "role": "recommended",
+      "layer": "L3",
+      "title": "OpenTelemetry instrumentation",
+      "runs": "in-process",
+      "standing": {
+        "layer": "L3",
+        "capability": {
+          "passed": 63,
+          "scored": 67
+        },
+        "conformance": {
+          "passed": 35,
+          "scored": 39
+        },
+        "percent": 94
+      },
+      "measured": {
+        "from": "2026-12-18",
+        "to": "2026-12-18"
+      },
+      "install": {
+        "ecosystem": "maven",
+        "requires": {
+          "ecosystem": "maven",
+          "name": "software.amazon.awssdk:bedrockruntime",
+          "version": "2.60.4"
+        },
+        "packages": [
+          {
+            "name": "io.opentelemetry:opentelemetry-exporter-otlp",
+            "version": "1.68.0",
+            "role": "pipeline",
+            "pre_release": false
+          },
+          {
+            "name": "io.opentelemetry:opentelemetry-sdk-extension-autoconfigure",
+            "version": "1.68.0",
+            "role": "pipeline",
+            "pre_release": false
+          },
+          {
+            "name": "io.opentelemetry.contrib:opentelemetry-aws-xray-propagator",
+            "version": "1.62.1-alpha",
+            "role": "layer",
+            "pre_release": true,
+            "transitive": true
+          },
+          {
+            "name": "io.opentelemetry.instrumentation:opentelemetry-aws-sdk-2.2",
+            "version": "2.34.0-alpha",
+            "role": "layer",
+            "pre_release": true,
+            "transitive": true
+          },
+          {
+            "name": "io.opentelemetry.instrumentation:opentelemetry-aws-sdk-2.2-autoconfigure",
+            "version": "2.34.0-alpha",
+            "role": "layer",
+            "pre_release": true
+          },
+          {
+            "name": "io.opentelemetry.instrumentation:opentelemetry-instrumentation-api",
+            "version": "2.34.0",
+            "role": "layer",
+            "pre_release": false,
+            "transitive": true
+          },
+          {
+            "name": "io.opentelemetry.instrumentation:opentelemetry-instrumentation-api-incubator",
+            "version": "2.34.0-alpha",
+            "role": "layer",
+            "pre_release": true,
+            "transitive": true
+          },
+          {
+            "name": "io.opentelemetry.semconv:opentelemetry-semconv",
+            "version": "1.45.0",
+            "role": "layer",
+            "pre_release": false,
+            "transitive": true
+          },
+          {
+            "name": "io.opentelemetry:opentelemetry-api-incubator",
+            "version": "1.68.0-alpha",
+            "role": "layer",
+            "pre_release": true,
+            "transitive": true
+          }
+        ],
+        "command": "implementation(\"io.opentelemetry:opentelemetry-exporter-otlp:1.68.0\")\nimplementation(\"io.opentelemetry:opentelemetry-sdk-extension-autoconfigure:1.68.0\")\nimplementation(\"io.opentelemetry.contrib:opentelemetry-aws-xray-propagator:1.62.1-alpha\")\nimplementation(\"io.opentelemetry.instrumentation:opentelemetry-aws-sdk-2.2:2.34.0-alpha\")\nimplementation(\"io.opentelemetry.instrumentation:opentelemetry-aws-sdk-2.2-autoconfigure:2.34.0-alpha\")\nimplementation(\"io.opentelemetry.instrumentation:opentelemetry-instrumentation-api:2.34.0\")\nimplementation(\"io.opentelemetry.instrumentation:opentelemetry-instrumentation-api-incubator:2.34.0-alpha\")\nimplementation(\"io.opentelemetry.semconv:opentelemetry-semconv:1.45.0\")\nimplementation(\"io.opentelemetry:opentelemetry-api-incubator:1.68.0-alpha\")",
+        "lock": {
+          "format": "gradle-lockfile",
+          "path": "subjects/bedrock-java/L3/gradle.lockfile",
+          "sha256": "e822183117c7fe54b66fc40849286fad3cd5664a63094e4c3b0bd251066a11b6"
+        }
+      },
+      "env": [
+        {
+          "name": "OTEL_SERVICE_NAME",
+          "value": null,
+          "origin": "wiring",
+          "substitute": true,
+          "note": "Your service's name."
+        },
+        {
+          "name": "OTEL_EXPORTER_OTLP_ENDPOINT",
+          "value": null,
+          "origin": "wiring",
+          "substitute": true,
+          "note": "Where your collector or backend receives OTLP/HTTP."
+        }
+      ],
+      "bootstrap": {
+        "needed": true,
+        "file": "Telemetry.java",
+        "place": "With your application's sources, in the package telemetry. Load it first in your main method, before anything else: Class.forName(\"telemetry.Telemetry\")",
+        "language": "java",
+        "content": "package telemetry;\n\nimport io.opentelemetry.sdk.OpenTelemetrySdk;\nimport io.opentelemetry.sdk.autoconfigure.AutoConfiguredOpenTelemetrySdk;\nimport java.util.Map;\n\n/**\n * OpenTelemetry for this application: traces, metrics and logs, exported over OTLP/HTTP.\n *\n * <p>Load it first in your main method, before anything else: {@code\n * Class.forName(\"telemetry.Telemetry\")}. The OpenTelemetry SDK's autoconfigure module reads its\n * settings from the OTEL_* environment variables: OTEL_EXPORTER_OTLP_ENDPOINT says where to send,\n * OTEL_SERVICE_NAME names the service. The protocol defaults to http/protobuf here (the module's\n * own default is grpc); OTEL_EXPORTER_OTLP_PROTOCOL overrides it. The SDK becomes the global\n * OpenTelemetry, which instrumentation libraries use, and flushes when the application exits.\n */\npublic final class Telemetry {\n\n    public static final OpenTelemetrySdk SDK =\n            AutoConfiguredOpenTelemetrySdk.builder()\n                    .addPropertiesSupplier(() -> Map.of(\"otel.exporter.otlp.protocol\", \"http/protobuf\"))\n                    .setResultAsGlobal()\n                    .build()\n                    .getOpenTelemetrySdk();\n\n    private Telemetry() {}\n}\n",
+        "source": {
+          "path": "subjects/_shared/java/Telemetry.java",
+          "sha256": "608b2d78464f2d60725bd2b06e161c8e9b995b1b2d896edc9598ecf78450e0a6"
+        }
+      },
+      "start": {
+        "kind": "command",
+        "command": "java -jar {entrypoint}",
+        "replaces": "java -jar {entrypoint}"
+      },
+      "expect": {
+        "summary": "16 of 20 checks pass in every scenario: spans (call span is a client span · call span name · failed call has error status); call attributes (finish reasons · operation name · provider name · requested model); token usage (output tokens); metrics (call duration metric); duplicates (exactly one call span per model call · each span exported once · at most one HTTP client span per request · metrics recorded once per operation · at most one traceparent header per request); service (service name is the configured one); instrumentation scope (call span has a named instrumentation scope). 4 checks have gaps.",
+        "get": [
+          {
+            "check": "span.kind",
+            "title": "Call span is a client span",
+            "area": "span"
+          },
+          {
+            "check": "span.name",
+            "title": "Call span name",
+            "area": "span"
+          },
+          {
+            "check": "span.status_error",
+            "title": "Failed call has error status",
+            "area": "span"
+          },
+          {
+            "check": "call.finish_reasons",
+            "title": "Finish reasons",
+            "area": "call"
+          },
+          {
+            "check": "call.operation",
+            "title": "Operation name",
+            "area": "call"
+          },
+          {
+            "check": "call.provider",
+            "title": "Provider name",
+            "area": "call"
+          },
+          {
+            "check": "call.request_model",
+            "title": "Requested model",
+            "area": "call"
+          },
+          {
+            "check": "usage.output_tokens",
+            "title": "Output tokens",
+            "area": "usage"
+          },
+          {
+            "check": "metric.operation_duration",
+            "title": "Call duration metric",
+            "area": "metric"
+          },
+          {
+            "check": "dup.call_span",
+            "title": "Exactly one call span per model call",
+            "area": "dup"
+          },
+          {
+            "check": "dup.export",
+            "title": "Each span exported once",
+            "area": "dup"
+          },
+          {
+            "check": "dup.http_span",
+            "title": "At most one HTTP client span per request",
+            "area": "dup"
+          },
+          {
+            "check": "dup.metric",
+            "title": "Metrics recorded once per operation",
+            "area": "dup"
+          },
+          {
+            "check": "dup.propagation",
+            "title": "At most one traceparent header per request",
+            "area": "dup"
+          },
+          {
+            "check": "resource.service_name",
+            "title": "Service name is the configured one",
+            "area": "resource"
+          },
+          {
+            "check": "scope.name",
+            "title": "Call span has a named instrumentation scope",
+            "area": "scope"
+          }
+        ],
+        "gaps": [
+          {
+            "check": "usage.cache_read_input_tokens",
+            "title": "Input tokens read from cache",
+            "area": "usage",
+            "outcome": "missing",
+            "scenarios": [
+              "chat.cached/1"
+            ],
+            "observed": null
+          },
+          {
+            "check": "usage.input_tokens",
+            "title": "Input tokens, cached tokens included",
+            "area": "usage",
+            "outcome": "fail",
+            "scenarios": [
+              "chat.cached/1"
+            ],
+            "observed": "gen_ai.usage.input_tokens=30, expected 1310"
+          },
+          {
+            "check": "error.type",
+            "title": "Error type on a failed call",
+            "area": "error",
+            "outcome": "missing",
+            "scenarios": [
+              "chat.error/1"
+            ],
+            "observed": null
+          },
+          {
+            "check": "metric.token_usage",
+            "title": "Token usage metric",
+            "area": "metric",
+            "outcome": "fail",
+            "scenarios": [
+              "chat.cached/1"
+            ],
+            "observed": "gen_ai.client.token.usage: gen_ai.token.type=input sum 30, expected 1310"
+          }
+        ],
+        "content": {
+          "captured": null,
+          "setting": null,
+          "off": null,
+          "off_env": null,
+          "scored": false,
+          "off_loses": null
+        }
+      },
+      "caveats": [
+        {
+          "kind": "pre-release",
+          "text": "Pre-release packages: io.opentelemetry.instrumentation:opentelemetry-aws-sdk-2.2-autoconfigure 2.34.0-alpha. Expect changes between releases."
+        }
+      ],
+      "evidence": [
+        {
+          "scenario": "chat.basic/1",
+          "result_sha256": "2ff87b14ecbe8a39b69a5ad485f74a35d6fa95886e919ff38570a97d80bcac79",
+          "bundles": [
+            {
+              "digest": "1d6118e15d9488bfb0a0ea25a58acddf545fc2916198d1eb8cfa8527b1f938cc",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "1c564e292b3f0f5e21b067e50ef3108e17ef4de214f390685c40cbeec8dbfc39",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "2e8672fb34b5fe371814030a7a872083daf978a2ffee6c01023ea49488445e22",
+              "release": "evidence-2026-12-18"
+            }
+          ]
+        },
+        {
+          "scenario": "chat.cached/1",
+          "result_sha256": "3d0b2a3390dd0c100da1e748c8b258167c0e6ba8d2fc2d42b16d5ad2e8103226",
+          "bundles": [
+            {
+              "digest": "cf2f919025f7b5c567667e5f0f1476044eede22e06c790f0c83da2becc40537f",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "2a6e7531c6dd6393b02264295acc3145cdf44e3028be62187019b62f498314dc",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "5ec070ea7f2b74e2ca797fb4ebb4b223e820bae8e33ee0a34920c2e483da12f5",
+              "release": "evidence-2026-12-18"
+            }
+          ]
+        },
+        {
+          "scenario": "chat.error/1",
+          "result_sha256": "397f9a44a4a61e9aa245538d9feb5f39dc24f24bea853006d5510fefab50834d",
+          "bundles": [
+            {
+              "digest": "e48c204c3974dfea41cc18ec3af1c44f630f959506e21f997673c1438063b460",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "959829ae61ea5b1d63c9ec52767c32abf7103ffab2cb21df1582a491872e611b",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "37a1ee379a57fc1aae3a2e4472110643a25f5508372eea7e1cd925c84c7c4502",
+              "release": "evidence-2026-12-18"
+            }
+          ]
+        },
+        {
+          "scenario": "tool.call/1",
+          "result_sha256": "df82bd789644442e1beddf350ca6d8814e7a761a164b7ec0caeff254c439f15b",
+          "bundles": [
+            {
+              "digest": "1e630472c17a71c0e2bd2b5fd34b766d6c236ad28ae4e32855071e09767c0df1",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "6ccd842aebdfbc404ec2129a77802772b22c721c791f0659057c9597c6187569",
+              "release": "evidence-2026-12-18"
+            },
+            {
+              "digest": "16cc4846ea02521c2e2fbc299172c46c3d67af34b9cd47013a706d46372ef398",
+              "release": "evidence-2026-12-18"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "layers": [
+    {
+      "layer": "L3",
+      "title": "OpenTelemetry instrumentation",
+      "runs": "in-process",
+      "compared": true,
+      "rank": 1,
+      "capability": {
+        "passed": 63,
+        "scored": 67
+      },
+      "conformance": {
+        "passed": 35,
+        "scored": 39
+      },
+      "percent": 94,
+      "lost_on": null,
+      "lacks": [],
+      "page": "subjects/bedrock-java/L3.html"
+    },
+    {
+      "layer": "L3-auto",
+      "title": "OpenTelemetry zero-code bundle",
+      "runs": "in-process",
+      "compared": true,
+      "rank": 2,
+      "capability": {
+        "passed": 63,
+        "scored": 67
+      },
+      "conformance": {
+        "passed": 35,
+        "scored": 39
+      },
+      "percent": 94,
+      "lost_on": "preference",
+      "lacks": [],
+      "page": "subjects/bedrock-java/L3-auto.html"
+    },
+    {
+      "layer": "OBI",
+      "title": "eBPF instrumentation (OBI)",
+      "runs": "sidecar",
+      "compared": true,
+      "rank": 3,
+      "capability": {
+        "passed": 12,
+        "scored": 67
+      },
+      "conformance": {
+        "passed": 0,
+        "scored": 39
+      },
+      "percent": 18,
+      "lost_on": "capability",
+      "lacks": [
+        "span.kind",
+        "span.name",
+        "span.status_error",
+        "call.finish_reasons",
+        "call.operation",
+        "call.provider",
+        "call.request_model",
+        "usage.input_tokens",
+        "usage.output_tokens",
+        "metric.operation_duration",
+        "metric.token_usage",
+        "dup.call_span",
+        "dup.metric",
+        "resource.service_name",
+        "scope.name"
+      ],
+      "page": "subjects/bedrock-java/OBI.html"
+    },
+    {
+      "layer": "L0",
+      "title": "Built in",
+      "runs": "in-process",
+      "compared": true,
+      "rank": 4,
+      "capability": {
+        "passed": 0,
+        "scored": 59
+      },
+      "conformance": {
+        "passed": 0,
+        "scored": 39
+      },
+      "percent": 0,
+      "lost_on": "capability",
+      "lacks": [
+        "span.kind",
+        "span.name",
+        "span.status_error",
+        "call.finish_reasons",
+        "call.operation",
+        "call.provider",
+        "call.request_model",
+        "usage.input_tokens",
+        "usage.output_tokens",
+        "metric.operation_duration",
+        "metric.token_usage",
+        "dup.call_span",
+        "dup.export",
+        "dup.http_span",
+        "dup.metric",
+        "dup.propagation",
+        "resource.service_name",
+        "scope.name"
+      ],
+      "page": "subjects/bedrock-java/L0.html"
+    }
+  ],
+  "links": {
+    "page": "subjects/bedrock-java/",
+    "layers": "subjects/bedrock-java/layers.html",
+    "evidence_base": "https://github.com/bronto-community/canitrace/releases/download"
+  }
+}

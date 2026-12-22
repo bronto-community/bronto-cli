@@ -1,4 +1,4 @@
-.PHONY: build test lint check-spec spec-baseline spec-update lint-workflows check-actions release-dry snapshot repro coverage coverage-baseline it it-local browser demo-traces vuln mutation race fuzz install
+.PHONY: build test lint canitrace-snapshot check-spec spec-baseline spec-update lint-workflows check-actions release-dry snapshot repro coverage coverage-baseline it it-local browser demo-traces vuln mutation race fuzz install
 
 build:
 	CGO_ENABLED=0 go build -o bronto ./cmd/bronto
@@ -21,6 +21,13 @@ test:
 # target.
 lint:
 	GOLANGCI_LINT_CACHE="$${GOLANGCI_LINT_CACHE:-$(CURDIR)/.local/golangci-lint-cache}" go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0 run
+
+# canitrace-snapshot fills internal/instrument/canitrace/snapshot/api/v1
+# from the canitrace data release pinned (tag and sha256) in
+# internal/instrument/canitrace/snapshot.pin. To update, change the pin and
+# run it again; see scripts/canitrace-snapshot.sh.
+canitrace-snapshot:
+	scripts/canitrace-snapshot.sh
 
 # check-spec verifies api/openapi.yaml against the digest recorded in
 # api/vendored.sha256 (--self-test first proves the gate can go red). This

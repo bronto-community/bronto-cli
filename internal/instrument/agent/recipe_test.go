@@ -172,9 +172,9 @@ func TestPromptRecipeUnresolved(t *testing.T) {
 }
 
 // Without canitrace data the prompt is the golden one, whether there is no
-// catalog or the repository's empty embedded snapshot.
-func TestPromptEmptySnapshotUnchanged(t *testing.T) {
-	empty, err := canitrace.Embedded()
+// catalog or one without an index.
+func TestPromptEmptyCatalogUnchanged(t *testing.T) {
+	empty, err := canitrace.Open(fstest.MapFS{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,7 +189,7 @@ func TestPromptEmptySnapshotUnchanged(t *testing.T) {
 			t.Fatal(err)
 		}
 		if with != without || strings.Contains(with, "## canitrace recipe") {
-			t.Errorf("%s: the empty snapshot changes the prompt", name)
+			t.Errorf("%s: an empty catalog changes the prompt", name)
 		}
 	}
 }

@@ -13,25 +13,28 @@ import (
 	"testing"
 )
 
-// schemaDirEnv overrides where canitrace's JSON schemas are read from. The
-// default is a sibling canitrace checkout on the maintainer's machine; CI
-// has neither, and the test skips.
+// schemaDirEnv points at a canitrace checkout's schemas
+// (src/canitrace/schemas, files named *.v1.json), to check the fixture
+// against schemas newer than the pinned snapshot. By default the test uses
+// the schemas in the embedded snapshot (api/v1/schemas, files named
+// *.json), and skips when the snapshot has none.
 const schemaDirEnv = "CANITRACE_SCHEMA_DIR"
 
-func schemaDir(t *testing.T) string {
+// schemaFiles returns the schema directory and the names of the recipe
+// and index schemas in it.
+func schemaFiles(t *testing.T) (dir, recipe, index string) {
 	t.Helper()
-	dir := os.Getenv(schemaDirEnv)
-	if dir == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			t.Skip("no home directory to find canitrace's schemas in")
+	if dir := os.Getenv(schemaDirEnv); dir != "" {
+		if _, err := os.Stat(filepath.Join(dir, "recipe.v1.json")); err != nil {
+			t.Fatalf("%s=%s has no recipe.v1.json: %v", schemaDirEnv, dir, err)
 		}
-		dir = filepath.Join(home, "Projects", "canitrace", "src", "canitrace", "schemas")
+		return dir, "recipe.v1.json", "recipe-index.v1.json"
 	}
-	if _, err := os.Stat(filepath.Join(dir, "recipe.v1.json")); err != nil {
-		t.Skipf("canitrace's schemas aren't at %s (set %s): %v", dir, schemaDirEnv, err)
+	dir = filepath.Join("snapshot", "api", "v1", "schemas")
+	if _, err := os.Stat(filepath.Join(dir, "recipe.json")); err != nil {
+		t.Skipf("the embedded snapshot has no schemas (set %s to a canitrace checkout's): %v", schemaDirEnv, err)
 	}
-	return dir
+	return dir, "recipe.json", "recipe-index.json"
 }
 
 // TestFixtureMatchesSchemas checks the synthetic fixture against
@@ -41,7 +44,7 @@ func schemaDir(t *testing.T) string {
 // additionalProperties, propertyNames, items, min/maxItems, oneOf, $ref,
 // pattern, min/maxLength, minimum/maximum); if/then is not checked.
 func TestFixtureMatchesSchemas(t *testing.T) {
-	dir := schemaDir(t)
+	dir, recipeSchema, indexSchema := schemaFiles(t)
 	fixtureFS := os.DirFS("testdata")
 	check := func(schemaFile, doc string) {
 		t.Run(doc, func(t *testing.T) {
@@ -54,13 +57,13 @@ func TestFixtureMatchesSchemas(t *testing.T) {
 			}
 		})
 	}
-	check("recipe-index.v1.json", IndexPath)
+	check(indexSchema, IndexPath)
 	subjects, err := fs.Glob(fixtureFS, "api/v1/subjects/*.json")
 	if err != nil || len(subjects) == 0 {
 		t.Fatalf("no fixture subjects: %v", err)
 	}
 	for _, s := range subjects {
-		check("recipe.v1.json", s)
+		check(recipeSchema, s)
 	}
 }
 
