@@ -80,9 +80,15 @@ func (r *rawTerm) ReadLine() (string, error) {
 
 func (r *rawTerm) SetPrompt(p string) { r.t.SetPrompt(p) }
 
-// replHistoryPath mirrors the config-file location rules (BRONTO_CONFIG_DIR
-// override, else the OS user config dir), keeping all bronto state together.
+// replHistoryPath is where the prompt's history is kept.
 func replHistoryPath(getenv func(string) string) string {
+	return stateFilePath(getenv, "repl_history")
+}
+
+// stateFilePath mirrors the config-file location rules (BRONTO_CONFIG_DIR
+// override, else the OS user config dir), keeping all bronto state
+// together. It returns "" when there is no config dir.
+func stateFilePath(getenv func(string) string, name string) string {
 	dir := getenv("BRONTO_CONFIG_DIR")
 	if dir == "" {
 		d, err := os.UserConfigDir()
@@ -91,7 +97,7 @@ func replHistoryPath(getenv func(string) string) string {
 		}
 		dir = d
 	}
-	return filepath.Join(dir, "bronto", "repl_history")
+	return filepath.Join(dir, "bronto", name)
 }
 
 func loadReplHistory(t *term.Terminal, getenv func(string) string) {

@@ -84,6 +84,7 @@ func NewRootCmd() *cobra.Command {
 	cmd.AddCommand(newGrazeCmd())
 	cmd.AddCommand(newHerdCmd())
 	cmd.AddCommand(newRumbleCmd())
+	cmd.AddCommand(newTrotCmd())
 
 	topLevel := map[string]*cobra.Command{}
 	for _, d := range resourceRegistry {

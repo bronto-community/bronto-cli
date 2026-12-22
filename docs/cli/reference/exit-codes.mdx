@@ -132,6 +132,7 @@ Every code `bronto` emits is listed below. Scripts should match on `code`.
 | `usage_missing_question` | 2 | `bronto ask` got an empty question |
 | `usage_key_required` | 2 | `bronto auth login` without a terminal or `--key-stdin` |
 | `usage_repl_requires_tty` | 2 | `bronto repl` with piped input or output |
+| `usage_requires_tty` | 2 | an interactive command ran with piped input or output |
 | `config_ask_not_configured` | 2 | `bronto ask` without `ask_url` |
 | `config_invalid_region` | 2 | region isn't a slug like `eu` |
 | `config_invalid_timeout`, `config_invalid_max_retries` | 2 | `timeout` isn't a positive whole number of seconds, or `max_retries` isn't a whole number of 0 or more |
