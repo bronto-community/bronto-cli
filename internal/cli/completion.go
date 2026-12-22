@@ -22,7 +22,7 @@ import (
 const maxCompletionValues = 20
 
 // completeHiddenCommands surfaces the hidden easter-egg commands (graze/herd/
-// rumble) in root completion — cobra omits hidden subcommands, so without this
+// rumble/trot) in root completion — cobra omits hidden subcommands, so without this
 // `bronto g<tab>` would never suggest `graze`. Set as root.ValidArgsFunction;
 // cobra merges the result with the visible subcommand names.
 func completeHiddenCommands(cmd *cobra.Command, _ []string, toComplete string) ([]string, cobra.ShellCompDirective) {
