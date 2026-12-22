@@ -201,6 +201,116 @@ gh attestation verify oci://docker.io/brontoio/bronto-cli:<version> --repo bront
 
 Images from v0.12.0 and earlier carry only the BuildKit attestations.
 
+## Upgrade
+
+Only the latest release gets fixes, including security fixes, so stay on it. Before you
+upgrade across a minor version, read the "Breaking changes" section of each
+[release](https://github.com/bronto-community/bronto-cli/releases) in between. Upgrade the
+same way you installed:
+
+<Tabs>
+<Tab title="Homebrew">
+
+```sh
+brew update
+brew upgrade --cask bronto-community/tap/bronto
+```
+
+</Tab>
+<Tab title="Scoop">
+
+```powershell
+scoop update
+scoop update bronto
+```
+
+</Tab>
+<Tab title="aqua">
+
+`aqua update` moves the version pinned in `aqua.yaml` to the latest release. Then install it:
+
+```sh
+aqua update
+aqua i -l
+```
+
+</Tab>
+<Tab title="mise">
+
+```sh
+mise upgrade aqua:bronto-community/bronto-cli
+```
+
+If you pinned a version in `mise.toml`, change it there and run `mise install`.
+
+</Tab>
+<Tab title="Install script">
+
+Run the script again. It replaces the binary in `BINDIR`:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/bronto-community/bronto-cli/main/scripts/install.sh | sh
+```
+
+</Tab>
+<Tab title="go install">
+
+```sh
+go install github.com/bronto-community/bronto-cli/cmd/bronto@latest
+```
+
+</Tab>
+<Tab title="Docker">
+
+Pull `:latest` (or `:latest-distroless`) again:
+
+```sh
+docker pull ghcr.io/bronto-community/bronto-cli:latest
+```
+
+If you pin a version tag, such as in a CI workflow, change the tag to the new version.
+
+</Tab>
+<Tab title="Release archive">
+
+Download the new archive and replace the old `bronto` binary. For the packages, install the
+new file over the old one:
+
+```sh
+sudo dpkg -i bronto_<version>_linux_<arch>.deb   # Debian, Ubuntu
+sudo rpm -U bronto_<version>_linux_<arch>.rpm    # Fedora, RHEL
+```
+
+</Tab>
+</Tabs>
+
+Your configuration, profiles, and stored credentials stay where they are; an upgrade doesn't
+touch them. Run `bronto version` afterwards to check the new version.
+
+### Breaking changes before 1.0
+
+The bronto CLI is at version 0.x and follows [semantic versioning](https://semver.org/) for
+pre-1.0 releases:
+
+- **Patch releases** (`0.12.0` to `0.12.1`) only fix bugs. They never break anything.
+- **Minor releases** (`0.12.x` to `0.13.0`) add features and can include breaking changes.
+
+A breaking change is one that can make a working script or config fail or behave differently:
+removing or renaming a command, flag, config key, or environment variable, changing a flag's
+default, or changing JSON field names, [exit codes](/cli/reference/exit-codes), or error
+codes. Table output is meant for people and can change in any release; scripts should use
+`-o json` or `-o jsonl`.
+
+When a release has a breaking change:
+
+- Its release notes list it first, under **Breaking changes**, with what changed and how to
+  migrate.
+- A command or flag that is going away is deprecated first. It keeps working, prints a
+  warning on stderr that names its replacement, and is removed no earlier than two minor
+  releases and 30 days after the release that deprecated it.
+- When a change can't be deprecated first, for example because the Bronto API changed under
+  it, the release notes say why.
+
 ## Next
 
 - [Authenticate](/cli/getting-started/authentication) with an API key.
