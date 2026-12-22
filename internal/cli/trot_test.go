@@ -250,21 +250,24 @@ func TestTrotRestartWaits(t *testing.T) {
 }
 
 func TestTrotLoopKeys(t *testing.T) {
-	for _, tc := range []struct{ name, key string }{{"q", "q"}, {"ctrl-c", "\x03"}, {"esc", "\x1b"}} {
+	for _, tc := range []struct {
+		name, key string
+		want      error
+	}{{"q", "q", nil}, {"ctrl-c", "\x03", context.Canceled}, {"esc", "\x1b", nil}, {"esc with a key", "\x1b ", nil}} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := newTestTrot(1)
 			keys := make(chan []byte, 2)
 			tick := make(chan time.Time)
 			var out bytes.Buffer
 			done := make(chan error, 1)
-			go func() { done <- trotLoop(context.Background(), g, &out, keys, tick, false, func(int) {}) }()
+			go func() { done <- trotLoop(context.Background(), g, &out, keys, tick, false, func(int) {}, trotBigTerm) }()
 			keys <- []byte(" ")
 			tick <- time.Time{}
 			keys <- []byte(tc.key)
 			select {
 			case err := <-done:
-				if err != nil {
-					t.Fatal(err)
+				if !errors.Is(err, tc.want) || (tc.want == nil && err != nil) {
+					t.Fatalf("err = %v, want %v", err, tc.want)
 				}
 			case <-time.After(5 * time.Second):
 				t.Fatal("loop didn't quit")
@@ -288,14 +291,14 @@ func TestTrotLoopSavesBestOnCrash(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- trotLoop(ctx, g, &bytes.Buffer{}, keys, tick, true, func(hi int) { saved = append(saved, hi) })
+		done <- trotLoop(ctx, g, &bytes.Buffer{}, keys, tick, true, func(hi int) { saved = append(saved, hi) }, trotBigTerm)
 	}()
 	for range 120 {
 		tick <- time.Time{}
 	}
 	cancel()
-	if err := <-done; err != nil {
-		t.Fatal(err)
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled so the CLI exits 130", err)
 	}
 	if len(saved) != 1 {
 		t.Fatalf("saved %v, want once on the crash", saved)
@@ -313,9 +316,13 @@ func TestTrotBestFile(t *testing.T) {
 	if got := loadTrotBest(getenv); got != 0 {
 		t.Fatalf("no file: best %d", got)
 	}
-	saveTrotBest(getenv, 42)
+	saveTrotBest(context.Background(), getenv, 42)
 	if got := loadTrotBest(getenv); got != 42 {
 		t.Fatalf("best %d, want 42", got)
+	}
+	saveTrotBest(context.Background(), getenv, 30) // another game, started before the 42
+	if got := loadTrotBest(getenv); got != 42 {
+		t.Fatalf("a lower score overwrote the best: %d", got)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "bronto", trotBestFile)); err != nil {
 		t.Fatal(err)
@@ -343,5 +350,85 @@ func TestTrotNeedsATerminal(t *testing.T) {
 	}
 	if ce.Message != "bronto trot needs a terminal. Try it in one." || clierr.ExitCode(err) == 0 {
 		t.Fatalf("err = %q (%s), exit %d", ce.Message, ce.Code, clierr.ExitCode(err))
+	}
+}
+
+func trotBigTerm() (int, int) { return 200, 100 }
+
+func TestTrotSplitArrowKey(t *testing.T) {
+	g := newTestTrot(1)
+	keys := make(chan []byte)
+	tick := make(chan time.Time)
+	done := make(chan error, 1)
+	go func() {
+		done <- trotLoop(context.Background(), g, &bytes.Buffer{}, keys, tick, false, func(int) {}, trotBigTerm)
+	}()
+	keys <- []byte(" ")
+	tick <- time.Time{} // in the air
+	keys <- []byte("\x1b")
+	keys <- []byte("[B") // the rest of the down arrow, in a second read
+	keys <- []byte("q")
+	if err := <-done; err != nil {
+		t.Fatalf("err = %v", err)
+	}
+	if g.vy > -trotV0 {
+		t.Fatalf("down arrow split across reads didn't drop: vy %v", g.vy)
+	}
+}
+
+func TestTrotFit(t *testing.T) {
+	g := newTestTrot(1)
+	full, fits := trotFit(g, true, trotBigTerm)
+	if !fits {
+		t.Fatal("doesn't fit a big terminal")
+	}
+	game := len(full) - len(trotStory(g)) - 1
+	if frame, fits := trotFit(g, true, func() (int, int) { return 200, game }); !fits || len(frame) != game {
+		t.Fatalf("short terminal: fits %v, %d lines, want the %d game lines", fits, len(frame), game)
+	}
+	frame, fits := trotFit(g, true, func() (int, int) { return 30, 100 })
+	if fits || len(frame) != 1 || !strings.Contains(frame[0], "Make the window at least") {
+		t.Fatalf("narrow terminal: fits %v, frame %q", fits, frame)
+	}
+}
+
+func TestTrotPausesWhenTooSmall(t *testing.T) {
+	g := newTestTrot(1)
+	g.jump()
+	keys := make(chan []byte)
+	tick := make(chan time.Time)
+	var out bytes.Buffer
+	done := make(chan error, 1)
+	small := func() (int, int) { return 20, 5 }
+	go func() { done <- trotLoop(context.Background(), g, &out, keys, tick, false, func(int) {}, small) }()
+	for range 10 {
+		tick <- time.Time{}
+	}
+	keys <- []byte("q")
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if g.dist != 0 {
+		t.Fatalf("game ran while it didn't fit: dist %v", g.dist)
+	}
+	if !strings.Contains(out.String(), "Make the window at least") {
+		t.Fatalf("no resize prompt: %q", out.String())
+	}
+}
+
+func TestTrotStoryAtExactlyTheRetention(t *testing.T) {
+	g := newTestTrot(1)
+	g.state = trotOver
+	g.dist = float64(trotRetentionDays * trotDayCols)
+	if g.score() != trotRetentionDays {
+		t.Fatalf("score %d", g.score())
+	}
+	got := strings.Join(trotStory(g), "\n")
+	if !strings.Contains(got, "as long as Bronto keeps them") || strings.Contains(got, "longer than") {
+		t.Fatalf("story at exactly the retention: %q", got)
+	}
+	g.dist += trotDayCols
+	if got := strings.Join(trotStory(g), "\n"); !strings.Contains(got, "longer than Bronto keeps them") {
+		t.Fatalf("story past the retention: %q", got)
 	}
 }

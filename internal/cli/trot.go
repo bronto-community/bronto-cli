@@ -357,8 +357,10 @@ func trotStory(g *trotGame) []string {
 	score := g.score()
 	var msg string
 	switch {
-	case g.state == trotOver && score >= trotRetentionDays:
+	case g.state == trotOver && score > trotRetentionDays:
 		msg = fmt.Sprintf("Your logs made it %s: longer than Bronto keeps them.", trotDays(score))
+	case g.state == trotOver && score == trotRetentionDays:
+		msg = fmt.Sprintf("Your logs made it %s: as long as Bronto keeps them.", trotDays(score))
 	case g.state == trotOver:
 		msg = fmt.Sprintf("Your logs made it %s. Bronto keeps them %d.", trotDays(score), trotRetentionDays)
 	case g.state == trotRunning && score >= trotRetentionDays:
