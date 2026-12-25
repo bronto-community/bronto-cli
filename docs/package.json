@@ -8,7 +8,7 @@
     "validate": "mint validate"
   },
   "devDependencies": {
-    "mint": "4.3.171"
+    "mint": "4.3.204"
   },
   "engines": {
     "node": "24.x"
