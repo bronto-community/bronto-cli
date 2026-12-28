@@ -1420,6 +1420,15 @@ paths:
       description: >
         Returns the stored user preferences for the specified organization and
         user.
+
+
+        Self-only: `userId` must be the authenticated user's own ID. A request
+        for any other
+
+        user, and any request made with an API key (which has no user identity),
+        returns
+
+        `403 Forbidden` whatever permissions are granted.
       operationId: getUserPreferences
       parameters:
         - name: userId
@@ -1443,8 +1452,8 @@ paths:
                 $ref: '#/components/schemas/UserPreference'
         '403':
           description: >-
-            Forbidden - The user does not have the privileges to retrieve user
-            details
+            Forbidden - Preferences are self-only. Returned when `userId` is not
+            the authenticated user, and always for API keys.
           content:
             application/json:
               schema:
@@ -1503,8 +1512,17 @@ paths:
       tags:
         - users
       summary: Patch user preferences
-      description: |
+      description: >
         Sets or updates specific user preferences without overwriting others.
+
+
+        Self-only: `userId` must be the authenticated user's own ID. A request
+        for any other
+
+        user, and any request made with an API key (which has no user identity),
+        returns
+
+        `403 Forbidden` whatever permissions are granted.
       operationId: patchUserPreferences
       parameters:
         - name: userId
@@ -1577,7 +1595,9 @@ paths:
         '401':
           description: Unauthorized
         '403':
-          description: Forbidden
+          description: >-
+            Forbidden - Preferences are self-only. Returned when `userId` is not
+            the authenticated user, and always for API keys.
         '404':
           description: User preferences not found
   /users/{userId}/access:
@@ -4648,7 +4668,7 @@ paths:
     get:
       tags:
         - access
-      summary: List all members who have access to this organization
+      summary: List members granted explicit access to this organization
       operationId: listOrgMembers
       parameters:
         - name: orgId
@@ -4758,7 +4778,9 @@ paths:
                   is_authorised:
                     type: boolean
                   roles:
-                    type: string
+                    type: array
+                    items:
+                      type: string
         '400':
           description: Invalid request
         '500':
@@ -8456,7 +8478,10 @@ paths:
           description: >-
             When true, also delete the widgets attached to this dashboard
             (including nested container widgets). Defaults to false, so
-            dashboards and their widgets can be managed independently.
+            dashboards and their widgets can be managed independently. Metric
+            definitions used by the deleted widgets are not deleted immediately;
+            unreferenced definitions are removed later by an asynchronous
+            cleanup.
           required: false
           schema:
             type: boolean
@@ -8520,6 +8545,14 @@ paths:
       summary: >-
         Partially update a dashboard by ID, allowing either a name change or
         modification of widget IDs (append or remove)
+      description: >
+        A dashboard created from a template cannot be changed until it is
+        detached from the template
+
+        (`POST /dashboards/{dashboardId}/detach-from-template`). Until then, a
+        PATCH currently
+
+        returns `404 Dashboard not found`, even though the dashboard exists.
       operationId: updateDashboard
       parameters:
         - name: dashboardId
@@ -8633,12 +8666,8 @@ paths:
             type: string
             format: uuid
       responses:
-        '200':
-          description: Dashboard updated successfully
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Dashboard'
+        '204':
+          description: Dashboard detached from its template successfully
         '404':
           description: Not Found - The dashboardId in the request is not found.
           content:
@@ -8958,6 +8987,1975 @@ paths:
           description: Widget removed successfully
         '404':
           description: Not Found - The dashboardId or widgetId in the request is not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: Too Many Request - Fair usage limits exceeded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                rate_limit:
+                  summary: Rate limit exceeded
+                  value:
+                    code: 429
+                    type: Too Many Requests
+                    correlation_id: 53909ed43c544531b7a555e295960437
+                    details: >-
+                      Rate limit exceeded. Maximum 100 requests are allowed
+                      within a 5-minute window.
+        '500':
+          description: Internal Server Error - An error occurred on the server side.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                internal_server_error:
+                  summary: Internal Server Error
+                  value:
+                    code: 500
+                    type: Internal Server Error
+                    correlation_id: b129b8e0e66c41aa9541a30f67e38ce2
+                    details: Internal Server Error
+        default:
+          description: Unexpected Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                unexpected_error:
+                  summary: Unexpected error
+                  value:
+                    code: 500
+                    type: Internal Server Error
+                    correlation_id: b129b8e0e66c41aa9541a30f67e38ce2
+                    details: Internal Server Error
+  /usage/datasets:
+    get:
+      tags:
+        - usage
+      summary: Retrieve usage metrics over time by dataset type
+      description: >-
+        Retrieves usage statistics for your organisation over a specified time
+        period, grouped by dataset type.
+      operationId: getUsageByDatasetType
+      parameters:
+        - name: time_range
+          in: query
+          description: The period for which to calculate usage.
+          required: false
+          schema:
+            type: string
+          example: Last 2 days
+        - name: num_of_slices
+          in: query
+          description: >
+            The num_of_slices parameter defines how the time range is divided
+            into intervals.  It is optional, and if not provided, a default
+            value is applied. The default number of slices is 1 minute
+            granularity for up to 12 hours time range  and 20 minutes
+            granularity for longer than 12 hours time range up to 720 slices. -
+            default for 20 minutes time window: 20 slices - default for 12 hour
+            time window: 720 slices - default for 1 day time window: 72 slices
+            (1 slice per 20 minutes) - default for 10 days time window: 720
+            slices (1 slice per 20 minutes) - default for 30 days time window:
+            720 slices (max number of slices allowed)
+          required: false
+          schema:
+            type: integer
+          example: 10
+        - name: usage_type
+          in: query
+          description: The type of usage to query.
+          schema:
+            type: string
+            enum:
+              - ingestion
+              - search
+        - name: delta
+          in: query
+          description: >
+            Enables calculation of the difference between the current and
+            previous time range values. When set to true, the response includes
+            a delta object with the computed difference and its relative change.
+            Defaults to false.
+          required: false
+          schema:
+            type: boolean
+          example: true
+        - name: delta_time_range
+          in: query
+          description: >
+            The time period for which to query data for delta comparison. Either
+            `delta_time_range` or both `delta_from_ts` and `delta_to_ts` should
+            be provided if `delta` is enabled. If `delta_time_range` is
+            provided, it will take precedence.
+          required: false
+          schema:
+            type: string
+          example: previous month
+        - name: delta_from_ts
+          in: query
+          description: >
+            The starting unix time in milliseconds for which to query data for
+            delta comparison. Either `delta_time_range` or both `delta_from_ts`
+            and `delta_to_ts` should be provided if `delta` is enabled. If
+            `delta_time_range` is provided, it will take precedence.
+          required: false
+          schema:
+            type: integer
+            format: int64
+          example: 1709251200000
+        - name: delta_to_ts
+          in: query
+          description: >
+            The ending unix time in milliseconds for which to query data for
+            delta comparison. Either `delta_time_range` or both `delta_from_ts`
+            and `delta_to_ts` should be provided if `delta` is enabled. If
+            `delta_time_range` is provided, it will take precedence.
+          required: false
+          schema:
+            type: integer
+            format: int64
+          example: 1711390455601
+      responses:
+        '200':
+          description: Successfully retrieved usage metrics
+          headers:
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UsageByDatasetType'
+              example:
+                summary:
+                  from_ts: 1787702400000
+                  to_ts: 1787788800000
+                  count: 32161
+                  size: 78732161
+                  logs:
+                    count: 32000
+                    size: 78732000
+                  metrics:
+                    count: 146
+                    size: 60
+                  traces:
+                    count: 15
+                    size: 100
+                timeseries:
+                  - from_ts: 1787702400000
+                    to_ts: 1787706000000
+                    count: 32161
+                    size: 78732161
+                    logs:
+                      count: 32000
+                      size: 78732000
+                    metrics:
+                      count: 146
+                      size: 60
+                    traces:
+                      count: 15
+                      size: 100
+        '400':
+          description: Bad Request - The time range or other parameters are invalid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: >-
+            Forbidden - The user does not have the privileges to view usage
+            metrics
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: Too Many Request - Fair usage limits exceeded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                rate_limit:
+                  summary: Rate limit exceeded
+                  value:
+                    code: 429
+                    type: Too Many Requests
+                    correlation_id: 53909ed43c544531b7a555e295960437
+                    details: >-
+                      Rate limit exceeded. Maximum 100 requests are allowed
+                      within a 5-minute window.
+        '500':
+          description: Internal Server Error - An error occurred on the server side.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                internal_server_error:
+                  summary: Internal Server Error
+                  value:
+                    code: 500
+                    type: Internal Server Error
+                    correlation_id: b129b8e0e66c41aa9541a30f67e38ce2
+                    details: Internal Server Error
+        default:
+          description: Unexpected Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                unexpected_error:
+                  summary: Unexpected error
+                  value:
+                    code: 500
+                    type: Internal Server Error
+                    correlation_id: b129b8e0e66c41aa9541a30f67e38ce2
+                    details: Internal Server Error
+  /usage/datasets/logs:
+    get:
+      tags:
+        - usage
+      summary: Retrieve usage metrics for logs over time
+      description: >
+        Retrieves usage statistics for your organisation over a specified time
+        period. Usage metrics include data ingestion volumes, search query
+        counts, and export activities. Results can be broken down into time
+        slices, and are separated by dataset (log) ID.
+      operationId: getUsageByLogId
+      parameters:
+        - name: time_range
+          in: query
+          description: The period for which to calculate usage.
+          required: false
+          schema:
+            type: string
+          example: Last 2 days
+        - name: num_of_slices
+          in: query
+          description: >
+            The num_of_slices parameter defines how the time range is divided
+            into intervals.  It is optional, and if not provided, a default
+            value is applied. The default number of slices is 1 minute
+            granularity for up to 12 hours time range  and 20 minutes
+            granularity for longer than 12 hours time range up to 720 slices. -
+            default for 20 minutes time window: 20 slices - default for 12 hour
+            time window: 720 slices - default for 1 day time window: 72 slices
+            (1 slice per 20 minutes) - default for 10 days time window: 720
+            slices (1 slice per 20 minutes) - default for 30 days time window:
+            720 slices (max number of slices allowed)
+          required: false
+          schema:
+            type: integer
+          example: 10
+        - name: limit
+          in: query
+          description: Maximum number of logs to return.
+          schema:
+            maximum: 10000
+            minimum: 0
+            type: integer
+        - name: usage_type
+          in: query
+          description: The type of usage to query.
+          schema:
+            type: string
+            enum:
+              - ingestion
+              - search
+              - export
+        - name: delta
+          in: query
+          description: >
+            Enables calculation of the difference between the current and
+            previous time range values. When set to true, the response includes
+            a delta object with the computed difference and its relative change.
+            Defaults to false.
+          required: false
+          schema:
+            type: boolean
+          example: true
+        - name: delta_time_range
+          in: query
+          description: >
+            The time period for which to query data for delta comparison. Either
+            `delta_time_range` or both `delta_from_ts` and `delta_to_ts` should
+            be provided if `delta` is enabled. If `delta_time_range` is
+            provided, it will take precedence.
+          required: false
+          schema:
+            type: string
+          example: previous month
+        - name: delta_from_ts
+          in: query
+          description: >
+            The starting unix time in milliseconds for which to query data for
+            delta comparison. Either `delta_time_range` or both `delta_from_ts`
+            and `delta_to_ts` should be provided if `delta` is enabled. If
+            `delta_time_range` is provided, it will take precedence.
+          required: false
+          schema:
+            type: integer
+            format: int64
+          example: 1709251200000
+        - name: delta_to_ts
+          in: query
+          description: >
+            The ending unix time in milliseconds for which to query data for
+            delta comparison. Either `delta_time_range` or both `delta_from_ts`
+            and `delta_to_ts` should be provided if `delta` is enabled. If
+            `delta_time_range` is provided, it will take precedence.
+          required: false
+          schema:
+            type: integer
+            format: int64
+          example: 1711390455601
+      responses:
+        '200':
+          description: Successfully retrieved usage metrics
+          headers:
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UsageByLogId'
+              example:
+                summary:
+                  from_ts: 1787702400000
+                  to_ts: 1787788800000
+                  count: 32161
+                  size: 78732161
+                  logs:
+                    35a7ce70-4bae-45d3-b2b0-44479b69495a:
+                      count: 32000
+                      size: 78732000
+                    8a487675-95e8-4946-ac12-b197fe8bc3c8:
+                      count: 161
+                      size: 161
+                timeseries:
+                  - from_ts: 1787702400000
+                    to_ts: 1787706000000
+                    count: 32161
+                    size: 78732161
+                    logs:
+                      35a7ce70-4bae-45d3-b2b0-44479b69495a:
+                        count: 32000
+                        size: 78732000
+                      8a487675-95e8-4946-ac12-b197fe8bc3c8:
+                        count: 161
+                        size: 161
+        '400':
+          description: Bad Request - The time range or other parameters are invalid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: >-
+            Forbidden - The user does not have the privileges to view usage
+            metrics
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: Too Many Request - Fair usage limits exceeded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                rate_limit:
+                  summary: Rate limit exceeded
+                  value:
+                    code: 429
+                    type: Too Many Requests
+                    correlation_id: 53909ed43c544531b7a555e295960437
+                    details: >-
+                      Rate limit exceeded. Maximum 100 requests are allowed
+                      within a 5-minute window.
+        '500':
+          description: Internal Server Error - An error occurred on the server side.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                internal_server_error:
+                  summary: Internal Server Error
+                  value:
+                    code: 500
+                    type: Internal Server Error
+                    correlation_id: b129b8e0e66c41aa9541a30f67e38ce2
+                    details: Internal Server Error
+        default:
+          description: Unexpected Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                unexpected_error:
+                  summary: Unexpected error
+                  value:
+                    code: 500
+                    type: Internal Server Error
+                    correlation_id: b129b8e0e66c41aa9541a30f67e38ce2
+                    details: Internal Server Error
+  /usage/datasets/logs/parsers:
+    get:
+      tags:
+        - usage
+      summary: Retrieve usage metrics over time as a ratio of parsers to logs
+      description: >
+        Retrieves usage statistics for your organisation over a specified time
+        period. Only ingestion usage is supported. The results yield a ratio of
+        log lines for a specific parser and log pair versus total log lines for
+        the log. Results can be broken down into time slices, and are separated
+        by log ID and parser ID.
+      operationId: getUsageByLogIdByParserId
+      parameters:
+        - name: time_range
+          in: query
+          description: The period for which to calculate usage.
+          required: false
+          schema:
+            type: string
+          example: Last 2 days
+        - name: num_of_slices
+          in: query
+          description: >
+            The num_of_slices parameter defines how the time range is divided
+            into intervals.  It is optional, and if not provided, a default
+            value is applied. The default number of slices is 1 minute
+            granularity for up to 12 hours time range  and 20 minutes
+            granularity for longer than 12 hours time range up to 720 slices. -
+            default for 20 minutes time window: 20 slices - default for 12 hour
+            time window: 720 slices - default for 1 day time window: 72 slices
+            (1 slice per 20 minutes) - default for 10 days time window: 720
+            slices (1 slice per 20 minutes) - default for 30 days time window:
+            720 slices (max number of slices allowed)
+          required: false
+          schema:
+            type: integer
+          example: 10
+        - name: limit
+          in: query
+          description: Maximum number of logs and parsers to return.
+          schema:
+            maximum: 10000
+            minimum: 0
+            type: integer
+        - name: delta
+          in: query
+          description: >
+            Enables calculation of the difference between the current and
+            previous time range values. When set to true, the response includes
+            a delta object with the computed difference and its relative change.
+            Defaults to false.
+          required: false
+          schema:
+            type: boolean
+          example: true
+        - name: delta_time_range
+          in: query
+          description: >
+            The time period for which to query data for delta comparison. Either
+            `delta_time_range` or both `delta_from_ts` and `delta_to_ts` should
+            be provided if `delta` is enabled. If `delta_time_range` is
+            provided, it will take precedence.
+          required: false
+          schema:
+            type: string
+          example: previous month
+        - name: delta_from_ts
+          in: query
+          description: >
+            The starting unix time in milliseconds for which to query data for
+            delta comparison. Either `delta_time_range` or both `delta_from_ts`
+            and `delta_to_ts` should be provided if `delta` is enabled. If
+            `delta_time_range` is provided, it will take precedence.
+          required: false
+          schema:
+            type: integer
+            format: int64
+          example: 1709251200000
+        - name: delta_to_ts
+          in: query
+          description: >
+            The ending unix time in milliseconds for which to query data for
+            delta comparison. Either `delta_time_range` or both `delta_from_ts`
+            and `delta_to_ts` should be provided if `delta` is enabled. If
+            `delta_time_range` is provided, it will take precedence.
+          required: false
+          schema:
+            type: integer
+            format: int64
+          example: 1711390455601
+      responses:
+        '200':
+          description: Successfully retrieved usage metrics
+          headers:
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UsageByLogIdByParserId'
+              example:
+                summary:
+                  from_ts: 1787702400000
+                  to_ts: 1787788800000
+                  logs:
+                    35a7ce70-4bae-45d3-b2b0-44479b69495a:
+                      count: 32000
+                      parsers:
+                        432e5851-f697-4ba0-aa99-530906983312:
+                          count: 28800
+                          ratio: 0.9
+                    8a487675-95e8-4946-ac12-b197fe8bc3c8:
+                      count: 161
+                      parsers:
+                        3756e7d1-966c-4859-8953-89ca7930752e:
+                          count: 161
+                          ratio: 1
+                timeseries:
+                  - from_ts: 1787702400000
+                    to_ts: 1787706000000
+                    logs:
+                      35a7ce70-4bae-45d3-b2b0-44479b69495a:
+                        count: 32000
+                        parsers:
+                          432e5851-f697-4ba0-aa99-530906983312:
+                            count: 28800
+                            ratio: 0.9
+                      8a487675-95e8-4946-ac12-b197fe8bc3c8:
+                        count: 161
+                        parsers:
+                          3756e7d1-966c-4859-8953-89ca7930752e:
+                            count: 161
+                            ratio: 1
+        '400':
+          description: Bad Request - The time range or other parameters are invalid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: >-
+            Forbidden - The user does not have the privileges to view usage
+            metrics
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: Too Many Request - Fair usage limits exceeded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                rate_limit:
+                  summary: Rate limit exceeded
+                  value:
+                    code: 429
+                    type: Too Many Requests
+                    correlation_id: 53909ed43c544531b7a555e295960437
+                    details: >-
+                      Rate limit exceeded. Maximum 100 requests are allowed
+                      within a 5-minute window.
+        '500':
+          description: Internal Server Error - An error occurred on the server side.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                internal_server_error:
+                  summary: Internal Server Error
+                  value:
+                    code: 500
+                    type: Internal Server Error
+                    correlation_id: b129b8e0e66c41aa9541a30f67e38ce2
+                    details: Internal Server Error
+        default:
+          description: Unexpected Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                unexpected_error:
+                  summary: Unexpected error
+                  value:
+                    code: 500
+                    type: Internal Server Error
+                    correlation_id: b129b8e0e66c41aa9541a30f67e38ce2
+                    details: Internal Server Error
+  /usage/datasets/logs/users:
+    get:
+      tags:
+        - usage
+      summary: Retrieve usage metrics for logs over time, grouped by user
+      description: >
+        Retrieves usage statistics for your organisation over a specified time
+        period. Only search usage is supported. Results can be broken down into
+        time slices, and are separated by dataset (log) ID and user ID.
+      operationId: getUsageByLogIdByUserId
+      parameters:
+        - name: time_range
+          in: query
+          description: The period for which to calculate usage.
+          required: false
+          schema:
+            type: string
+          example: Last 2 days
+        - name: num_of_slices
+          in: query
+          description: >
+            The num_of_slices parameter defines how the time range is divided
+            into intervals.  It is optional, and if not provided, a default
+            value is applied. The default number of slices is 1 minute
+            granularity for up to 12 hours time range  and 20 minutes
+            granularity for longer than 12 hours time range up to 720 slices. -
+            default for 20 minutes time window: 20 slices - default for 12 hour
+            time window: 720 slices - default for 1 day time window: 72 slices
+            (1 slice per 20 minutes) - default for 10 days time window: 720
+            slices (1 slice per 20 minutes) - default for 30 days time window:
+            720 slices (max number of slices allowed)
+          required: false
+          schema:
+            type: integer
+          example: 10
+        - name: limit
+          in: query
+          description: Maximum number of logs and users to return.
+          schema:
+            maximum: 10000
+            minimum: 0
+            type: integer
+        - name: delta
+          in: query
+          description: >
+            Enables calculation of the difference between the current and
+            previous time range values. When set to true, the response includes
+            a delta object with the computed difference and its relative change.
+            Defaults to false.
+          required: false
+          schema:
+            type: boolean
+          example: true
+        - name: delta_time_range
+          in: query
+          description: >
+            The time period for which to query data for delta comparison. Either
+            `delta_time_range` or both `delta_from_ts` and `delta_to_ts` should
+            be provided if `delta` is enabled. If `delta_time_range` is
+            provided, it will take precedence.
+          required: false
+          schema:
+            type: string
+          example: previous month
+        - name: delta_from_ts
+          in: query
+          description: >
+            The starting unix time in milliseconds for which to query data for
+            delta comparison. Either `delta_time_range` or both `delta_from_ts`
+            and `delta_to_ts` should be provided if `delta` is enabled. If
+            `delta_time_range` is provided, it will take precedence.
+          required: false
+          schema:
+            type: integer
+            format: int64
+          example: 1709251200000
+        - name: delta_to_ts
+          in: query
+          description: >
+            The ending unix time in milliseconds for which to query data for
+            delta comparison. Either `delta_time_range` or both `delta_from_ts`
+            and `delta_to_ts` should be provided if `delta` is enabled. If
+            `delta_time_range` is provided, it will take precedence.
+          required: false
+          schema:
+            type: integer
+            format: int64
+          example: 1711390455601
+      responses:
+        '200':
+          description: Successfully retrieved usage metrics
+          headers:
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UsageByLogIdByUserId'
+              example:
+                summary:
+                  from_ts: 1787702400000
+                  to_ts: 1787788800000
+                  count: 32161
+                  size: 78732161
+                  logs:
+                    35a7ce70-4bae-45d3-b2b0-44479b69495a:
+                      count: 32000
+                      size: 78732000
+                      users:
+                        432e5851-f697-4ba0-aa99-530906983312:
+                          count: 32000
+                          size: 78732000
+                    8a487675-95e8-4946-ac12-b197fe8bc3c8:
+                      count: 161
+                      size: 161
+                      users:
+                        3756e7d1-966c-4859-8953-89ca7930752e:
+                          count: 161
+                          size: 161
+                timeseries:
+                  - from_ts: 1787702400000
+                    to_ts: 1787706000000
+                    count: 32161
+                    size: 78732161
+                    logs:
+                      35a7ce70-4bae-45d3-b2b0-44479b69495a:
+                        count: 32000
+                        size: 78732000
+                        users:
+                          432e5851-f697-4ba0-aa99-530906983312:
+                            count: 32000
+                            size: 78732000
+                      8a487675-95e8-4946-ac12-b197fe8bc3c8:
+                        count: 161
+                        size: 161
+                        users:
+                          3756e7d1-966c-4859-8953-89ca7930752e:
+                            count: 161
+                            size: 161
+        '400':
+          description: Bad Request - The time range or other parameters are invalid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: >-
+            Forbidden - The user does not have the privileges to view usage
+            metrics
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: Too Many Request - Fair usage limits exceeded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                rate_limit:
+                  summary: Rate limit exceeded
+                  value:
+                    code: 429
+                    type: Too Many Requests
+                    correlation_id: 53909ed43c544531b7a555e295960437
+                    details: >-
+                      Rate limit exceeded. Maximum 100 requests are allowed
+                      within a 5-minute window.
+        '500':
+          description: Internal Server Error - An error occurred on the server side.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                internal_server_error:
+                  summary: Internal Server Error
+                  value:
+                    code: 500
+                    type: Internal Server Error
+                    correlation_id: b129b8e0e66c41aa9541a30f67e38ce2
+                    details: Internal Server Error
+        default:
+          description: Unexpected Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                unexpected_error:
+                  summary: Unexpected error
+                  value:
+                    code: 500
+                    type: Internal Server Error
+                    correlation_id: b129b8e0e66c41aa9541a30f67e38ce2
+                    details: Internal Server Error
+  /usage/datasets/metrics:
+    get:
+      tags:
+        - usage
+      summary: Retrieve usage metrics for metrics over time
+      description: >
+        Retrieves usage statistics for your organisation over a specified time
+        period. Usage metrics include data ingestion volumes and search query
+        counts. Results can be broken down into time slices, and are separated
+        by dataset (metric) ID.
+      operationId: getUsageByMetricId
+      parameters:
+        - name: time_range
+          in: query
+          description: The period for which to calculate usage.
+          required: false
+          schema:
+            type: string
+          example: Last 2 days
+        - name: num_of_slices
+          in: query
+          description: >
+            The num_of_slices parameter defines how the time range is divided
+            into intervals.  It is optional, and if not provided, a default
+            value is applied. The default number of slices is 1 minute
+            granularity for up to 12 hours time range  and 20 minutes
+            granularity for longer than 12 hours time range up to 720 slices. -
+            default for 20 minutes time window: 20 slices - default for 12 hour
+            time window: 720 slices - default for 1 day time window: 72 slices
+            (1 slice per 20 minutes) - default for 10 days time window: 720
+            slices (1 slice per 20 minutes) - default for 30 days time window:
+            720 slices (max number of slices allowed)
+          required: false
+          schema:
+            type: integer
+          example: 10
+        - name: limit
+          in: query
+          description: Maximum number of metrics to return.
+          schema:
+            maximum: 10000
+            minimum: 0
+            type: integer
+        - name: usage_type
+          in: query
+          description: The type of usage to query.
+          schema:
+            type: string
+            enum:
+              - ingestion
+              - search
+        - name: delta
+          in: query
+          description: >
+            Enables calculation of the difference between the current and
+            previous time range values. When set to true, the response includes
+            a delta object with the computed difference and its relative change.
+            Defaults to false.
+          required: false
+          schema:
+            type: boolean
+          example: true
+        - name: delta_time_range
+          in: query
+          description: >
+            The time period for which to query data for delta comparison. Either
+            `delta_time_range` or both `delta_from_ts` and `delta_to_ts` should
+            be provided if `delta` is enabled. If `delta_time_range` is
+            provided, it will take precedence.
+          required: false
+          schema:
+            type: string
+          example: previous month
+        - name: delta_from_ts
+          in: query
+          description: >
+            The starting unix time in milliseconds for which to query data for
+            delta comparison. Either `delta_time_range` or both `delta_from_ts`
+            and `delta_to_ts` should be provided if `delta` is enabled. If
+            `delta_time_range` is provided, it will take precedence.
+          required: false
+          schema:
+            type: integer
+            format: int64
+          example: 1709251200000
+        - name: delta_to_ts
+          in: query
+          description: >
+            The ending unix time in milliseconds for which to query data for
+            delta comparison. Either `delta_time_range` or both `delta_from_ts`
+            and `delta_to_ts` should be provided if `delta` is enabled. If
+            `delta_time_range` is provided, it will take precedence.
+          required: false
+          schema:
+            type: integer
+            format: int64
+          example: 1711390455601
+      responses:
+        '200':
+          description: Successfully retrieved usage metrics
+          headers:
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UsageByMetricId'
+              example:
+                summary:
+                  from_ts: 1787702400000
+                  to_ts: 1787788800000
+                  count: 32161
+                  size: 78732161
+                  metrics:
+                    35a7ce70-4bae-45d3-b2b0-44479b69495a:
+                      count: 32000
+                      size: 78732000
+                    8a487675-95e8-4946-ac12-b197fe8bc3c8:
+                      count: 161
+                      size: 161
+                timeseries:
+                  - from_ts: 1787702400000
+                    to_ts: 1787706000000
+                    count: 32161
+                    size: 78732161
+                    metrics:
+                      35a7ce70-4bae-45d3-b2b0-44479b69495a:
+                        count: 32000
+                        size: 78732000
+                      8a487675-95e8-4946-ac12-b197fe8bc3c8:
+                        count: 161
+                        size: 161
+        '400':
+          description: Bad Request - The time range or other parameters are invalid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: >-
+            Forbidden - The user does not have the privileges to view usage
+            metrics
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: Too Many Request - Fair usage limits exceeded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                rate_limit:
+                  summary: Rate limit exceeded
+                  value:
+                    code: 429
+                    type: Too Many Requests
+                    correlation_id: 53909ed43c544531b7a555e295960437
+                    details: >-
+                      Rate limit exceeded. Maximum 100 requests are allowed
+                      within a 5-minute window.
+        '500':
+          description: Internal Server Error - An error occurred on the server side.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                internal_server_error:
+                  summary: Internal Server Error
+                  value:
+                    code: 500
+                    type: Internal Server Error
+                    correlation_id: b129b8e0e66c41aa9541a30f67e38ce2
+                    details: Internal Server Error
+        default:
+          description: Unexpected Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                unexpected_error:
+                  summary: Unexpected error
+                  value:
+                    code: 500
+                    type: Internal Server Error
+                    correlation_id: b129b8e0e66c41aa9541a30f67e38ce2
+                    details: Internal Server Error
+  /usage/datasets/metrics/users:
+    get:
+      tags:
+        - usage
+      summary: Retrieve usage metrics for metrics over time, grouped by user
+      description: >
+        Retrieves usage statistics for your organisation over a specified time
+        period. Only search usage is supported. Results can be broken down into
+        time slices, and are separated by dataset (metric) ID and user ID.
+      operationId: getUsageByMetricIdByUserId
+      parameters:
+        - name: time_range
+          in: query
+          description: The period for which to calculate usage.
+          required: false
+          schema:
+            type: string
+          example: Last 2 days
+        - name: num_of_slices
+          in: query
+          description: >
+            The num_of_slices parameter defines how the time range is divided
+            into intervals.  It is optional, and if not provided, a default
+            value is applied. The default number of slices is 1 minute
+            granularity for up to 12 hours time range  and 20 minutes
+            granularity for longer than 12 hours time range up to 720 slices. -
+            default for 20 minutes time window: 20 slices - default for 12 hour
+            time window: 720 slices - default for 1 day time window: 72 slices
+            (1 slice per 20 minutes) - default for 10 days time window: 720
+            slices (1 slice per 20 minutes) - default for 30 days time window:
+            720 slices (max number of slices allowed)
+          required: false
+          schema:
+            type: integer
+          example: 10
+        - name: limit
+          in: query
+          description: Maximum number of metrics and users to return.
+          schema:
+            maximum: 10000
+            minimum: 0
+            type: integer
+        - name: delta
+          in: query
+          description: >
+            Enables calculation of the difference between the current and
+            previous time range values. When set to true, the response includes
+            a delta object with the computed difference and its relative change.
+            Defaults to false.
+          required: false
+          schema:
+            type: boolean
+          example: true
+        - name: delta_time_range
+          in: query
+          description: >
+            The time period for which to query data for delta comparison. Either
+            `delta_time_range` or both `delta_from_ts` and `delta_to_ts` should
+            be provided if `delta` is enabled. If `delta_time_range` is
+            provided, it will take precedence.
+          required: false
+          schema:
+            type: string
+          example: previous month
+        - name: delta_from_ts
+          in: query
+          description: >
+            The starting unix time in milliseconds for which to query data for
+            delta comparison. Either `delta_time_range` or both `delta_from_ts`
+            and `delta_to_ts` should be provided if `delta` is enabled. If
+            `delta_time_range` is provided, it will take precedence.
+          required: false
+          schema:
+            type: integer
+            format: int64
+          example: 1709251200000
+        - name: delta_to_ts
+          in: query
+          description: >
+            The ending unix time in milliseconds for which to query data for
+            delta comparison. Either `delta_time_range` or both `delta_from_ts`
+            and `delta_to_ts` should be provided if `delta` is enabled. If
+            `delta_time_range` is provided, it will take precedence.
+          required: false
+          schema:
+            type: integer
+            format: int64
+          example: 1711390455601
+      responses:
+        '200':
+          description: Successfully retrieved usage metrics
+          headers:
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UsageByMetricIdByUserId'
+              example:
+                summary:
+                  from_ts: 1787702400000
+                  to_ts: 1787788800000
+                  count: 32161
+                  size: 78732161
+                  metrics:
+                    35a7ce70-4bae-45d3-b2b0-44479b69495a:
+                      count: 32000
+                      size: 78732000
+                      users:
+                        432e5851-f697-4ba0-aa99-530906983312:
+                          count: 32000
+                          size: 78732000
+                    8a487675-95e8-4946-ac12-b197fe8bc3c8:
+                      count: 161
+                      size: 161
+                      users:
+                        3756e7d1-966c-4859-8953-89ca7930752e:
+                          count: 161
+                          size: 161
+                timeseries:
+                  - from_ts: 1787702400000
+                    to_ts: 1787706000000
+                    count: 32161
+                    size: 78732161
+                    metrics:
+                      35a7ce70-4bae-45d3-b2b0-44479b69495a:
+                        count: 32000
+                        size: 78732000
+                        users:
+                          432e5851-f697-4ba0-aa99-530906983312:
+                            count: 32000
+                            size: 78732000
+                      8a487675-95e8-4946-ac12-b197fe8bc3c8:
+                        count: 161
+                        size: 161
+                        users:
+                          3756e7d1-966c-4859-8953-89ca7930752e:
+                            count: 161
+                            size: 161
+        '400':
+          description: Bad Request - The time range or other parameters are invalid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: >-
+            Forbidden - The user does not have the privileges to view usage
+            metrics
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: Too Many Request - Fair usage limits exceeded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                rate_limit:
+                  summary: Rate limit exceeded
+                  value:
+                    code: 429
+                    type: Too Many Requests
+                    correlation_id: 53909ed43c544531b7a555e295960437
+                    details: >-
+                      Rate limit exceeded. Maximum 100 requests are allowed
+                      within a 5-minute window.
+        '500':
+          description: Internal Server Error - An error occurred on the server side.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                internal_server_error:
+                  summary: Internal Server Error
+                  value:
+                    code: 500
+                    type: Internal Server Error
+                    correlation_id: b129b8e0e66c41aa9541a30f67e38ce2
+                    details: Internal Server Error
+        default:
+          description: Unexpected Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                unexpected_error:
+                  summary: Unexpected error
+                  value:
+                    code: 500
+                    type: Internal Server Error
+                    correlation_id: b129b8e0e66c41aa9541a30f67e38ce2
+                    details: Internal Server Error
+  /usage/datasets/traces:
+    get:
+      tags:
+        - usage
+      summary: Retrieve usage metrics for traces over time
+      description: >
+        Retrieves usage statistics for your organisation over a specified time
+        period. Usage metrics include data ingestion volumes and search query
+        counts. Results can be broken down into time slices, and are separated
+        by service name.
+      operationId: getUsageByTraceId
+      parameters:
+        - name: time_range
+          in: query
+          description: The period for which to calculate usage.
+          required: false
+          schema:
+            type: string
+          example: Last 2 days
+        - name: num_of_slices
+          in: query
+          description: >
+            The num_of_slices parameter defines how the time range is divided
+            into intervals.  It is optional, and if not provided, a default
+            value is applied. The default number of slices is 1 minute
+            granularity for up to 12 hours time range  and 20 minutes
+            granularity for longer than 12 hours time range up to 720 slices. -
+            default for 20 minutes time window: 20 slices - default for 12 hour
+            time window: 720 slices - default for 1 day time window: 72 slices
+            (1 slice per 20 minutes) - default for 10 days time window: 720
+            slices (1 slice per 20 minutes) - default for 30 days time window:
+            720 slices (max number of slices allowed)
+          required: false
+          schema:
+            type: integer
+          example: 10
+        - name: limit
+          in: query
+          description: Maximum number of service names to return.
+          schema:
+            maximum: 10000
+            minimum: 0
+            type: integer
+        - name: usage_type
+          in: query
+          description: The type of usage to query.
+          schema:
+            type: string
+            enum:
+              - ingestion
+              - search
+        - name: delta
+          in: query
+          description: >
+            Enables calculation of the difference between the current and
+            previous time range values. When set to true, the response includes
+            a delta object with the computed difference and its relative change.
+            Defaults to false.
+          required: false
+          schema:
+            type: boolean
+          example: true
+        - name: delta_time_range
+          in: query
+          description: >
+            The time period for which to query data for delta comparison. Either
+            `delta_time_range` or both `delta_from_ts` and `delta_to_ts` should
+            be provided if `delta` is enabled. If `delta_time_range` is
+            provided, it will take precedence.
+          required: false
+          schema:
+            type: string
+          example: previous month
+        - name: delta_from_ts
+          in: query
+          description: >
+            The starting unix time in milliseconds for which to query data for
+            delta comparison. Either `delta_time_range` or both `delta_from_ts`
+            and `delta_to_ts` should be provided if `delta` is enabled. If
+            `delta_time_range` is provided, it will take precedence.
+          required: false
+          schema:
+            type: integer
+            format: int64
+          example: 1709251200000
+        - name: delta_to_ts
+          in: query
+          description: >
+            The ending unix time in milliseconds for which to query data for
+            delta comparison. Either `delta_time_range` or both `delta_from_ts`
+            and `delta_to_ts` should be provided if `delta` is enabled. If
+            `delta_time_range` is provided, it will take precedence.
+          required: false
+          schema:
+            type: integer
+            format: int64
+          example: 1711390455601
+      responses:
+        '200':
+          description: Successfully retrieved usage metrics
+          headers:
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UsageByTraceId'
+              example:
+                summary:
+                  from_ts: 1787702400000
+                  to_ts: 1787788800000
+                  count: 32161
+                  size: 78732161
+                  traces:
+                    api-server:
+                      count: 32000
+                      size: 78732000
+                    database:
+                      count: 161
+                      size: 161
+                timeseries:
+                  - from_ts: 1787702400000
+                    to_ts: 1787706000000
+                    count: 32161
+                    size: 78732161
+                    traces:
+                      api-server:
+                        count: 32000
+                        size: 78732000
+                      database:
+                        count: 161
+                        size: 161
+        '400':
+          description: Bad Request - The time range or other parameters are invalid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: >-
+            Forbidden - The user does not have the privileges to view usage
+            metrics
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: Too Many Request - Fair usage limits exceeded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                rate_limit:
+                  summary: Rate limit exceeded
+                  value:
+                    code: 429
+                    type: Too Many Requests
+                    correlation_id: 53909ed43c544531b7a555e295960437
+                    details: >-
+                      Rate limit exceeded. Maximum 100 requests are allowed
+                      within a 5-minute window.
+        '500':
+          description: Internal Server Error - An error occurred on the server side.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                internal_server_error:
+                  summary: Internal Server Error
+                  value:
+                    code: 500
+                    type: Internal Server Error
+                    correlation_id: b129b8e0e66c41aa9541a30f67e38ce2
+                    details: Internal Server Error
+        default:
+          description: Unexpected Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                unexpected_error:
+                  summary: Unexpected error
+                  value:
+                    code: 500
+                    type: Internal Server Error
+                    correlation_id: b129b8e0e66c41aa9541a30f67e38ce2
+                    details: Internal Server Error
+  /usage/datasets/traces/users:
+    get:
+      tags:
+        - usage
+      summary: Retrieve usage metrics for traces over time, grouped by user
+      description: >
+        Retrieves usage statistics for your organisation over a specified time
+        period. Only search usage is supported. Results can be broken down into
+        time slices, and are separated by service name and user ID.
+      operationId: getUsageByTraceIdByUserId
+      parameters:
+        - name: time_range
+          in: query
+          description: The period for which to calculate usage.
+          required: false
+          schema:
+            type: string
+          example: Last 2 days
+        - name: num_of_slices
+          in: query
+          description: >
+            The num_of_slices parameter defines how the time range is divided
+            into intervals.  It is optional, and if not provided, a default
+            value is applied. The default number of slices is 1 minute
+            granularity for up to 12 hours time range  and 20 minutes
+            granularity for longer than 12 hours time range up to 720 slices. -
+            default for 20 minutes time window: 20 slices - default for 12 hour
+            time window: 720 slices - default for 1 day time window: 72 slices
+            (1 slice per 20 minutes) - default for 10 days time window: 720
+            slices (1 slice per 20 minutes) - default for 30 days time window:
+            720 slices (max number of slices allowed)
+          required: false
+          schema:
+            type: integer
+          example: 10
+        - name: limit
+          in: query
+          description: Maximum number of service names and users to return.
+          schema:
+            maximum: 10000
+            minimum: 0
+            type: integer
+        - name: delta
+          in: query
+          description: >
+            Enables calculation of the difference between the current and
+            previous time range values. When set to true, the response includes
+            a delta object with the computed difference and its relative change.
+            Defaults to false.
+          required: false
+          schema:
+            type: boolean
+          example: true
+        - name: delta_time_range
+          in: query
+          description: >
+            The time period for which to query data for delta comparison. Either
+            `delta_time_range` or both `delta_from_ts` and `delta_to_ts` should
+            be provided if `delta` is enabled. If `delta_time_range` is
+            provided, it will take precedence.
+          required: false
+          schema:
+            type: string
+          example: previous month
+        - name: delta_from_ts
+          in: query
+          description: >
+            The starting unix time in milliseconds for which to query data for
+            delta comparison. Either `delta_time_range` or both `delta_from_ts`
+            and `delta_to_ts` should be provided if `delta` is enabled. If
+            `delta_time_range` is provided, it will take precedence.
+          required: false
+          schema:
+            type: integer
+            format: int64
+          example: 1709251200000
+        - name: delta_to_ts
+          in: query
+          description: >
+            The ending unix time in milliseconds for which to query data for
+            delta comparison. Either `delta_time_range` or both `delta_from_ts`
+            and `delta_to_ts` should be provided if `delta` is enabled. If
+            `delta_time_range` is provided, it will take precedence.
+          required: false
+          schema:
+            type: integer
+            format: int64
+          example: 1711390455601
+      responses:
+        '200':
+          description: Successfully retrieved usage metrics
+          headers:
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UsageByTraceIdByUserId'
+              example:
+                summary:
+                  from_ts: 1787702400000
+                  to_ts: 1787788800000
+                  count: 32161
+                  size: 78732161
+                  traces:
+                    35a7ce70-4bae-45d3-b2b0-44479b69495a:
+                      count: 32000
+                      size: 78732000
+                      users:
+                        432e5851-f697-4ba0-aa99-530906983312:
+                          count: 32000
+                          size: 78732000
+                    8a487675-95e8-4946-ac12-b197fe8bc3c8:
+                      count: 161
+                      size: 161
+                      users:
+                        3756e7d1-966c-4859-8953-89ca7930752e:
+                          count: 161
+                          size: 161
+                timeseries:
+                  - from_ts: 1787702400000
+                    to_ts: 1787706000000
+                    count: 32161
+                    size: 78732161
+                    traces:
+                      35a7ce70-4bae-45d3-b2b0-44479b69495a:
+                        count: 32000
+                        size: 78732000
+                        users:
+                          432e5851-f697-4ba0-aa99-530906983312:
+                            count: 32000
+                            size: 78732000
+                      8a487675-95e8-4946-ac12-b197fe8bc3c8:
+                        count: 161
+                        size: 161
+                        users:
+                          3756e7d1-966c-4859-8953-89ca7930752e:
+                            count: 161
+                            size: 161
+        '400':
+          description: Bad Request - The time range or other parameters are invalid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: >-
+            Forbidden - The user does not have the privileges to view usage
+            metrics
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: Too Many Request - Fair usage limits exceeded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                rate_limit:
+                  summary: Rate limit exceeded
+                  value:
+                    code: 429
+                    type: Too Many Requests
+                    correlation_id: 53909ed43c544531b7a555e295960437
+                    details: >-
+                      Rate limit exceeded. Maximum 100 requests are allowed
+                      within a 5-minute window.
+        '500':
+          description: Internal Server Error - An error occurred on the server side.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                internal_server_error:
+                  summary: Internal Server Error
+                  value:
+                    code: 500
+                    type: Internal Server Error
+                    correlation_id: b129b8e0e66c41aa9541a30f67e38ce2
+                    details: Internal Server Error
+        default:
+          description: Unexpected Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                unexpected_error:
+                  summary: Unexpected error
+                  value:
+                    code: 500
+                    type: Internal Server Error
+                    correlation_id: b129b8e0e66c41aa9541a30f67e38ce2
+                    details: Internal Server Error
+  /usage/datasets/users:
+    get:
+      tags:
+        - usage
+      summary: Retrieve usage metrics over time by dataset type and user
+      description: >
+        Retrieves usage statistics for your organisation over a specified time
+        period. Only search usage is supported. Results can be broken down into
+        time slices, and are separated by dataset type and user ID.
+      operationId: getUsageByDatasetTypeByUserId
+      parameters:
+        - name: time_range
+          in: query
+          description: The period for which to calculate usage.
+          required: false
+          schema:
+            type: string
+          example: Last 2 days
+        - name: num_of_slices
+          in: query
+          description: >
+            The num_of_slices parameter defines how the time range is divided
+            into intervals.  It is optional, and if not provided, a default
+            value is applied. The default number of slices is 1 minute
+            granularity for up to 12 hours time range  and 20 minutes
+            granularity for longer than 12 hours time range up to 720 slices. -
+            default for 20 minutes time window: 20 slices - default for 12 hour
+            time window: 720 slices - default for 1 day time window: 72 slices
+            (1 slice per 20 minutes) - default for 10 days time window: 720
+            slices (1 slice per 20 minutes) - default for 30 days time window:
+            720 slices (max number of slices allowed)
+          required: false
+          schema:
+            type: integer
+          example: 10
+        - name: limit
+          in: query
+          description: Maximum number of dataset types and users to return.
+          schema:
+            maximum: 10000
+            minimum: 0
+            type: integer
+        - name: delta
+          in: query
+          description: >
+            Enables calculation of the difference between the current and
+            previous time range values. When set to true, the response includes
+            a delta object with the computed difference and its relative change.
+            Defaults to false.
+          required: false
+          schema:
+            type: boolean
+          example: true
+        - name: delta_time_range
+          in: query
+          description: >
+            The time period for which to query data for delta comparison. Either
+            `delta_time_range` or both `delta_from_ts` and `delta_to_ts` should
+            be provided if `delta` is enabled. If `delta_time_range` is
+            provided, it will take precedence.
+          required: false
+          schema:
+            type: string
+          example: previous month
+        - name: delta_from_ts
+          in: query
+          description: >
+            The starting unix time in milliseconds for which to query data for
+            delta comparison. Either `delta_time_range` or both `delta_from_ts`
+            and `delta_to_ts` should be provided if `delta` is enabled. If
+            `delta_time_range` is provided, it will take precedence.
+          required: false
+          schema:
+            type: integer
+            format: int64
+          example: 1709251200000
+        - name: delta_to_ts
+          in: query
+          description: >
+            The ending unix time in milliseconds for which to query data for
+            delta comparison. Either `delta_time_range` or both `delta_from_ts`
+            and `delta_to_ts` should be provided if `delta` is enabled. If
+            `delta_time_range` is provided, it will take precedence.
+          required: false
+          schema:
+            type: integer
+            format: int64
+          example: 1711390455601
+      responses:
+        '200':
+          description: Successfully retrieved usage metrics
+          headers:
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UsageByDatasetTypeByUserId'
+              example:
+                summary:
+                  from_ts: 1787702400000
+                  to_ts: 1787788800000
+                  count: 32161
+                  size: 78732161
+                  logs:
+                    count: 32000
+                    size: 78732000
+                    users:
+                      432e5851-f697-4ba0-aa99-530906983312:
+                        count: 32000
+                        size: 78732000
+                  metrics:
+                    count: 146
+                    size: 60
+                    users:
+                      3756e7d1-966c-4859-8953-89ca7930752e:
+                        count: 146
+                        size: 60
+                  traces:
+                    count: 15
+                    size: 100
+                    users:
+                      e80df5e9-d9be-47e8-826b-9edf6a3aed27:
+                        count: 15
+                        size: 100
+                timeseries:
+                  - from_ts: 1787702400000
+                    to_ts: 1787706000000
+                    count: 32161
+                    size: 78732161
+                    logs:
+                      count: 32000
+                      size: 78732000
+                      users:
+                        432e5851-f697-4ba0-aa99-530906983312:
+                          count: 32000
+                          size: 78732000
+                    metrics:
+                      count: 146
+                      size: 60
+                      users:
+                        3756e7d1-966c-4859-8953-89ca7930752e:
+                          count: 146
+                          size: 60
+                    traces:
+                      count: 15
+                      size: 100
+                      users:
+                        e80df5e9-d9be-47e8-826b-9edf6a3aed27:
+                          count: 15
+                          size: 100
+        '400':
+          description: Bad Request - The time range or other parameters are invalid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: >-
+            Forbidden - The user does not have the privileges to view usage
+            metrics
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: Too Many Request - Fair usage limits exceeded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                rate_limit:
+                  summary: Rate limit exceeded
+                  value:
+                    code: 429
+                    type: Too Many Requests
+                    correlation_id: 53909ed43c544531b7a555e295960437
+                    details: >-
+                      Rate limit exceeded. Maximum 100 requests are allowed
+                      within a 5-minute window.
+        '500':
+          description: Internal Server Error - An error occurred on the server side.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                internal_server_error:
+                  summary: Internal Server Error
+                  value:
+                    code: 500
+                    type: Internal Server Error
+                    correlation_id: b129b8e0e66c41aa9541a30f67e38ce2
+                    details: Internal Server Error
+        default:
+          description: Unexpected Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                unexpected_error:
+                  summary: Unexpected error
+                  value:
+                    code: 500
+                    type: Internal Server Error
+                    correlation_id: b129b8e0e66c41aa9541a30f67e38ce2
+                    details: Internal Server Error
+  /usage/parsers:
+    get:
+      tags:
+        - usage
+      summary: Retrieve usage metrics for parsers over time
+      description: >
+        Retrieves usage statistics for your organisation over a specified time
+        period. Only ingestion usage is supported. Results can be broken down
+        into time slices, and are separated by parser ID and log ID.
+      operationId: getUsageByParserIdByLogId
+      parameters:
+        - name: time_range
+          in: query
+          description: The period for which to calculate usage.
+          required: false
+          schema:
+            type: string
+          example: Last 2 days
+        - name: num_of_slices
+          in: query
+          description: >
+            The num_of_slices parameter defines how the time range is divided
+            into intervals.  It is optional, and if not provided, a default
+            value is applied. The default number of slices is 1 minute
+            granularity for up to 12 hours time range  and 20 minutes
+            granularity for longer than 12 hours time range up to 720 slices. -
+            default for 20 minutes time window: 20 slices - default for 12 hour
+            time window: 720 slices - default for 1 day time window: 72 slices
+            (1 slice per 20 minutes) - default for 10 days time window: 720
+            slices (1 slice per 20 minutes) - default for 30 days time window:
+            720 slices (max number of slices allowed)
+          required: false
+          schema:
+            type: integer
+          example: 10
+        - name: delta
+          in: query
+          description: >
+            Enables calculation of the difference between the current and
+            previous time range values. When set to true, the response includes
+            a delta object with the computed difference and its relative change.
+            Defaults to false.
+          required: false
+          schema:
+            type: boolean
+          example: true
+        - name: delta_time_range
+          in: query
+          description: >
+            The time period for which to query data for delta comparison. Either
+            `delta_time_range` or both `delta_from_ts` and `delta_to_ts` should
+            be provided if `delta` is enabled. If `delta_time_range` is
+            provided, it will take precedence.
+          required: false
+          schema:
+            type: string
+          example: previous month
+        - name: delta_from_ts
+          in: query
+          description: >
+            The starting unix time in milliseconds for which to query data for
+            delta comparison. Either `delta_time_range` or both `delta_from_ts`
+            and `delta_to_ts` should be provided if `delta` is enabled. If
+            `delta_time_range` is provided, it will take precedence.
+          required: false
+          schema:
+            type: integer
+            format: int64
+          example: 1709251200000
+        - name: delta_to_ts
+          in: query
+          description: >
+            The ending unix time in milliseconds for which to query data for
+            delta comparison. Either `delta_time_range` or both `delta_from_ts`
+            and `delta_to_ts` should be provided if `delta` is enabled. If
+            `delta_time_range` is provided, it will take precedence.
+          required: false
+          schema:
+            type: integer
+            format: int64
+          example: 1711390455601
+      responses:
+        '200':
+          description: Successfully retrieved usage metrics
+          headers:
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UsageByParserIdByLogId'
+              example:
+                summary:
+                  from_ts: 1787702400000
+                  to_ts: 1787788800000
+                  count: 32161
+                  size: 78732161
+                  parsers:
+                    7f06bb9e-20dd-478c-9061-34da07d154ad:
+                      count: 32161
+                      size: 78732161
+                      logs:
+                        35a7ce70-4bae-45d3-b2b0-44479b69495a:
+                          count: 32000
+                          size: 78732000
+                        8a487675-95e8-4946-ac12-b197fe8bc3c8:
+                          count: 161
+                          size: 161
+                timeseries:
+                  - from_ts: 1787702400000
+                    to_ts: 1787706000000
+                    count: 32161
+                    size: 78732161
+                    parsers:
+                      7f06bb9e-20dd-478c-9061-34da07d154ad:
+                        count: 32161
+                        size: 78732161
+                        logs:
+                          35a7ce70-4bae-45d3-b2b0-44479b69495a:
+                            count: 32000
+                            size: 78732000
+                          8a487675-95e8-4946-ac12-b197fe8bc3c8:
+                            count: 161
+                            size: 161
+        '400':
+          description: Bad Request - The time range or other parameters are invalid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: >-
+            Forbidden - The user does not have the privileges to view usage
+            metrics
           content:
             application/json:
               schema:
@@ -11329,7 +13327,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Tag'
+                $ref: '#/components/schemas/TagResponse'
         '400':
           description: Bad Request - The body in the request is invalid.
           content:
@@ -11421,7 +13419,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Tag'
+                $ref: '#/components/schemas/TagResponse'
         '400':
           description: Bad Request - The body in the request is invalid.
           content:
@@ -12491,7 +14489,9 @@ paths:
       parameters:
         - name: resource_type
           in: path
-          description: The type of resource (e.g., "logset", "dataset").
+          description: >-
+            The type of resource, in lower case (e.g., "log", "logset",
+            "apikey"). An unsupported value returns 400.
           required: true
           schema:
             type: string
@@ -13313,7 +15313,7 @@ paths:
           in: query
           description: >
             Enables calculation of the difference between the current and
-            previous time range values.  When set to true, the response includes
+            previous time range values. When set to true, the response includes
             a delta object with the computed difference and its relative change.
           required: false
           schema:
@@ -13441,6 +15441,425 @@ paths:
                 description: Map of the query/formula name and the related timeseries
         '404':
           description: Not Found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: Too Many Request - Fair usage limits exceeded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                rate_limit:
+                  summary: Rate limit exceeded
+                  value:
+                    code: 429
+                    type: Too Many Requests
+                    correlation_id: 53909ed43c544531b7a555e295960437
+                    details: >-
+                      Rate limit exceeded. Maximum 100 requests are allowed
+                      within a 5-minute window.
+        '500':
+          description: Internal Server Error - An error occurred on the server side.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                internal_server_error:
+                  summary: Internal Server Error
+                  value:
+                    code: 500
+                    type: Internal Server Error
+                    correlation_id: b129b8e0e66c41aa9541a30f67e38ce2
+                    details: Internal Server Error
+        default:
+          description: Unexpected Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                unexpected_error:
+                  summary: Unexpected error
+                  value:
+                    code: 500
+                    type: Internal Server Error
+                    correlation_id: b129b8e0e66c41aa9541a30f67e38ce2
+                    details: Internal Server Error
+  /metrics/definitions:
+    get:
+      tags:
+        - metric-definitions
+      summary: Retrieve the list of metric definitions
+      description: >
+        Returns a list of metrics, this list will include both metrics created
+        via the post API and OTEL metrics that have  been auto registered.
+      operationId: listMetricDefinitions
+      parameters:
+        - name: metric_type
+          in: query
+          description: Filters the list of metrics returned by metric type
+          schema:
+            type: string
+            default: ALL
+            enum:
+              - COUNTER
+              - UP_DOWN_COUNTER
+              - GAUGE
+              - HISTOGRAM
+        - name: source_type
+          in: query
+          description: Filters the list of metrics returned by source metric type
+          schema:
+            type: string
+            default: ALL
+            enum:
+              - LOG_BASED_METRIC
+              - METRIC_BASED_METRIC
+      responses:
+        '200':
+          description: Successfully retrieved the list of available metric definitions
+          headers:
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  definitions:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/MetricDefinition'
+              examples:
+                multiple_metric_definitions:
+                  summary: List of metric definitions
+                  description: Example response showing various types of metric definitions
+                  value:
+                    definitions:
+                      - id: 6ba7b810-9dad-11d1-80b4-00c04fd430c8
+                        name: api_response_time
+                        description: >-
+                          Tracks response time for API endpoints in production
+                          environment
+                        queries:
+                          - name: production_api_response_time
+                            select:
+                              - response_time_ms
+                            aggregation:
+                              - time: avg
+                                reduce_to: avg
+                            from_expr: >-
+                              environment = 'production' AND service =
+                              'api-gateway'
+                            where: response_time_ms > 0
+                            groups:
+                              - endpoint
+                      - id: f47ac10b-58cc-4372-a567-0e02b2c3d479
+                        name: api_error_count
+                        description: >-
+                          Counts the number of 4xx and 5xx HTTP errors per
+                          minute
+                        queries:
+                          - name: http_error_count
+                            select:
+                              - '*'
+                            aggregation:
+                              - time: count
+                                reduce_to: sum
+                            from_expr: >-
+                              environment = 'production' and log_type =
+                              'load-balancer'
+                            where: status_code >= 500
+                          - name: exception_count_query
+                            select:
+                              - '*'
+                            aggregation:
+                              - time: count
+                                reduce_to: sum
+                            from_expr: environment = 'production' and log_type = 'app'
+                            where: '''Exception'' OR ''Error'''
+                        formulas:
+                          - name: total_errors
+                            expression: http_error_count + exception_count
+                            aggregation:
+                              reduce_to: avg
+                      - id: e58ed763-928c-4155-bee9-fdbaaadc15f3
+                        name: app_memory_usage
+                        description: Tracks application memory usage in MB
+                        queries:
+                          - name: memory_usage_query
+                            select:
+                              - memory_used_mb
+                            aggregation:
+                              - time: max
+                                reduce_to: max
+                            from_expr: service = 'api-gateway'
+                            where: memory_used_mb IS NOT NULL
+                            groups:
+                              - hostname
+        '403':
+          description: >-
+            Forbidden - The user does not have the privileges to list metric
+            definitions
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: Too Many Request - Fair usage limits exceeded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                rate_limit:
+                  summary: Rate limit exceeded
+                  value:
+                    code: 429
+                    type: Too Many Requests
+                    correlation_id: 53909ed43c544531b7a555e295960437
+                    details: >-
+                      Rate limit exceeded. Maximum 100 requests are allowed
+                      within a 5-minute window.
+        '500':
+          description: Internal Server Error - An error occurred on the server side.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                internal_server_error:
+                  summary: Internal Server Error
+                  value:
+                    code: 500
+                    type: Internal Server Error
+                    correlation_id: b129b8e0e66c41aa9541a30f67e38ce2
+                    details: Internal Server Error
+        default:
+          description: Unexpected Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                unexpected_error:
+                  summary: Unexpected error
+                  value:
+                    code: 500
+                    type: Internal Server Error
+                    correlation_id: b129b8e0e66c41aa9541a30f67e38ce2
+                    details: Internal Server Error
+    post:
+      tags:
+        - metric-definitions
+      summary: Create a metric definition
+      description: >
+        Save a metric definition. This view may be precomputed for fast
+        retrieval later in dashboards.   If not suitable for precomputation, a
+        search will be used to build the timeseries on demand.   Returns a
+        unique `id` that can later be used with GET to retrieve timeseries
+        results.
+      operationId: createMetricDefinition
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MetricDefinition'
+            examples:
+              api_response_time_metric:
+                summary: API Response Time Metric
+                description: Metric definition for tracking API response times
+                value:
+                  name: api_response_time
+                  description: >-
+                    Tracks response time for API endpoints in production
+                    environment
+                  queries:
+                    - name: production_api_response_time
+                      select:
+                        - response_time_ms
+                      aggregation:
+                        - time: avg
+                          reduce_to: avg
+                      from_expr: environment = 'production' AND service = 'api-gateway'
+                      where: endpoint LIKE '/api/v1/%' AND response_time_ms > 0
+                      groups:
+                        - endpoint
+                        - method
+                  formulas:
+                    - name: response_time_seconds
+                      expression: production_api_response_time / 1000
+              error_count_metric:
+                summary: Error Count Counter
+                description: Counter metric for tracking 4xx and 5xx errors
+                value:
+                  name: api_error_count
+                  description: Counts the number of 4xx and 5xx HTTP errors
+                  queries:
+                    - name: error_count_query
+                      select:
+                        - '*'
+                      aggregation:
+                        - time: count
+                          reduce_to: sum
+                      from_expr: environment = 'production'
+                      where: status_code >= 400
+                      groups:
+                        - status_code
+                        - service
+                        - endpoint
+              memory_usage_gauge:
+                summary: Memory Usage Gauge
+                description: Gauge metric for monitoring application memory usage
+                value:
+                  name: app_memory_usage
+                  description: Tracks application memory usage in MB
+                  queries:
+                    - name: memory_usage_query
+                      select:
+                        - memory_used_mb
+                      aggregation:
+                        - time: max
+                          reduce_to: max
+                      from_expr: service = 'api-gateway'
+                      where: memory_used_mb IS NOT NULL
+                      groups:
+                        - hostname
+                        - pod_name
+                      unit_config:
+                        type: data_size
+                        input: bytes
+                        output: auto
+        required: true
+      responses:
+        '201':
+          description: Metric definition created successfully
+          headers:
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MetricDefinition'
+              examples:
+                created_metric_definition:
+                  summary: Successfully created metric definition
+                  description: Response after creating a new metric definition
+                  value:
+                    id: 6ba7b810-9dad-11d1-80b4-00c04fd430c8
+                    name: api_response_time
+                    description: >-
+                      Tracks response time for API endpoints in production
+                      environment
+                    queries:
+                      - name: production_api_response_time
+                        select:
+                          - response_time_ms
+                        aggregation:
+                          - time: p95
+                            reduce_to: avg
+                        from_expr: environment = 'production' AND service = 'api-gateway'
+                        where: >-
+                          endpoint LIKE '/api/v1/%' AND response_time_ms IS NOT
+                          NULL
+                        groups:
+                          - endpoint
+                          - method
+  /metrics/definitions/{metric_definition_id}:
+    get:
+      tags:
+        - metric-definitions
+      summary: Get a metric definition
+      operationId: getMetricDefinition
+      parameters:
+        - name: metric_definition_id
+          in: path
+          description: The ID of the metric definition to retrieve
+          required: true
+          schema:
+            type: string
+            format: uuid
+          example: 41521f35-1b06-41f0-9cdc-9a938b5739d1
+      responses:
+        '200':
+          description: Metric definition retrieved successfully
+          headers:
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MetricDefinition'
+        '404':
+          description: Not Found - The metric definition is not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        default:
+          description: Unexpected Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                unexpected_error:
+                  summary: Unexpected error
+                  value:
+                    code: 500
+                    type: Internal Server Error
+                    correlation_id: b129b8e0e66c41aa9541a30f67e38ce2
+                    details: Internal Server Error
+    delete:
+      tags:
+        - metric-definitions
+      summary: Delete an metric definition
+      operationId: deleteMetricDefinition
+      parameters:
+        - name: metric_definition_id
+          in: path
+          description: The ID of the metric definition to delete
+          required: true
+          schema:
+            type: string
+            format: uuid
+          example: 41521f35-1b06-41f0-9cdc-9a938b5739d1
+      responses:
+        '204':
+          description: Metric definition deleted successfully
+          headers:
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
+        '403':
+          description: >-
+            Forbidden - The user does not have the privileges to delete a metric
+            definition.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Not Found - The metric definition is not found
           content:
             application/json:
               schema:
@@ -15059,8 +17478,9 @@ components:
         where:
           type: string
           description: >-
-            Filter expression used to resolve datasets. At least one of "where"
-            or "from_expr" must be provided.
+            A full query starting with SELECT (e.g. `SELECT * WHERE status =
+            'error'`). A filter that is not a full query returns 400. Provide at
+            least one of "where" or "from_expr".
           example: SELECT * WHERE auth_success = 'false' GROUP BY user_id
         from_expr:
           type: string
@@ -15071,8 +17491,9 @@ components:
         time_range:
           type: string
           description: >-
-            Time range to resolve the datasets. Mutually-exclusive with
-            `from_ts` and `to_ts`.
+            Time range to resolve the datasets. A time range is required, either
+            this or both `from_ts` and `to_ts`; a request without one is
+            rejected with 400. Mutually-exclusive with `from_ts` and `to_ts`.
           example: Last 10 minutes
         from_ts:
           type: integer
@@ -15895,8 +18316,9 @@ components:
     OrgAccessList:
       type: object
       properties:
-        items:
+        members:
           type: array
+          description: List of user and group access entries for the organization
           items:
             $ref: '#/components/schemas/OrgAccess'
     CreateMonitorRequest:
@@ -19419,18 +21841,22 @@ components:
             from_ts:
               type: integer
               description: Start of the time range (epoch milliseconds).
+              format: int64
               example: 1787702400000
             to_ts:
               type: integer
               description: End of the time range (epoch milliseconds).
+              format: int64
               example: 1787788800000
             count:
               type: integer
               description: Total number of events.
+              format: int64
               example: 32161
             size:
               type: integer
               description: Total size of events in bytes.
+              format: int64
               example: 78732161
             logs:
               type: object
@@ -19447,6 +21873,11 @@ components:
               additionalProperties:
                 $ref: '#/components/schemas/UsageItem'
               description: Usage information specific to traces.
+            delta:
+              type: object
+              additionalProperties:
+                $ref: '#/components/schemas/UsageDelta'
+              description: Delta of usage between periods.
           description: Summary of total usage for the time range.
         timeseries:
           type: array
@@ -19457,18 +21888,22 @@ components:
               from_ts:
                 type: integer
                 description: Start of the time slice (epoch milliseconds).
+                format: int64
                 example: 1787702400000
               to_ts:
                 type: integer
                 description: End of the time slice (epoch milliseconds).
+                format: int64
                 example: 1787706000000
               count:
                 type: integer
                 description: Total number of events for this time slice.
+                format: int64
                 example: 32161
               size:
                 type: integer
                 description: Total size of events in bytes for this time slice.
+                format: int64
                 example: 78732161
               logs:
                 type: object
@@ -19491,24 +21926,33 @@ components:
             from_ts:
               type: integer
               description: Start of the time range (epoch milliseconds).
+              format: int64
               example: 1787702400000
             to_ts:
               type: integer
               description: End of the time range (epoch milliseconds).
+              format: int64
               example: 1787788800000
             count:
               type: integer
               description: Total number of events.
+              format: int64
               example: 32161
             size:
               type: integer
               description: Total size of events in bytes.
+              format: int64
               example: 78732161
             logs:
               type: object
               additionalProperties:
                 $ref: '#/components/schemas/UsageItem'
               description: Usage information per log ID for the time range.
+            delta:
+              type: object
+              additionalProperties:
+                $ref: '#/components/schemas/UsageDelta'
+              description: Delta of usage between periods.
           description: Summary of total usage for the time range.
         timeseries:
           type: array
@@ -19519,18 +21963,22 @@ components:
               from_ts:
                 type: integer
                 description: Start of the time slice (epoch milliseconds).
+                format: int64
                 example: 1787702400000
               to_ts:
                 type: integer
                 description: End of the time slice (epoch milliseconds).
+                format: int64
                 example: 1787706000000
               count:
                 type: integer
                 description: Total number of events for this time slice.
+                format: int64
                 example: 32161
               size:
                 type: integer
                 description: Total size of events in bytes for this time slice.
+                format: int64
                 example: 78732161
               logs:
                 type: object
@@ -19545,10 +21993,12 @@ components:
             from_ts:
               type: integer
               description: Start of the time range (epoch milliseconds).
+              format: int64
               example: 1787702400000
             to_ts:
               type: integer
               description: End of the time range (epoch milliseconds).
+              format: int64
               example: 1787788800000
             logs:
               type: object
@@ -19573,6 +22023,21 @@ components:
                           description: Ratio of total events for this log and parser.
                           format: double
                           example: 0.5
+                        delta:
+                          type: object
+                          additionalProperties:
+                            $ref: '#/components/schemas/UsageDelta'
+                          description: Delta of usage between periods.
+                  delta:
+                    type: object
+                    additionalProperties:
+                      $ref: '#/components/schemas/UsageDelta'
+                    description: Delta of usage between periods.
+            delta:
+              type: object
+              additionalProperties:
+                $ref: '#/components/schemas/UsageDelta'
+              description: Delta of usage between periods.
           description: Summary of total usage for the time range.
         timeseries:
           type: array
@@ -19583,10 +22048,12 @@ components:
               from_ts:
                 type: integer
                 description: Start of the time slice (epoch milliseconds).
+                format: int64
                 example: 1787702400000
               to_ts:
                 type: integer
                 description: End of the time slice (epoch milliseconds).
+                format: int64
                 example: 1787706000000
               logs:
                 type: object
@@ -19624,24 +22091,33 @@ components:
             from_ts:
               type: integer
               description: Start of the time range (epoch milliseconds).
+              format: int64
               example: 1787702400000
             to_ts:
               type: integer
               description: End of the time range (epoch milliseconds).
+              format: int64
               example: 1787788800000
             count:
               type: integer
               description: Total number of events.
+              format: int64
               example: 32161
             size:
               type: integer
               description: Total size of events in bytes.
+              format: int64
               example: 78732161
             logs:
               type: object
               additionalProperties:
                 $ref: '#/components/schemas/UsageItemByUserId'
               description: Usage information per log ID for the time range.
+            delta:
+              type: object
+              additionalProperties:
+                $ref: '#/components/schemas/UsageDelta'
+              description: Delta of usage between periods.
           description: Summary of total usage for the time range.
         timeseries:
           type: array
@@ -19652,18 +22128,22 @@ components:
               from_ts:
                 type: integer
                 description: Start of the time slice (epoch milliseconds).
+                format: int64
                 example: 1787702400000
               to_ts:
                 type: integer
                 description: End of the time slice (epoch milliseconds).
+                format: int64
                 example: 1787706000000
               count:
                 type: integer
                 description: Total number of events for this time slice.
+                format: int64
                 example: 32161
               size:
                 type: integer
                 description: Total size of events in bytes for this time slice.
+                format: int64
                 example: 78732161
               logs:
                 type: object
@@ -19678,24 +22158,33 @@ components:
             from_ts:
               type: integer
               description: Start of the time range (epoch milliseconds).
+              format: int64
               example: 1787702400000
             to_ts:
               type: integer
               description: End of the time range (epoch milliseconds).
+              format: int64
               example: 1787788800000
             count:
               type: integer
               description: Total number of events.
+              format: int64
               example: 32161
             size:
               type: integer
               description: Total size of events in bytes.
+              format: int64
               example: 78732161
             metrics:
               type: object
               additionalProperties:
                 $ref: '#/components/schemas/UsageItem'
               description: Usage information per metric ID for the time range.
+            delta:
+              type: object
+              additionalProperties:
+                $ref: '#/components/schemas/UsageDelta'
+              description: Delta of usage between periods.
           description: Summary of total usage for the time range.
         timeseries:
           type: array
@@ -19706,18 +22195,22 @@ components:
               from_ts:
                 type: integer
                 description: Start of the time slice (epoch milliseconds).
+                format: int64
                 example: 1787702400000
               to_ts:
                 type: integer
                 description: End of the time slice (epoch milliseconds).
+                format: int64
                 example: 1787706000000
               count:
                 type: integer
                 description: Total number of events for this time slice.
+                format: int64
                 example: 32161
               size:
                 type: integer
                 description: Total size of events in bytes for this time slice.
+                format: int64
                 example: 78732161
               metrics:
                 type: object
@@ -19732,24 +22225,33 @@ components:
             from_ts:
               type: integer
               description: Start of the time range (epoch milliseconds).
+              format: int64
               example: 1787702400000
             to_ts:
               type: integer
               description: End of the time range (epoch milliseconds).
+              format: int64
               example: 1787788800000
             count:
               type: integer
               description: Total number of events.
+              format: int64
               example: 32161
             size:
               type: integer
               description: Total size of events in bytes.
+              format: int64
               example: 78732161
             metrics:
               type: object
               additionalProperties:
                 $ref: '#/components/schemas/UsageItemByUserId'
               description: Usage information per metric ID for the time range.
+            delta:
+              type: object
+              additionalProperties:
+                $ref: '#/components/schemas/UsageDelta'
+              description: Delta of usage between periods.
           description: Summary of total usage for the time range.
         timeseries:
           type: array
@@ -19760,18 +22262,22 @@ components:
               from_ts:
                 type: integer
                 description: Start of the time slice (epoch milliseconds).
+                format: int64
                 example: 1787702400000
               to_ts:
                 type: integer
                 description: End of the time slice (epoch milliseconds).
+                format: int64
                 example: 1787706000000
               count:
                 type: integer
                 description: Total number of events for this time slice.
+                format: int64
                 example: 32161
               size:
                 type: integer
                 description: Total size of events in bytes for this time slice.
+                format: int64
                 example: 78732161
               metrics:
                 type: object
@@ -19786,24 +22292,33 @@ components:
             from_ts:
               type: integer
               description: Start of the time range (epoch milliseconds).
+              format: int64
               example: 1787702400000
             to_ts:
               type: integer
               description: End of the time range (epoch milliseconds).
+              format: int64
               example: 1787788800000
             count:
               type: integer
               description: Total number of events.
+              format: int64
               example: 32161
             size:
               type: integer
               description: Total size of events in bytes.
+              format: int64
               example: 78732161
             traces:
               type: object
               additionalProperties:
                 $ref: '#/components/schemas/UsageItem'
               description: Usage information per service name for the time range.
+            delta:
+              type: object
+              additionalProperties:
+                $ref: '#/components/schemas/UsageDelta'
+              description: Delta of usage between periods.
           description: Summary of total usage for the time range.
         timeseries:
           type: array
@@ -19814,18 +22329,22 @@ components:
               from_ts:
                 type: integer
                 description: Start of the time slice (epoch milliseconds).
+                format: int64
                 example: 1787702400000
               to_ts:
                 type: integer
                 description: End of the time slice (epoch milliseconds).
+                format: int64
                 example: 1787706000000
               count:
                 type: integer
                 description: Total number of events for this time slice.
+                format: int64
                 example: 32161
               size:
                 type: integer
                 description: Total size of events in bytes for this time slice.
+                format: int64
                 example: 78732161
               traces:
                 type: object
@@ -19841,24 +22360,33 @@ components:
             from_ts:
               type: integer
               description: Start of the time range (epoch milliseconds).
+              format: int64
               example: 1787702400000
             to_ts:
               type: integer
               description: End of the time range (epoch milliseconds).
+              format: int64
               example: 1787788800000
             count:
               type: integer
               description: Total number of events.
+              format: int64
               example: 32161
             size:
               type: integer
               description: Total size of events in bytes.
+              format: int64
               example: 78732161
             traces:
               type: object
               additionalProperties:
                 $ref: '#/components/schemas/UsageItemByUserId'
               description: Usage information per service name and user for the time range.
+            delta:
+              type: object
+              additionalProperties:
+                $ref: '#/components/schemas/UsageDelta'
+              description: Delta of usage between periods.
           description: Summary of total usage for the time range.
         timeseries:
           type: array
@@ -19869,18 +22397,22 @@ components:
               from_ts:
                 type: integer
                 description: Start of the time slice (epoch milliseconds).
+                format: int64
                 example: 1787702400000
               to_ts:
                 type: integer
                 description: End of the time slice (epoch milliseconds).
+                format: int64
                 example: 1787706000000
               count:
                 type: integer
                 description: Total number of events for this time slice.
+                format: int64
                 example: 32161
               size:
                 type: integer
                 description: Total size of events in bytes for this time slice.
+                format: int64
                 example: 78732161
               traces:
                 type: object
@@ -19898,18 +22430,22 @@ components:
             from_ts:
               type: integer
               description: Start of the time range (epoch milliseconds).
+              format: int64
               example: 1787702400000
             to_ts:
               type: integer
               description: End of the time range (epoch milliseconds).
+              format: int64
               example: 1787788800000
             count:
               type: integer
               description: Total number of events.
+              format: int64
               example: 32161
             size:
               type: integer
               description: Total size of events in bytes.
+              format: int64
               example: 78732161
             logs:
               type: object
@@ -19926,6 +22462,11 @@ components:
               additionalProperties:
                 $ref: '#/components/schemas/UsageItemByUserId'
               description: Usage information specific to traces.
+            delta:
+              type: object
+              additionalProperties:
+                $ref: '#/components/schemas/UsageDelta'
+              description: Delta of usage between periods.
           description: Summary of total usage for the time range.
         timeseries:
           type: array
@@ -19936,18 +22477,22 @@ components:
               from_ts:
                 type: integer
                 description: Start of the time slice (epoch milliseconds).
+                format: int64
                 example: 1787702400000
               to_ts:
                 type: integer
                 description: End of the time slice (epoch milliseconds).
+                format: int64
                 example: 1787706000000
               count:
                 type: integer
                 description: Total number of events for this time slice.
+                format: int64
                 example: 32161
               size:
                 type: integer
                 description: Total size of events in bytes for this time slice.
+                format: int64
                 example: 78732161
               logs:
                 type: object
@@ -19970,24 +22515,33 @@ components:
             from_ts:
               type: integer
               description: Start of the time range (epoch milliseconds).
+              format: int64
               example: 1787702400000
             to_ts:
               type: integer
               description: End of the time range (epoch milliseconds).
+              format: int64
               example: 1787788800000
             count:
               type: integer
               description: Total number of events.
+              format: int64
               example: 32161
             size:
               type: integer
               description: Total size of events in bytes.
+              format: int64
               example: 78732161
             parsers:
               type: object
               additionalProperties:
                 $ref: '#/components/schemas/UsageItemByLogId'
               description: Usage information per parser ID for the time range.
+            delta:
+              type: object
+              additionalProperties:
+                $ref: '#/components/schemas/UsageDelta'
+              description: Delta of usage between periods.
           description: Summary of total usage for the time range.
         timeseries:
           type: array
@@ -19998,18 +22552,22 @@ components:
               from_ts:
                 type: integer
                 description: Start of the time slice (epoch milliseconds).
+                format: int64
                 example: 1787702400000
               to_ts:
                 type: integer
                 description: End of the time slice (epoch milliseconds).
+                format: int64
                 example: 1787706000000
               count:
                 type: integer
                 description: Total number of events for this time slice.
+                format: int64
                 example: 32161
               size:
                 type: integer
                 description: Total size of events in bytes for this time slice.
+                format: int64
                 example: 78732161
               parsers:
                 type: object
@@ -20292,6 +22850,111 @@ components:
           type: string
           description: The team ID of the Vercel integration
           example: team_1234567890
+    ListSupabaseIntegrationsResponse:
+      required:
+        - integrations
+      type: object
+      properties:
+        integrations:
+          type: array
+          items:
+            required:
+              - id
+              - name
+            type: object
+            properties:
+              id:
+                type: string
+                description: >-
+                  The ID of the Bronto integration holding the Supabase
+                  connection
+                example: 3f1c2a9e-8d4b-4c7a-9e2f-6b5d1a0c7e84
+              name:
+                type: string
+                description: The name of the integration
+                example: Supabase
+    ConnectSupabaseIntegrationRequest:
+      required:
+        - code
+        - code_verifier
+        - redirect_uri
+      type: object
+      properties:
+        code:
+          minLength: 1
+          type: string
+          description: >-
+            The authorization code provided by Supabase on the redirect URI. It
+            can only be used once.
+          example: 9f1c6d0e-5b7a-4a52-8c43-2f6f0b1d7e90
+        code_verifier:
+          minLength: 1
+          type: string
+          description: >-
+            The PKCE code verifier whose challenge was sent to Supabase when
+            requesting the code
+          example: dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk
+        redirect_uri:
+          minLength: 1
+          type: string
+          description: >-
+            The redirect URI the code was requested with. It must be one of
+            those allowed by Bronto.
+          example: https://app.eu.bronto.io/settings/integrations/supabase/auth
+    CreateSupabaseDrainsRequest:
+      type: object
+      properties:
+        projects:
+          type: array
+          description: >
+            The Supabase projects to create drains for. All the projects of the
+            connected Supabase account if omitted, null
+
+            or empty. The name of a project is used to name its drain and its
+            dataset.
+          nullable: true
+          items:
+            $ref: '#/components/schemas/SupabaseProjectReference'
+    DeleteSupabaseDrainsRequest:
+      type: object
+      properties:
+        projects:
+          type: array
+          description: >
+            The Supabase projects to delete the drains of. All the projects of
+            the connected Supabase account if omitted, null
+
+            or empty.
+          nullable: true
+          items:
+            $ref: '#/components/schemas/SupabaseProjectReference'
+      additionalProperties: false
+    ListSupabaseProjectsResponse:
+      required:
+        - projects
+      type: object
+      properties:
+        projects:
+          type: array
+          items:
+            required:
+              - has_log_drain
+              - id
+              - name
+            type: object
+            properties:
+              id:
+                type: string
+                description: The ID (ref) of the Supabase project
+                example: abcdefghijklmnopqrst
+              name:
+                type: string
+                description: The name of the Supabase project
+                example: my-project
+              has_log_drain:
+                type: boolean
+                description: Whether the project has a log drain to Bronto.
+                example: true
     WebhookIntegrationResource:
       required:
         - id
@@ -21438,6 +24101,21 @@ components:
           example: production
         entity:
           $ref: '#/components/schemas/Entity'
+    TagResponse:
+      required:
+        - entity
+        - name
+        - value
+      type: object
+      properties:
+        name:
+          type: string
+          example: environment
+        value:
+          type: string
+          example: production
+        entity:
+          $ref: '#/components/schemas/TagEntityRef'
     DeleteTag:
       required:
         - entity
@@ -21455,7 +24133,7 @@ components:
     TagWithValues:
       required:
         - name
-        - values
+        - value
       type: object
       properties:
         name:
@@ -21464,10 +24142,11 @@ components:
           type: string
           description: The name of the tag, a tag name must be unique per entity.
           example: environment
-        values:
-          minLength: 1
+        value:
           maxItems: 100
+          minItems: 1
           type: array
+          description: The values this tag has, each with the entities that carry it.
           items:
             $ref: '#/components/schemas/TagValue'
     Limit:
@@ -23728,33 +26407,30 @@ components:
     OrgAccess:
       type: object
       properties:
-        members:
+        type:
+          type: string
+          description: Whether this access record is for a user or a group
+          enum:
+            - USER
+            - GROUP
+        id:
+          type: string
+          description: The user ID or group ID
+        roles:
           type: array
-          description: List of user and group access entries for the organization
+          description: List of role IDs or names assigned to the user/group
           items:
-            type: object
-            properties:
-              type:
-                type: string
-                description: Whether this access record is for a user or a group
-                enum:
-                  - user
-                  - group
-              id:
-                type: string
-                description: The user ID or group ID
-              roles:
-                type: array
-                description: List of role IDs or names assigned to the user/group
-                items:
-                  type: string
-              status:
-                type: string
-                description: Access status (e.g., active, invited, revoked)
-              createdAt:
-                type: integer
-                description: Timestamp of when access was granted (epoch millis)
-                format: int64
+            type: string
+        status:
+          type: string
+          description: Access status (e.g., active, invited, revoked)
+        created_at:
+          type: integer
+          description: Timestamp of when access was granted (epoch millis)
+          format: int64
+        metadata:
+          type: object
+          description: Optional metadata for the user or group
     Formula:
       required:
         - expression
@@ -24237,11 +26913,51 @@ components:
         count:
           type: integer
           description: Total number of events.
+          format: int64
           example: 32161
         size:
           type: integer
           description: Total size of events in bytes.
+          format: int64
           example: 78732161
+        delta:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/UsageDelta'
+          description: Delta of usage between periods.
+    UsageDelta:
+      type: object
+      properties:
+        from_ts:
+          type: integer
+          description: Start of the delta time range (epoch milliseconds).
+          format: int64
+          example: 1787702400000
+        to_ts:
+          type: integer
+          description: End of the delta time range (epoch milliseconds).
+          format: int64
+          example: 1787788800000
+        count:
+          type: integer
+          description: Total number of events.
+          format: int64
+          example: 32161
+        size:
+          type: integer
+          description: Total size of events in bytes.
+          format: int64
+          example: 78732161
+        delta_value:
+          type: integer
+          description: Delta value of total size of events in bytes.
+          format: int64
+          example: 49760
+        delta_factor:
+          type: number
+          description: Delta factor of total size of events in bytes.
+          format: double
+          example: 0.0006
     UsageItemByUserId:
       type: object
       properties:
@@ -24278,6 +26994,22 @@ components:
           example: true
           default: true
       additionalProperties: false
+    SupabaseProjectReference:
+      required:
+        - id
+        - name
+      type: object
+      properties:
+        id:
+          minLength: 1
+          type: string
+          description: The ID (ref) of the Supabase project
+          example: abcdefghijklmnopqrst
+        name:
+          minLength: 1
+          type: string
+          description: The name of the Supabase project
+          example: my-project
     SearchDetails:
       type: object
       properties:
@@ -24578,7 +27310,9 @@ components:
           format: uuid
         type:
           type: string
-          description: The type of the entity e.g. log
+          description: >-
+            Accepts lowercase names and the uppercase names returned by the tag
+            API.
           enum:
             - log
             - dashboard
@@ -24589,6 +27323,24 @@ components:
             - monitor
             - slo
             - integration
+            - LOG
+            - DASHBOARD
+            - USER
+            - API_KEY
+            - WIDGET
+            - SAVED_SEARCH
+            - MONITOR
+            - SLO
+            - INTEGRATION
+    TagEntityRef:
+      allOf:
+        - $ref: '#/components/schemas/EntityId'
+        - required:
+            - type
+          type: object
+          properties:
+            type:
+              $ref: '#/components/schemas/TagEntityTypeName'
     TagValue:
       required:
         - types
@@ -24602,8 +27354,9 @@ components:
           description: The value of the tag
           example: production
         types:
-          minLength: 1
+          minItems: 1
           type: array
+          description: The entities carrying this value, grouped by entity type.
           items:
             $ref: '#/components/schemas/TagEntityType'
     ConditionSet:
@@ -25338,27 +28091,40 @@ components:
       description: >-
         A source of a previewed widget, as it would be created when the template
         is instantiated.
+    EntityId:
+      required:
+        - id
+      type: object
+      properties:
+        id:
+          type: string
+          description: The unique identifier for the entity
+          format: uuid
+    TagEntityTypeName:
+      type: string
+      description: >-
+        Entity type as returned by the tag API, in upper case. Response only;
+        see Entity.yaml for the request values.
+      enum:
+        - LOG
+        - DASHBOARD
+        - USER
+        - API_KEY
+        - WIDGET
+        - SAVED_SEARCH
+        - MONITOR
+        - SLO
+        - INTEGRATION
     TagEntityType:
       required:
         - entities
-        - value
+        - type
       type: object
       properties:
         type:
-          type: string
-          description: The type of the entity e.g. log
-          enum:
-            - log
-            - dashboard
-            - user
-            - api_key
-            - widget
-            - saved_search
-            - monitor
-            - slo
-            - integration
+          $ref: '#/components/schemas/TagEntityTypeName'
         entities:
-          minLength: 1
+          minItems: 1
           type: array
           items:
             $ref: '#/components/schemas/EntityId'
@@ -25709,15 +28475,6 @@ components:
         - sum
         - min
         - max
-    EntityId:
-      required:
-        - id
-      type: object
-      properties:
-        id:
-          type: string
-          description: The unique identifier for the entity
-          format: uuid
   headers:
     RateLimitLimit:
       description: The request limit per time window.
