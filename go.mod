@@ -5,7 +5,7 @@ go 1.26.0
 toolchain go1.26.12
 
 require (
-	github.com/creack/pty v1.1.24
+	github.com/creack/pty v1.1.25
 	github.com/itchyny/gojq v0.12.21
 	github.com/klauspost/compress v1.21.0
 	github.com/mattn/go-isatty v0.0.24
